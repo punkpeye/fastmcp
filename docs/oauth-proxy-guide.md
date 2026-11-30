@@ -820,7 +820,10 @@ if (result.valid) {
 
 #### Using JWKS with OAuth Proxy
 
-Replace the default HS256 JWT issuer with JWKS verification:
+Set `tokenVerifier` to verify each access token the upstream provider issues,
+on code exchange and on refresh. A token that fails verification is refused and
+no tokens are issued to the client. `JWKSVerifier` needs a provider that issues
+JWT access tokens; an opaque access token fails verification.
 
 ```typescript
 import { OAuthProxy, JWKSVerifier } from "fastmcp/auth";
@@ -832,7 +835,7 @@ const authProxy = new OAuthProxy({
   upstreamClientId: process.env.CLIENT_ID,
   upstreamClientSecret: process.env.CLIENT_SECRET,
 
-  // Use JWKS verification instead of HS256
+  // Verify upstream access tokens against the provider's JWKS
   tokenVerifier: new JWKSVerifier({
     jwksUri: "https://provider.com/.well-known/jwks.json",
     issuer: "https://provider.com",
