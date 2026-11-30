@@ -1997,11 +1997,13 @@ test("OpenAPI 3.0's boolean exclusive bounds validate input and keep tools/list 
 });
 
 test.each([
-  { payload: { id: "job-1" }, status: 200 },
-  { payload: { jobId: "job-1" }, status: 202 },
+  { payload: { id: "job-1" }, responseKey: "202", status: 200 },
+  { payload: { jobId: "job-1" }, responseKey: "202", status: 202 },
+  { payload: { id: "job-1" }, responseKey: "2XX", status: 200 },
+  { payload: { jobId: "job-1" }, responseKey: "2XX", status: 202 },
 ])(
-  "outputSchema: accepts each declared success response ($status)",
-  async ({ payload, status }) => {
+  "outputSchema: accepts each declared success response ($status with $responseKey)",
+  async ({ payload, responseKey, status }) => {
     const spec = {
       info: { title: "Jobs API", version: "1.0.0" },
       openapi: "3.0.3",
@@ -2022,7 +2024,7 @@ test.each([
                 },
                 description: "Completed",
               },
-              202: {
+              [responseKey]: {
                 content: {
                   "application/json": {
                     schema: {

@@ -1332,34 +1332,37 @@ test("buildOutputSchema leaves schema-shaped default, const and enum data intact
   expect(schema?.properties).toEqual(properties);
 });
 
-test("buildOutputSchema combines all success schemas and retains their referenced definitions", () => {
-  const completed = {
-    properties: { result: { $ref: "#/$defs/Result" } },
-    required: ["result"],
-    type: "object",
-  };
-  const accepted = {
-    properties: { job: { $ref: "#/$defs/Job" } },
-    required: ["job"],
-    type: "object",
-  };
-  const defs = { Job: { type: "string" }, Result: { type: "integer" } };
-  const schema = buildOutputSchema(
-    route({
-      responses: {
-        "200": { content: { "application/json": { schema: completed } } },
-        "202": { content: { "application/json": { schema: accepted } } },
-      },
-    }),
-    defs,
-  );
+test.each(["202", "2XX"])(
+  "buildOutputSchema combines 200 and %s schemas and retains their referenced definitions",
+  (status) => {
+    const completed = {
+      properties: { result: { $ref: "#/$defs/Result" } },
+      required: ["result"],
+      type: "object",
+    };
+    const accepted = {
+      properties: { job: { $ref: "#/$defs/Job" } },
+      required: ["job"],
+      type: "object",
+    };
+    const defs = { Job: { type: "string" }, Result: { type: "integer" } };
+    const schema = buildOutputSchema(
+      route({
+        responses: {
+          "200": { content: { "application/json": { schema: completed } } },
+          [status]: { content: { "application/json": { schema: accepted } } },
+        },
+      }),
+      defs,
+    );
 
-  expect(schema).toEqual({
-    $defs: defs,
-    anyOf: [completed, accepted],
-    type: "object",
-  });
-});
+    expect(schema).toEqual({
+      $defs: defs,
+      anyOf: [completed, accepted],
+      type: "object",
+    });
+  },
+);
 
 test.each<OpenApiResponse>([
   { content: {} },
@@ -1375,7 +1378,7 @@ test.each<OpenApiResponse>([
             "200": {
               content: { "application/json": { schema: { type: "object" } } },
             },
-            "202": response,
+            "2XX": response,
           },
         }),
         undefined,

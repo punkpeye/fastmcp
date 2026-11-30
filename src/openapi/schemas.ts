@@ -268,13 +268,14 @@ export function buildSharedDefs(
   return rewriteNode(schemas, "schemaMap") as Record<string, OpenApiSchema>;
 }
 
-const SUCCESS_STATUS_PATTERN = /^2\d\d$/;
+const SUCCESS_STATUS_PATTERN = /^2(?:\d\d|XX)$/;
 
 const MAX_OUTPUT_SCHEMA_DEFS = 50;
 
 /**
- * Builds a tool's `outputSchema` from all declared `2xx` responses, combining
- * object schemas with `anyOf`. Returns `undefined` if any success response
+ * Builds a tool's `outputSchema` from all declared success responses (explicit
+ * status codes and the `2XX` range), combining object schemas with `anyOf`.
+ * Returns `undefined` if any success response
  * lacks a usable JSON object schema, so valid successes stay plain text.
  *
  * Requires the schema to resolve to an explicit `type: "object"` — a bare
