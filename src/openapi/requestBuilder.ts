@@ -91,6 +91,10 @@ export function resolveBaseUrl(
   const server = servers?.[0];
 
   if (!server) {
+    if (origin) {
+      return new URL("/", origin).toString().replace(/\/$/, "");
+    }
+
     throw new Error(
       "The OpenAPI document has no `servers` entry. Pass `baseUrl` to fromOpenAPI() explicitly.",
     );

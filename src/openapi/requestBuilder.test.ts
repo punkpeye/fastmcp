@@ -16,6 +16,18 @@ test("a relative servers[0].url is resolved against the spec's own origin", () =
   expect(url).toBe("https://petstore3.swagger.io/api/v3");
 });
 
+test.each([
+  { label: "omitted", servers: undefined },
+  { label: "empty", servers: [] },
+])("a remote spec with $label servers uses the site root", ({ servers }) => {
+  const url = resolveBaseUrl(
+    servers,
+    "https://api.example.com/spec/openapi.json",
+    undefined,
+  );
+  expect(url).toBe("https://api.example.com");
+});
+
 test("an absolute servers[0].url is left untouched", () => {
   const url = resolveBaseUrl(
     [{ url: "https://api.example.com/v1" }],
@@ -32,6 +44,15 @@ test("baseUrl option always wins", () => {
     "https://staging.example.com",
   );
   expect(url).toBe("https://staging.example.com");
+});
+
+test("baseUrl overrides the default server of a remote spec", () => {
+  const url = resolveBaseUrl(
+    undefined,
+    "https://api.example.com/spec/openapi.json",
+    "https://staging.example.com/v1/",
+  );
+  expect(url).toBe("https://staging.example.com/v1");
 });
 
 test("server variables are substituted before resolution", () => {
@@ -76,9 +97,9 @@ test("a relative servers[0].url with no origin and no baseUrl override throws in
   ).toThrow(/relative/);
 });
 
-test("no servers entry and no baseUrl throws", () => {
+test("no servers entry, origin, or baseUrl throws", () => {
   expect(() => resolveBaseUrl(undefined, undefined, undefined)).toThrow(
-    /servers/,
+    /has no `servers` entry/,
   );
 });
 
