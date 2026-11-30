@@ -68,6 +68,7 @@ import {
   objectRootSchema,
   strictInputSchema,
   zodInputSchema,
+  zodOutputSchema,
 } from "./strictInputSchema.js";
 
 export interface Logger {
@@ -3096,7 +3097,10 @@ export class FastMCPSession<
           if (tool.outputSchema) {
             try {
               outputSchema = objectRootSchema(
-                await toJsonSchema(tool.outputSchema),
+                tool.outputSchema["~standard"].vendor === "zod" &&
+                  "_zod" in tool.outputSchema
+                  ? zodOutputSchema(tool.outputSchema as z.ZodType, "draft-7")
+                  : await toJsonSchema(tool.outputSchema),
               );
             } catch (error) {
               this.#logger.warn(

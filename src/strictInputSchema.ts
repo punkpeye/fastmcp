@@ -177,8 +177,177 @@ export function zodInputSchema(
   return closed as JsonSchema;
 }
 
+/**
+ * Converts Zod 4 tool output schemas by what a call returns (`io: "output"`),
+ * then flattens closed object intersections, because Zod before 4.2 lists the
+ * operands of `a.and(b)` as `allOf` branches that each appear closed
+ * (`additionalProperties: false`). Every branch then rejects the properties of
+ * the other, so the advertised schema cannot be satisfied and the SDK client
+ * rejects the server's own structured content with
+ * `data must NOT have additional properties`. Zod 4.2 and later flatten the
+ * intersection into one closed object instead; this keeps the locked floor
+ * (`zod`: `^4.1.13`) advertising what later versions would.
+ *
+ * Only operand lists made up entirely of plain object branches are flattened.
+ * A branch that references a definition, composes further, or opens its
+ * additional properties is left as Zod converted it.
+ */
+export function zodOutputSchema(
+  schema: z.ZodType,
+  target?: "draft-7",
+): JsonSchema {
+  const jsonSchema = z.toJSONSchema(schema, {
+    io: "output",
+    target,
+  }) as Record<string, unknown>;
+
+  return flattenClosedIntersections(jsonSchema);
+}
+
+/** Merges the closed object operands of `allOf` into the object they describe. */
+function flattenClosedIntersections(node: Record<string, unknown>): JsonSchema {
+  const next: Record<string, unknown> = { ...node };
+
+  for (const keyword of ["allOf", "anyOf", "oneOf"] as const) {
+    const branches = next[keyword];
+    if (Array.isArray(branches)) {
+      next[keyword] = branches.map((branch) =>
+        isSchemaRecord(branch)
+          ? flattenClosedIntersections(branch as Record<string, unknown>)
+          : branch,
+      );
+    }
+  }
+  for (const keyword of [
+    "$defs",
+    "definitions",
+    "patternProperties",
+    "properties",
+  ] as const) {
+    const children = next[keyword];
+    if (isSchemaRecord(children)) {
+      next[keyword] = Object.fromEntries(
+        Object.entries(children as Record<string, unknown>).map(
+          ([key, child]) => [
+            key,
+            isSchemaRecord(child)
+              ? flattenClosedIntersections(child as Record<string, unknown>)
+              : child,
+          ],
+        ),
+      );
+    }
+  }
+  for (const keyword of [
+    "additionalItems",
+    "additionalProperties",
+    "contains",
+    "else",
+    "if",
+    "items",
+    "not",
+    "prefixItems",
+    "propertyNames",
+    "then",
+  ] as const) {
+    const child = next[keyword];
+    if (Array.isArray(child)) {
+      next[keyword] = child.map((item) =>
+        isSchemaRecord(item)
+          ? flattenClosedIntersections(item as Record<string, unknown>)
+          : item,
+      );
+    } else if (isSchemaRecord(child)) {
+      next[keyword] = flattenClosedIntersections(
+        child as Record<string, unknown>,
+      );
+    }
+  }
+
+  return mergeClosedOperands(next);
+}
+
+/** Keeps both declarations of a property two operands share. */
+function intersectSchema(left: unknown, right: unknown): unknown {
+  if (JSON.stringify(left) === JSON.stringify(right)) return left;
+  if (isSchemaRecord(left) && isSchemaRecord(right)) {
+    return flattenClosedIntersections({
+      allOf: [left, right],
+    } as Record<string, unknown>);
+  }
+  return { allOf: [left, right] };
+}
+
 function isSchemaRecord(value: unknown): value is JsonSchema {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function mergeClosedOperands(node: Record<string, unknown>): JsonSchema {
+  const branches = node.allOf;
+  if (!Array.isArray(branches) || branches.length < 2)
+    return node as JsonSchema;
+  // The node itself must describe nothing but the intersection, so that
+  // moving the operands' declarations onto it preserves its meaning.
+  for (const keyword of [
+    "additionalProperties",
+    "anyOf",
+    "if",
+    "oneOf",
+    "patternProperties",
+    "properties",
+    "required",
+    "$ref",
+  ]) {
+    if (keyword in node) return node as JsonSchema;
+  }
+
+  const properties: Record<string, unknown> = {};
+  const required: string[] = [];
+  let closes = false;
+  for (const branch of branches) {
+    if (
+      !isSchemaRecord(branch) ||
+      branch.type !== "object" ||
+      "$ref" in branch ||
+      "allOf" in branch ||
+      "anyOf" in branch ||
+      "if" in branch ||
+      "oneOf" in branch ||
+      branch.patternProperties !== undefined
+    ) {
+      return node as JsonSchema;
+    }
+    const additionalProperties = branch.additionalProperties;
+    if (additionalProperties !== false && additionalProperties !== undefined) {
+      return node as JsonSchema;
+    }
+    if (additionalProperties === false) closes = true;
+    const branchProperties = branch.properties;
+    if (branchProperties !== undefined && !isSchemaRecord(branchProperties)) {
+      return node as JsonSchema;
+    }
+    for (const [key, value] of Object.entries(
+      (branchProperties ?? {}) as Record<string, unknown>,
+    )) {
+      const existing = properties[key];
+      properties[key] =
+        existing === undefined ? value : intersectSchema(existing, value);
+    }
+    for (const key of Array.isArray(branch.required) ? branch.required : []) {
+      if (typeof key === "string" && !required.includes(key))
+        required.push(key);
+    }
+  }
+
+  const rest: Record<string, unknown> = { ...node };
+  delete rest.allOf;
+  return {
+    ...rest,
+    ...(required.length > 0 ? { required } : {}),
+    ...(closes ? { additionalProperties: false } : {}),
+    properties,
+    type: "object",
+  } as JsonSchema;
 }
 
 function strictSchemaNode(
