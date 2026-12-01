@@ -34,4 +34,20 @@ describe("ClaimsExtractor custom-claims passthrough", () => {
     expect(claims).not.toHaveProperty("scope");
     expect(claims).toEqual({ department: "eng" });
   });
+
+  it("drops prototype-polluting claim keys even with allowComplexClaims", async () => {
+    const extractor = new ClaimsExtractor({ allowComplexClaims: true });
+    const raw =
+      '{"__proto__":{"polluted":true},"constructor":{"polluted":true},"prototype":{"polluted":true},"role":"admin"}';
+    const header = Buffer.from(
+      JSON.stringify({ alg: "none", typ: "JWT" }),
+    ).toString("base64url");
+    const token = `${header}.${Buffer.from(raw).toString("base64url")}.sig`;
+
+    expect(await extractor.extract(token, "access")).toEqual({ role: "admin" });
+    expect(extractor.extractProxyClaims(JSON.parse(raw))).toEqual({
+      role: "admin",
+    });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
 });

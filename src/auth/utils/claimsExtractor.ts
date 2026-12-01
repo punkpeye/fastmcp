@@ -13,13 +13,16 @@ export class ClaimsExtractor {
   // decision (see JWTClaims); a passthrough "scope" would otherwise overwrite the
   // scope embedded in the signed FastMCP JWT, diverging from the stored mapping.
   private readonly PROTECTED_CLAIMS = new Set([
+    "__proto__",
     "aud",
     "client_id",
+    "constructor",
     "exp",
     "iat",
     "iss",
     "jti",
     "nbf",
+    "prototype",
     "scope",
     // Whether a proxy token is an access or a refresh token.
     "token_use",
@@ -77,6 +80,18 @@ export class ClaimsExtractor {
 
     // Apply prefix if configured
     return this.applyPrefix(filtered);
+  }
+
+  /**
+   * Filter proxy JWT claims down to custom claims only
+   */
+  extractProxyClaims(
+    claims: Record<string, unknown>,
+  ): null | Record<string, unknown> {
+    const entries = Object.entries(claims).filter(
+      ([key]) => !this.PROTECTED_CLAIMS.has(key),
+    );
+    return entries.length > 0 ? Object.fromEntries(entries) : null;
   }
 
   /**
