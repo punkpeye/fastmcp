@@ -21,8 +21,9 @@ export interface BundledOpenApiDocument {
 export interface FromOpenAPIOptions {
   /**
    * Overrides the selected server URL for every operation. Required when
-   * no applicable `servers` entry exists, or the selected URL is relative
-   * and the spec was not loaded from an http(s) URL.
+   * the spec was not loaded from an http(s) URL and the selected URL is
+   * relative, including the OpenAPI default `/` that applies when no
+   * `servers` entry does.
    */
   baseUrl?: string;
 
