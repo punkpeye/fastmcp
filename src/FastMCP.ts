@@ -4038,6 +4038,18 @@ const FastMCPEventEmitterBase: {
   new (): StrictEventEmitter<EventEmitter, FastMCPEvents<FastMCPSessionAuth>>;
 } = EventEmitter;
 
+/**
+ * The lists a session is built from. Adding or removing something replaces
+ * the list it is in, so two of these tell which lists changed in between by
+ * comparing them by identity.
+ */
+type Registrations<T extends FastMCPSessionAuth> = {
+  prompts: InputPrompt<T>[];
+  resources: Resource<T>[];
+  resourcesTemplates: InputResourceTemplate<T>[];
+  tools: Tool<T>[];
+};
+
 class FastMCPEventEmitter extends FastMCPEventEmitterBase {}
 
 export class FastMCP<
@@ -4067,6 +4079,12 @@ export class FastMCP<
   #resources: Resource<T>[] = [];
   #resourcesTemplates: InputResourceTemplate<T>[] = [];
   #serverState: ServerState = ServerState.Stopped;
+  /**
+   * What each session was built from, until it is listed in `#sessions`. Only
+   * listed sessions hear about a registration, so one made while a session is
+   * still connecting is passed on when it is listed.
+   */
+  #sessionRegistrations = new WeakMap<FastMCPSession<T>, Registrations<T>>();
   #sessions: FastMCPSession<T>[] = [];
   #stdioSessions = new Set<FastMCPSession<T>>();
 
@@ -4546,6 +4564,7 @@ export class FastMCP<
         version: this.#options.version,
         websiteUrl: this.#options.websiteUrl,
       });
+      this.#sessionRegistrations.set(session, this.#registrations());
 
       // Belt-and-suspenders: detect when the MCP client closes its end of
       // the stdin pipe and shut down the transport so the process doesn't
@@ -4740,7 +4759,7 @@ export class FastMCP<
             });
           },
           onConnect: async (session) => {
-            this.#sessions.push(session);
+            this.#addSession(session);
 
             this.#logger.info(`[FastMCP info] HTTP Stream session established`);
 
@@ -4796,6 +4815,39 @@ export class FastMCP<
   }
 
   /**
+   * Lists a connected session in `sessions`, first passing on whatever was
+   * registered or removed since it was built.
+   */
+  #addSession(session: FastMCPSession<T>): void {
+    this.#sessions.push(session);
+
+    const built = this.#sessionRegistrations.get(session);
+    const current = this.#registrations();
+
+    this.#sessionRegistrations.delete(session);
+
+    if (!built) {
+      return;
+    }
+
+    if (built.tools !== current.tools) {
+      session.toolsListChanged(current.tools);
+    }
+
+    if (built.resources !== current.resources) {
+      session.resourcesListChanged(current.resources);
+    }
+
+    if (built.resourcesTemplates !== current.resourcesTemplates) {
+      session.resourceTemplatesListChanged(current.resourcesTemplates);
+    }
+
+    if (built.prompts !== current.prompts) {
+      session.promptsListChanged(current.prompts);
+    }
+  }
+
+  /**
    * mcp-proxy's `beforeDispatch`: answers a `tools/call` the session's token
    * lacks scopes for with MCP's 403 scope challenge. It runs for every message
    * POSTed over HTTP, after `authenticate` and `updateAuth`, because once a
@@ -4845,7 +4897,7 @@ export class FastMCP<
       return;
     }
 
-    this.#sessions.push(session);
+    this.#addSession(session);
 
     session.once("error", () => {
       this.#removeSession(session);
@@ -4940,7 +4992,7 @@ export class FastMCP<
 
     const authRequired = this.#authenticate !== undefined;
 
-    return new FastMCPSession<T>({
+    const session = new FastMCPSession<T>({
       auth,
       authRequired,
       enableJsonResponse,
@@ -4965,6 +5017,9 @@ export class FastMCP<
       version: this.#options.version,
       websiteUrl: this.#options.websiteUrl,
     });
+    this.#sessionRegistrations.set(session, this.#registrations());
+
+    return session;
   }
 
   /**
@@ -5928,6 +5983,15 @@ export class FastMCP<
     for (const session of [...this.#sessions]) {
       session.promptsListChanged(prompts);
     }
+  }
+
+  #registrations(): Registrations<T> {
+    return {
+      prompts: this.#prompts,
+      resources: this.#resources,
+      resourcesTemplates: this.#resourcesTemplates,
+      tools: this.#tools,
+    };
   }
 
   #removeSession(session: FastMCPSession<T>): void {
