@@ -130,3 +130,117 @@ test("keeps a tool's own error result after tools/list", async () => {
 
   expect(result).toEqual(output);
 });
+
+const callIntersectionTool = async (
+  outputSchema: z.ZodType,
+  output: unknown,
+) => {
+  const server = new FastMCP({ name: "Inventory", version: "1.0.0" });
+  server.addTool({
+    execute: async () => output,
+    name: "getInventory",
+    outputSchema,
+  });
+
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "inventory-client", version: "1.0.0" });
+
+  try {
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+    const { tools } = await client.listTools();
+    const result = await client.callTool({ name: "getInventory" });
+    return { result, schema: tools[0].outputSchema };
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+};
+
+test("flattens a Zod 4 intersection output before tools/list", async () => {
+  const { result, schema } = await callIntersectionTool(
+    z
+      .object({ warehouse_a: z.number() })
+      .and(z.object({ warehouse_b: z.number() })),
+    { warehouse_a: 12, warehouse_b: 8 },
+  );
+
+  // Zod before 4.2 closes each `allOf` operand to the other, so the client
+  // rejects structured content the tool itself validated.
+  expect(schema).toMatchObject({
+    additionalProperties: false,
+    properties: {
+      warehouse_a: { type: "number" },
+      warehouse_b: { type: "number" },
+    },
+    required: ["warehouse_a", "warehouse_b"],
+    type: "object",
+  });
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toEqual({ warehouse_a: 12, warehouse_b: 8 });
+});
+
+test("keeps an optional intersection operand optional after tools/list", async () => {
+  const schema = z
+    .object({ warehouse_a: z.number() })
+    .and(z.object({ note: z.string().optional() }));
+  const { result, schema: advertised } = await callIntersectionTool(schema, {
+    warehouse_a: 12,
+  });
+
+  expect(advertised?.required).toEqual(["warehouse_a"]);
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toEqual({ warehouse_a: 12 });
+});
+
+test("flattens a nested and a three-way intersection output", async () => {
+  const schema = z
+    .object({
+      stock: z
+        .object({ warehouse_a: z.number() })
+        .and(z.object({ warehouse_b: z.number() })),
+    })
+    .and(z.object({ product: z.string() }))
+    .and(z.object({ active: z.boolean() }));
+  const output = {
+    active: true,
+    product: "sprocket",
+    stock: { warehouse_a: 12, warehouse_b: 8 },
+  };
+  const { result } = await callIntersectionTool(schema, output);
+
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toEqual(output);
+});
+
+test("keeps a strict intersection operand closed after tools/list", async () => {
+  const { result, schema } = await callIntersectionTool(
+    z
+      .strictObject({ warehouse_a: z.number() })
+      .and(z.object({ note: z.string().optional() })),
+    { warehouse_a: 12 },
+  );
+
+  expect(schema?.additionalProperties).toBe(false);
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toEqual({ warehouse_a: 12 });
+});
+
+test("agrees with a shared property across intersection operands", async () => {
+  const shared = z.object({ site: z.string() });
+  const schema = z
+    .object({ stock: shared, warehouse_a: z.number() })
+    .and(z.object({ picked: shared }));
+  const output = {
+    picked: { site: "north" },
+    stock: { site: "north" },
+    warehouse_a: 12,
+  };
+  const { result } = await callIntersectionTool(schema, output);
+
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toEqual(output);
+});
