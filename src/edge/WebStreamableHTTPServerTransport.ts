@@ -956,7 +956,14 @@ export class WebStreamableHTTPServerTransport implements Transport {
    * Handles unsupported HTTP methods
    */
   private handleUnsupportedRequest(): Response {
-    return this.createErrorResponse(405, -32000, "Method not allowed");
+    // RFC 9110 requires a 405 to list the methods the resource supports.
+    const response = this.createErrorResponse(
+      405,
+      -32000,
+      "Method not allowed",
+    );
+    response.headers.set("Allow", "GET, POST, DELETE");
+    return response;
   }
 
   /**
