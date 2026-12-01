@@ -455,3 +455,73 @@ describe("session expiresAt", () => {
     expect(session.expiresAt).toBe(Date.parse("2026-01-01T11:50:00Z") / 1000);
   });
 });
+
+describe("session claims", () => {
+  const baseConfig = {
+    authorizationEndpoint: "https://auth.example.com/authorize",
+    baseUrl: "http://localhost:8000",
+    clientId: "test-client-id",
+    clientSecret: "test-client-secret",
+    tokenEndpoint: "https://auth.example.com/token",
+  };
+
+  it("populates claims on the authenticated session and skips refresh/revoked tokens", async () => {
+    const provider = new OAuthProvider(baseConfig);
+    const proxy = provider.getProxy() as any;
+    const header = Buffer.from(JSON.stringify({ alg: "none" })).toString(
+      "base64url",
+    );
+    const payload = Buffer.from(
+      JSON.stringify({ role: "admin", sub: "user-1" }),
+    ).toString("base64url");
+    const tokens = await proxy.issueSwappedTokens(
+      "client-1",
+      {
+        accessToken: `${header}.${payload}.sig`,
+        expiresIn: 3600,
+        issuedAt: new Date(),
+        refreshToken: "upstream-refresh",
+        scope: ["openid"],
+        tokenType: "Bearer",
+      },
+      true,
+    );
+
+    const session = await provider.authenticate({
+      headers: { authorization: `Bearer ${tokens.access_token}` },
+    } as IncomingMessage);
+    expect(session?.claims).toEqual({ role: "admin", sub: "user-1" });
+    expect(await proxy.loadTokenClaims(tokens.refresh_token)).toBeNull();
+
+    const [, payloadB64] = tokens.access_token.split(".");
+    const { jti } = JSON.parse(
+      Buffer.from(payloadB64, "base64url").toString("utf-8"),
+    );
+    await proxy.tokenStorage.delete(`mapping:${jti}`);
+    expect(await proxy.loadTokenClaims(tokens.access_token)).toBeNull();
+    proxy.destroy();
+  });
+
+  it("omits session claims when the upstream token carries none", async () => {
+    const provider = new OAuthProvider(baseConfig);
+    const proxy = provider.getProxy() as any;
+    const tokens = await proxy.issueSwappedTokens(
+      "client-1",
+      {
+        accessToken: "opaque-upstream-token",
+        expiresIn: 3600,
+        issuedAt: new Date(),
+        scope: ["openid"],
+        tokenType: "Bearer",
+      },
+      true,
+    );
+
+    const session = await provider.authenticate({
+      headers: { authorization: `Bearer ${tokens.access_token}` },
+    } as IncomingMessage);
+    expect(session).toBeDefined();
+    expect(session).not.toHaveProperty("claims");
+    proxy.destroy();
+  });
+});

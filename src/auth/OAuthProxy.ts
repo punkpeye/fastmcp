@@ -789,6 +789,28 @@ export class OAuthProxy {
   }
 
   /**
+   * Load custom claims from a FastMCP JWT
+   */
+  async loadTokenClaims(
+    fastmcpToken: string,
+  ): Promise<null | Record<string, unknown>> {
+    if (
+      !this.jwtIssuer ||
+      !this.claimsExtractor ||
+      !(await this.loadUpstreamTokens(fastmcpToken))
+    ) {
+      return null;
+    }
+
+    const result = await this.jwtIssuer.verify(fastmcpToken);
+    if (!result.valid || !result.claims) {
+      return null;
+    }
+
+    return this.claimsExtractor.extractProxyClaims(result.claims);
+  }
+
+  /**
    * Load upstream tokens from a FastMCP JWT
    */
   async loadUpstreamTokens(
