@@ -72,7 +72,7 @@ const upstreamTokenSetStorageSchema: z.ZodType<UpstreamTokenSet> = z.object({
   tokenType: z.string(),
 });
 
-const clientCodeStorageSchema: z.ZodType<ClientCode> = z.object({
+const clientCodeStorageSchema = z.object({
   clientId: z.string(),
   code: z.string(),
   codeChallenge: z.string(),
@@ -83,7 +83,26 @@ const clientCodeStorageSchema: z.ZodType<ClientCode> = z.object({
   transactionId: z.string(),
   upstreamTokens: upstreamTokenSetStorageSchema,
   used: z.boolean().optional(),
+}) satisfies z.ZodType<ClientCode>;
+
+const upstreamCodeStorageSchema = z.object({
+  code: z.string().min(1),
+  scope: z.array(z.string()),
 });
+
+const storedClientCodeSchema = z.union([
+  clientCodeStorageSchema,
+  clientCodeStorageSchema
+    .omit({ upstreamTokens: true })
+    .extend({
+      codeChallenge: z.string().min(1),
+      upstreamCode: upstreamCodeStorageSchema,
+    })
+    .refine(({ codeChallengeMethod }) => codeChallengeMethod === "S256"),
+]);
+
+export type StoredUpstreamCode = z.infer<typeof upstreamCodeStorageSchema>;
+type StoredClientCode = z.infer<typeof storedClientCodeSchema>;
 
 /**
  * What is left behind once a code has been redeemed. Deliberately not a
@@ -107,6 +126,7 @@ const oauthTransactionStorageSchema: z.ZodType<OAuthTransaction> = z.object({
   consentGiven: z.boolean().optional(),
   createdAt: storedDateSchema,
   expiresAt: storedDateSchema,
+  forwardPkce: z.literal(true).optional(),
   id: z.string(),
   metadata: z.record(z.string(), z.unknown()).optional(),
   proxyCodeChallenge: z.string(),
@@ -122,7 +142,7 @@ const oauthTransactionStorageSchema: z.ZodType<OAuthTransaction> = z.object({
  * already redeemed it, which the caller reports differently.
  */
 export type ConsumedClientCode =
-  | { clientCode: ClientCode; expiresAt: Date; status: "active" }
+  | { clientCode: StoredClientCode; expiresAt: Date; status: "active" }
   | { expiresAt: Date; status: "spent" };
 
 interface OAuthProxyStateStoreConfig {
@@ -177,7 +197,7 @@ export class OAuthProxyStateStore {
         : { expiresAt: spent.data.expiresAt, status: "spent" };
     }
 
-    const parsed = clientCodeStorageSchema.safeParse(stored);
+    const parsed = storedClientCodeSchema.safeParse(stored);
 
     if (!parsed.success || this.isExpired(parsed.data.expiresAt)) {
       return null;
@@ -287,7 +307,7 @@ export class OAuthProxyStateStore {
     );
   }
 
-  async saveClientCode(clientCode: ClientCode): Promise<void> {
+  async saveClientCode(clientCode: StoredClientCode): Promise<void> {
     await this.tokenStorage.save(
       `${STORAGE_KEY_PREFIX.code}${clientCode.code}`,
       clientCode,

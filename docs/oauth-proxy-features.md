@@ -297,7 +297,10 @@ storage; see
 Optional PKCE forwarding to upstream provider:
 
 - `forwardPkce: false` (default): Proxy generates own PKCE
-- `forwardPkce: true`: Forwards client's PKCE to upstream
+- `forwardPkce: true` forwards the client's S256 challenge and waits until
+  `/oauth/token` to exchange the upstream code with the validated client
+  verifier. When the client supplies no S256 challenge, the proxy uses its
+  own S256 pair.
 
 #### Requiring S256
 

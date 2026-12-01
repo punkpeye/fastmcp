@@ -6,9 +6,9 @@
 import { createHash, randomBytes } from "crypto";
 import { z } from "zod";
 
+import type { StoredUpstreamCode } from "./OAuthProxyStateStore.js";
 import type {
   AuthorizationParams,
-  ClientCode,
   DCRRequest,
   DCRResponse,
   OAuthError,
@@ -408,7 +408,7 @@ export class OAuthProxy {
     // Put a tombstone back — whether the code was live or already spent — so
     // later attempts get the precise "already used" error rather than looking
     // like an unknown code. It replaces the record instead of amending it, so
-    // the upstream tokens stop being stored the moment they are handed over,
+    // the upstream code or tokens stop being stored once consumed,
     // and a spent code can never be resurrected.
     await this.stateStore.markClientCodeSpent(request.code, consumed.expiresAt);
 
@@ -471,8 +471,9 @@ export class OAuthProxy {
     }
 
     // Validate PKCE if used
+    const codeVerifier = request.code_verifier;
     if (clientCode.codeChallenge) {
-      if (!request.code_verifier) {
+      if (!codeVerifier) {
         throw new OAuthProxyError(
           "invalid_request",
           "code_verifier required for PKCE",
@@ -493,7 +494,7 @@ export class OAuthProxy {
       }
 
       const valid = PKCEUtils.validateChallenge(
-        request.code_verifier,
+        codeVerifier,
         clientCode.codeChallenge,
         clientCode.codeChallengeMethod,
       );
@@ -501,7 +502,7 @@ export class OAuthProxy {
       if (!valid) {
         throw new OAuthProxyError("invalid_grant", "Invalid PKCE verifier");
       }
-    } else if (request.code_verifier) {
+    } else if (codeVerifier) {
       // RFC 9700 §4.8.2: a verifier requires a challenge at authorization.
       throw new OAuthProxyError(
         "invalid_request",
@@ -509,38 +510,47 @@ export class OAuthProxy {
       );
     }
 
+    // A deferred exchange is S256-bound, so the verifier was checked above.
+    const upstreamTokens =
+      "upstreamTokens" in clientCode
+        ? clientCode.upstreamTokens
+        : await this.exchangeUpstreamCode(clientCode.upstreamCode.code, {
+            clientCodeVerifier: codeVerifier!,
+            scope: clientCode.upstreamCode.scope,
+          });
+
     // Return tokens based on token swap setting
     if (this.config.enableTokenSwap && this.jwtIssuer) {
       // Token swap pattern: issue short-lived JWTs and store upstream tokens
       return await this.issueSwappedTokens(
         clientCode.clientId,
-        clientCode.upstreamTokens,
+        upstreamTokens,
         authenticated,
       );
     } else {
       // Pass-through pattern: return upstream tokens directly
       const response: TokenResponse = {
-        access_token: clientCode.upstreamTokens.accessToken,
-        expires_in: clientCode.upstreamTokens.expiresIn || 3600,
-        token_type: clientCode.upstreamTokens.tokenType,
+        access_token: upstreamTokens.accessToken,
+        expires_in: upstreamTokens.expiresIn || 3600,
+        token_type: upstreamTokens.tokenType,
       };
 
-      if (clientCode.upstreamTokens.refreshToken) {
+      if (upstreamTokens.refreshToken) {
         await this.savePassthroughRefreshBinding(
-          clientCode.upstreamTokens.refreshToken,
+          upstreamTokens.refreshToken,
           { clientAuthenticated: authenticated, clientId: client.clientId },
-          clientCode.upstreamTokens.refreshExpiresIn,
+          upstreamTokens.refreshExpiresIn,
         );
 
-        response.refresh_token = clientCode.upstreamTokens.refreshToken;
+        response.refresh_token = upstreamTokens.refreshToken;
       }
 
-      if (clientCode.upstreamTokens.idToken) {
-        response.id_token = clientCode.upstreamTokens.idToken;
+      if (upstreamTokens.idToken) {
+        response.id_token = upstreamTokens.idToken;
       }
 
-      if (clientCode.upstreamTokens.scope.length > 0) {
-        response.scope = clientCode.upstreamTokens.scope.join(" ");
+      if (upstreamTokens.scope.length > 0) {
+        response.scope = upstreamTokens.scope.join(" ");
       }
 
       return response;
@@ -709,13 +719,12 @@ export class OAuthProxy {
       });
     }
 
-    // Exchange code with upstream provider
-    const upstreamTokens = await this.exchangeUpstreamCode(code, transaction);
-
-    // Generate authorization code for client
+    // A forwarded challenge needs the verifier from the client's token request.
     const clientCode = await this.generateAuthorizationCode(
       transaction,
-      upstreamTokens,
+      transaction.forwardPkce
+        ? { code, scope: transaction.scope }
+        : await this.exchangeUpstreamCode(code, transaction),
     );
 
     return this.redirectToClient(transaction, { code: clientCode });
@@ -1141,6 +1150,9 @@ export class OAuthProxy {
       expiresAt: new Date(
         Date.now() + (this.config.transactionTtl || 600) * 1000,
       ),
+      ...(this.config.forwardPkce &&
+        params.code_challenge &&
+        params.code_challenge_method === "S256" && { forwardPkce: true }),
       id: transactionId,
       proxyCodeChallenge: proxyPkce.challenge,
       proxyCodeVerifier: proxyPkce.verifier,
@@ -1158,14 +1170,19 @@ export class OAuthProxy {
    */
   private async exchangeUpstreamCode(
     code: string,
-    transaction: OAuthTransaction,
+    exchange:
+      | { clientCodeVerifier: string; scope: string[] }
+      | Pick<OAuthTransaction, "proxyCodeVerifier" | "scope">,
   ): Promise<UpstreamTokenSet> {
+    const forwardsPkce = "clientCodeVerifier" in exchange;
     const useBasicAuth =
       this.config.upstreamTokenEndpointAuthMethod === "client_secret_basic";
 
     const bodyParams: Record<string, string> = {
       code,
-      code_verifier: transaction.proxyCodeVerifier,
+      code_verifier: forwardsPkce
+        ? exchange.clientCodeVerifier
+        : exchange.proxyCodeVerifier,
       grant_type: "authorization_code",
       redirect_uri: this.getEndpointUrl(this.config.redirectPath!),
     };
@@ -1204,7 +1221,10 @@ export class OAuthProxy {
     }
 
     const tokens = await this.parseTokenResponse(tokenResponse);
-    await this.verifyUpstreamAccessToken(tokens.access_token, "access_denied");
+    await this.verifyUpstreamAccessToken(
+      tokens.access_token,
+      forwardsPkce ? "invalid_grant" : "access_denied",
+    );
 
     return {
       accessToken: tokens.access_token,
@@ -1213,7 +1233,7 @@ export class OAuthProxy {
       issuedAt: new Date(),
       refreshExpiresIn: tokens.refresh_expires_in,
       refreshToken: tokens.refresh_token,
-      scope: tokens.scope ? tokens.scope.split(" ") : transaction.scope,
+      scope: tokens.scope ? tokens.scope.split(" ") : exchange.scope,
       tokenType: tokens.token_type || "Bearer",
     };
   }
@@ -1313,11 +1333,11 @@ export class OAuthProxy {
    */
   private async generateAuthorizationCode(
     transaction: OAuthTransaction,
-    upstreamTokens: UpstreamTokenSet,
+    upstream: StoredUpstreamCode | UpstreamTokenSet,
   ): Promise<string> {
     const code = this.generateId();
 
-    const clientCode: ClientCode = {
+    await this.stateStore.saveClientCode({
       clientId: transaction.clientId,
       code,
       codeChallenge: transaction.clientCodeChallenge,
@@ -1328,10 +1348,10 @@ export class OAuthProxy {
       ),
       redirectUri: transaction.clientCallbackUrl,
       transactionId: transaction.id,
-      upstreamTokens,
-    };
-
-    await this.stateStore.saveClientCode(clientCode);
+      ...("accessToken" in upstream
+        ? { upstreamTokens: upstream }
+        : { upstreamCode: upstream }),
+    });
 
     return code;
   }
@@ -2097,14 +2117,13 @@ export class OAuthProxy {
       authUrl.searchParams.set("scope", transaction.scope.join(" "));
     }
 
-    // Add PKCE if not forwarding client PKCE
-    if (!this.config.forwardPkce) {
-      authUrl.searchParams.set(
-        "code_challenge",
-        transaction.proxyCodeChallenge,
-      );
-      authUrl.searchParams.set("code_challenge_method", "S256");
-    }
+    authUrl.searchParams.set(
+      "code_challenge",
+      transaction.forwardPkce
+        ? transaction.clientCodeChallenge
+        : transaction.proxyCodeChallenge,
+    );
+    authUrl.searchParams.set("code_challenge_method", "S256");
 
     return new Response(null, {
       headers: {
