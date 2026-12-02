@@ -490,9 +490,24 @@ export class EdgeFastMCP {
       );
     }
 
+    // A response to a server request carries result or error and no method.
+    // The transport accepts it with 202 and no body, as it does notifications.
+    if (!("method" in msg) && ("result" in msg || "error" in msg)) {
+      return null;
+    }
+
     // Handle notifications (no response expected)
     if (!("id" in msg) || msg.id === undefined) {
       return null;
+    }
+
+    // MCP request IDs are strings or numbers, never null.
+    if (typeof msg.id !== "string" && typeof msg.id !== "number") {
+      return this.#rpcError(
+        null,
+        -32600,
+        "Invalid Request: id must be a string or number",
+      );
     }
 
     const method = msg.method;
