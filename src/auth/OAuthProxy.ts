@@ -1217,6 +1217,15 @@ export class OAuthProxy {
       } catch {
         errorDescription = `Upstream returned HTTP ${tokenResponse.status} ${tokenResponse.statusText}`;
       }
+      // A deferred exchange answers the client's token request, where an
+      // upstream invalid_client would read as the client's own credentials
+      // failing and make it drop its registration.
+      if (forwardsPkce) {
+        throw new OAuthProxyError(
+          "invalid_grant",
+          `Upstream token exchange failed (${errorDescription ? `${errorCode}: ${errorDescription}` : errorCode})`,
+        );
+      }
       throw new OAuthProxyError(errorCode, errorDescription);
     }
 

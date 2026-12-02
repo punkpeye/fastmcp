@@ -155,6 +155,28 @@ describe("OAuthProxy - forwardPkce", () => {
     expect(tokenRequests).toHaveLength(1);
   });
 
+  it("answers invalid_grant when upstream rejects the deferred exchange", async () => {
+    const authorization = await authorize({ forwardPkce: true });
+    const request = await finishAuthorization(authorization);
+    vi.mocked(fetch).mockResolvedValueOnce(
+      Response.json(
+        { error: "invalid_client", error_description: "Bad credentials" },
+        { status: 401 },
+      ),
+    );
+
+    await expect(
+      authorization.proxy.exchangeAuthorizationCode({
+        ...request,
+        code_verifier: verifier,
+      }),
+    ).rejects.toMatchObject({
+      code: "invalid_grant",
+      description:
+        "Upstream token exchange failed (invalid_client: Bad credentials)",
+    });
+  });
+
   it.each([
     { code: "invalid_grant", suppliedVerifier: "A".repeat(43) },
     { code: "invalid_request", suppliedVerifier: undefined },
