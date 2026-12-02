@@ -6,7 +6,7 @@ import { WebStreamableHTTPServerTransport } from "./WebStreamableHTTPServerTrans
 
 // RFC 9110 (15.5.6): a 405 response MUST carry an Allow header.
 describe("405 responses list the allowed methods", () => {
-  it("EdgeFastMCP answers a GET in stateless mode with Allow: POST", async () => {
+  it("EdgeFastMCP answers a GET in stateless mode with Allow: POST, DELETE", async () => {
     const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
 
     const response = await server.fetch(
@@ -17,7 +17,13 @@ describe("405 responses list the allowed methods", () => {
     );
 
     expect(response.status).toBe(405);
-    expect(response.headers.get("allow")).toBe("POST");
+    expect(response.headers.get("allow")).toBe("POST, DELETE");
+
+    // DELETE is listed because the endpoint serves it.
+    const deleted = await server.fetch(
+      new Request("http://localhost/mcp", { method: "DELETE" }),
+    );
+    expect(deleted.status).toBe(204);
   });
 
   it("WebStreamableHTTPServerTransport answers an unsupported method with Allow", async () => {

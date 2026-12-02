@@ -459,12 +459,13 @@ export class EdgeFastMCP {
     }
 
     // In stateless mode, GET requests are not supported (no server-initiated messages)
-    // RFC 9110 requires a 405 to list the methods the resource supports.
+    // RFC 9110 requires a 405 to list the methods the resource supports;
+    // DELETE is one, answered with 204.
     return this.#errorResponse(
       405,
       -32000,
       "Method Not Allowed: SSE streams not supported in stateless mode",
-      { Allow: "POST" },
+      { Allow: "POST, DELETE" },
     );
   }
 
