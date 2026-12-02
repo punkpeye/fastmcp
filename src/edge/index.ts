@@ -294,7 +294,12 @@ export class EdgeFastMCP {
   /**
    * Create an error HTTP response
    */
-  #errorResponse(status: number, code: number, message: string): Response {
+  #errorResponse(
+    status: number,
+    code: number,
+    message: string,
+    headers: Record<string, string> = {},
+  ): Response {
     return new Response(
       JSON.stringify({
         error: { code, message },
@@ -302,7 +307,7 @@ export class EdgeFastMCP {
         jsonrpc: "2.0",
       }),
       {
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...headers },
         status,
       },
     );
@@ -454,10 +459,13 @@ export class EdgeFastMCP {
     }
 
     // In stateless mode, GET requests are not supported (no server-initiated messages)
+    // RFC 9110 requires a 405 to list the methods the resource supports;
+    // DELETE is one, answered with 204.
     return this.#errorResponse(
       405,
       -32000,
       "Method Not Allowed: SSE streams not supported in stateless mode",
+      { Allow: "POST, DELETE" },
     );
   }
 
