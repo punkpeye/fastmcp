@@ -495,8 +495,8 @@ export class EdgeFastMCP {
       return null;
     }
 
-    // MCP requests must not use null as their ID.
-    if (msg.id === null) {
+    // MCP request IDs are strings or numbers, never null.
+    if (typeof msg.id !== "string" && typeof msg.id !== "number") {
       return this.#rpcError(
         null,
         -32600,

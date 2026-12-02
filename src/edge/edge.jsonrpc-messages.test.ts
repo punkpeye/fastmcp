@@ -45,18 +45,21 @@ describe("EdgeFastMCP JSON-RPC message kinds", () => {
     expect(await response.text()).toBe("");
   });
 
-  it("rejects a request whose id is null", async () => {
-    const response = await post(server, {
-      id: null,
-      jsonrpc: "2.0",
-      method: "ping",
-    });
+  it.each([{ id: null }, { id: true }, { id: {} }, { id: [] }])(
+    "rejects a request whose id is $id",
+    async ({ id }) => {
+      const response = await post(server, {
+        id,
+        jsonrpc: "2.0",
+        method: "ping",
+      });
 
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as JsonRpcReply;
-    expect(body.id).toBeNull();
-    expect(body.error?.code).toBe(-32600);
-  });
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as JsonRpcReply;
+      expect(body.id).toBeNull();
+      expect(body.error?.code).toBe(-32600);
+    },
+  );
 
   it("still answers a request with a numeric id", async () => {
     const response = await post(server, {
