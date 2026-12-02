@@ -465,8 +465,14 @@ export class EdgeFastMCP {
    * Handle individual MCP messages
    */
   async #handleMessage(message: unknown): Promise<JSONRPCMessage | null> {
-    if (!message || typeof message !== "object") {
-      return this.#rpcError(null, -32700, "Parse error: Invalid message");
+    // The body already parsed as JSON, so a value that is not a request
+    // object is an invalid request (-32600), not a parse error (-32700).
+    if (!message || typeof message !== "object" || Array.isArray(message)) {
+      return this.#rpcError(
+        null,
+        -32600,
+        "Invalid Request: message must be a JSON-RPC object",
+      );
     }
 
     const msg = message as {
