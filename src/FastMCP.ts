@@ -655,7 +655,7 @@ type InputPrompt<
   Arguments extends InputPromptArgument<T>[] = InputPromptArgument<T>[],
   Args = PromptArgumentsToObject<Arguments>,
 > = {
-  arguments?: InputPromptArgument<T>[];
+  arguments?: Arguments;
   complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
   description?: string;
   load: (
@@ -768,7 +768,7 @@ type Prompt<
   Arguments extends PromptArgument<T>[] = PromptArgument<T>[],
   Args = PromptArgumentsToObject<Arguments>,
 > = {
-  arguments?: PromptArgument<T>[];
+  arguments?: Arguments;
   complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
   description?: string;
   load: (
@@ -4130,10 +4130,16 @@ export class FastMCP<
 
   /**
    * Adds prompts to the server.
+   * An item without arguments must not widen the other items' argument lists.
    */
+  public addPrompts<const Args extends unknown[]>(prompts: {
+    [K in keyof Args]: InputPrompt<T, Args[K] & InputPromptArgument<T>[]>;
+  }): void;
+  // Preserve the existing explicit shared-argument generic.
   public addPrompts<const Args extends InputPromptArgument<T>[]>(
     prompts: InputPrompt<T, Args>[],
-  ) {
+  ): void;
+  public addPrompts(prompts: InputPrompt<T>[]) {
     const promptsByName = new Map(
       this.#prompts.map((prompt) => [prompt.name, prompt]),
     );
