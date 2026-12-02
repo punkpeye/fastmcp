@@ -318,7 +318,7 @@ export interface OAuthProxyConfig {
    * cannot be overridden — entries with those keys are ignored.
    */
   extraAuthorizationParams?: Record<string, string>;
-  /** Forward client's PKCE to upstream (default: false) */
+  /** Forward the client's S256 PKCE to upstream (default: false) */
   forwardPkce?: boolean;
   /** Secret key for signing JWTs when token swap is enabled */
   jwtSigningKey?: string;
@@ -376,6 +376,8 @@ export interface OAuthTransaction {
   createdAt: Date;
   /** Transaction expiration timestamp */
   expiresAt: Date;
+  /** Whether the upstream authorization uses the client's S256 challenge */
+  forwardPkce?: true;
   /** Unique transaction ID */
   id: string;
   /** Additional state data */
