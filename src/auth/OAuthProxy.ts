@@ -887,6 +887,14 @@ export class OAuthProxy {
       );
     }
 
+    // RFC 7591 §2: jwks and jwks_uri MUST NOT both be present.
+    if (request.jwks != null && request.jwks_uri != null) {
+      throw new OAuthProxyError(
+        "invalid_client_metadata",
+        "jwks and jwks_uri must not both be present",
+      );
+    }
+
     const metadata: ProxyDCRClient["metadata"] = {
       client_name: request.client_name,
       client_uri: request.client_uri,
