@@ -45,6 +45,31 @@ describe("405 responses list the allowed methods", () => {
       expect(response.status).toBe(405);
       expect(response.headers.get("allow")).toBe("GET, POST, DELETE");
     }
+
+    // Other paths still get Hono's 404.
+    const elsewhere = await server.fetch(
+      new Request("http://localhost/other", { method: "PUT" }),
+    );
+    expect(elsewhere.status).toBe(404);
+  });
+
+  it("EdgeFastMCP leaves another method to a route the app adds for it", async () => {
+    const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
+
+    // A hand-written CORS preflight, and a custom route on the MCP path.
+    server.getApp().options("*", (c) => c.body(null, 204));
+    server.getApp().put("/mcp", (c) => c.text("custom"));
+
+    const preflight = await server.fetch(
+      new Request("http://localhost/mcp", { method: "OPTIONS" }),
+    );
+    expect(preflight.status).toBe(204);
+
+    const put = await server.fetch(
+      new Request("http://localhost/mcp", { method: "PUT" }),
+    );
+    expect(put.status).toBe(200);
+    expect(await put.text()).toBe("custom");
   });
 
   it("WebStreamableHTTPServerTransport answers an unsupported method with Allow", async () => {
