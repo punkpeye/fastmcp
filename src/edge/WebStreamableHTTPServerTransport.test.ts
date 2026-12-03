@@ -1848,6 +1848,34 @@ describe("WebStreamableHTTPServerTransport", () => {
     });
   });
 
+  it("should answer -32600 for a message whose method is missing or not a string", async () => {
+    const transport = new WebStreamableHTTPServerTransport({
+      enableJsonResponse: true,
+      sessionIdGenerator: () => "test-session",
+    });
+    await createServer().connect(transport);
+    await transport.handleRequest(createInitializeRequest("application/json"));
+
+    for (const message of [
+      { id: 1, jsonrpc: "2.0" },
+      { id: 2, jsonrpc: "2.0", method: 5 },
+    ]) {
+      const response = await transport.handleRequest(
+        createPostRequest(message, "application/json", "test-session"),
+      );
+
+      // The body parsed as JSON, so JSON-RPC calls this an Invalid Request,
+      // not a Parse error.
+      expect(response.status).toBe(400);
+      const body: JsonResponse = await response.json();
+      expect(body).toMatchObject({
+        error: { code: -32600 },
+        id: null,
+        jsonrpc: "2.0",
+      });
+    }
+  });
+
   it("should not cross-deliver responses between concurrent POSTs", async () => {
     // Pinning the clock collides any wall-clock derived stream id, which would
     // route both responses onto whichever POST registered last.
