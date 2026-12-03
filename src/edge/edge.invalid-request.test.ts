@@ -46,7 +46,7 @@ describe("EdgeFastMCP invalid request objects", () => {
     expect(body.error.code).toBe(-32700);
   });
 
-  it.each([`"text"`, "1", "true", "null"])(
+  it.each([`"text"`, "1", "true", "null", "[]"])(
     "answers -32600 for params that is %s",
     async (params) => {
       const response = await post(
@@ -63,10 +63,10 @@ describe("EdgeFastMCP invalid request objects", () => {
     },
   );
 
-  it("keeps accepting positional params", async () => {
+  it("keeps accepting object params", async () => {
     const response = await post(
       server,
-      '{"id":8,"jsonrpc":"2.0","method":"ping","params":[]}',
+      '{"id":8,"jsonrpc":"2.0","method":"ping","params":{}}',
     );
     const body = (await response.json()) as { id: number; result: unknown };
 
