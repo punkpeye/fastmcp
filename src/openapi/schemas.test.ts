@@ -1419,7 +1419,7 @@ test("buildOutputSchema reads a JSON response declared with different casing or 
   ).toEqual(object("exact"));
 });
 
-test.each(["allOf", "anyOf", "oneOf"] as const)(
+test.each(["allOf", "anyOf"] as const)(
   "buildOutputSchema treats a %s of object schemas as an object",
   (keyword) => {
     const schema = buildOutputSchema(
@@ -1536,6 +1536,56 @@ test("buildOutputSchema skips a composition that can produce a non-object", () =
       },
     }),
     undefined,
+  );
+
+  expect(schema).toBeUndefined();
+});
+
+test("buildOutputSchema skips a oneOf, which a response matching two branches fails", () => {
+  const document: BundledOpenApiDocument = {
+    components: {
+      schemas: {
+        Cat: {
+          properties: {
+            meows: { type: "boolean" },
+            petType: { type: "string" },
+          },
+          required: ["petType"],
+          type: "object",
+        },
+        Dog: {
+          properties: {
+            barks: { type: "boolean" },
+            petType: { type: "string" },
+          },
+          required: ["petType"],
+          type: "object",
+        },
+      },
+    },
+  };
+
+  // { petType: "dog", barks: true } matches both branches, so it fails the
+  // oneOf and a valid response would come back as a tool error.
+  const schema = buildOutputSchema(
+    route({
+      responses: {
+        "200": {
+          content: {
+            "application/json": {
+              schema: {
+                discriminator: { propertyName: "petType" },
+                oneOf: [
+                  { $ref: "#/components/schemas/Cat" },
+                  { $ref: "#/components/schemas/Dog" },
+                ],
+              },
+            },
+          },
+        },
+      },
+    }),
+    buildSharedDefs(document),
   );
 
   expect(schema).toBeUndefined();
