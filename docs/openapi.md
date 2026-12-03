@@ -94,7 +94,7 @@ Eligibility checks the request shape, not the response's content type. Resource 
 
 ## Structured output
 
-When every declared `2xx` response has a usable `application/json` object schema, its tool is given an `outputSchema`, and a successful call returns `structuredContent` (the parsed response object) instead of just a text blob — so an agent can consume typed fields directly rather than parsing JSON out of a string.
+When every declared `2xx` response has a usable `application/json` object schema, its tool is given an `outputSchema`, and a successful call returns `structuredContent` (the parsed response object) instead of just a text blob — so an agent can consume typed fields directly rather than parsing JSON out of a string. `allOf`, `anyOf`, and `oneOf` count when every branch is an object, including a branch reached through a component `$ref`. A branch that is not an object, and a schema that only lists `properties` without `type: object`, keep the tool on plain text.
 
 When several success responses are declared, their object schemas are combined with `anyOf`, so a response matching any declared success schema is accepted. If any success response lacks a usable JSON object schema (for example, an empty `204` response), the tool keeps plain-text output instead.
 

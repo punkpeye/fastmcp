@@ -1419,6 +1419,147 @@ test("buildOutputSchema reads a JSON response declared with different casing or 
   ).toEqual(object("exact"));
 });
 
+test.each(["allOf", "anyOf", "oneOf"] as const)(
+  "buildOutputSchema treats a %s of object schemas as an object",
+  (keyword) => {
+    const schema = buildOutputSchema(
+      route({
+        responses: {
+          "200": {
+            content: {
+              "application/json": {
+                schema: {
+                  [keyword]: [
+                    {
+                      properties: { id: { type: "integer" } },
+                      type: "object",
+                    },
+                    {
+                      properties: { name: { type: "string" } },
+                      type: "object",
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      }),
+      undefined,
+    );
+
+    expect(schema).toEqual({
+      [keyword]: [
+        {
+          properties: { id: { type: "integer" } },
+          type: "object",
+        },
+        {
+          properties: { name: { type: "string" } },
+          type: "object",
+        },
+      ],
+      type: "object",
+    });
+  },
+);
+
+test("buildOutputSchema follows a $ref to an allOf of object schemas", () => {
+  const document: BundledOpenApiDocument = {
+    components: {
+      schemas: {
+        NewPet: {
+          properties: { name: { type: "string" } },
+          required: ["name"],
+          type: "object",
+        },
+        Pet: {
+          allOf: [
+            { $ref: "#/components/schemas/NewPet" },
+            {
+              properties: { id: { type: "integer" } },
+              type: "object",
+            },
+          ],
+        },
+      },
+    },
+  };
+
+  const schema = buildOutputSchema(
+    route({
+      responses: {
+        "200": {
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/Pet" },
+            },
+          },
+        },
+      },
+    }),
+    buildSharedDefs(document),
+  );
+
+  expect(schema).toEqual({
+    $defs: {
+      NewPet: {
+        properties: { name: { type: "string" } },
+        required: ["name"],
+        type: "object",
+      },
+    },
+    allOf: [
+      { $ref: "#/$defs/NewPet" },
+      { properties: { id: { type: "integer" } }, type: "object" },
+    ],
+    type: "object",
+  });
+});
+
+test("buildOutputSchema skips a composition that can produce a non-object", () => {
+  const schema = buildOutputSchema(
+    route({
+      responses: {
+        "200": {
+          content: {
+            "application/json": {
+              schema: {
+                anyOf: [
+                  { properties: { id: { type: "string" } }, type: "object" },
+                  { items: { type: "string" }, type: "array" },
+                ],
+              },
+            },
+          },
+        },
+      },
+    }),
+    undefined,
+  );
+
+  expect(schema).toBeUndefined();
+});
+
+test("buildOutputSchema skips a properties-only schema that never says it is an object", () => {
+  const schema = buildOutputSchema(
+    route({
+      responses: {
+        "200": {
+          content: {
+            "application/json": {
+              schema: { properties: { name: { type: "string" } } },
+            },
+          },
+        },
+      },
+    }),
+    undefined,
+  );
+
+  expect(schema).toBeUndefined();
+});
+
 test("buildOutputSchema skips a response that's explicitly non-object (e.g. an array)", () => {
   const schema = buildOutputSchema(
     route({

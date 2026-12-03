@@ -2126,6 +2126,87 @@ test("outputSchema: a schema-matching JSON response returns structuredContent", 
   expect(result.structuredContent).toEqual({ id: "w1", name: "sprocket" });
 });
 
+test("outputSchema: an allOf of object schemas returns structuredContent", async () => {
+  const payload = { id: 1, name: "sprocket" };
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () =>
+      new Response(JSON.stringify(payload), {
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      components: {
+        schemas: {
+          NewPet: {
+            properties: { name: { type: "string" } },
+            required: ["name"],
+            type: "object",
+          },
+          Pet: {
+            allOf: [
+              { $ref: "#/components/schemas/NewPet" },
+              { properties: { id: { type: "integer" } }, type: "object" },
+            ],
+          },
+        },
+      },
+      info: { title: "Pets", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/pets": {
+          post: {
+            operationId: "createPet",
+            requestBody: {
+              content: {
+                "application/json": {
+                  schema: {
+                    properties: { name: { type: "string" } },
+                    required: ["name"],
+                    type: "object",
+                  },
+                },
+              },
+              required: true,
+            },
+            responses: {
+              "200": {
+                content: {
+                  "application/json": {
+                    schema: { $ref: "#/components/schemas/Pet" },
+                  },
+                },
+                description: "Created",
+              },
+            },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+  try {
+    const { tools } = await client.listTools();
+    expect(
+      tools.find((tool) => tool.name === "createPet")?.outputSchema,
+    ).toMatchObject({
+      type: "object",
+    });
+    const result = await client.callTool({
+      arguments: { name: "sprocket" },
+      name: "createPet",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual(payload);
+  } finally {
+    await server.sessions[0]?.close();
+    await client.close();
+    await server.stop();
+  }
+});
+
 test.each(["Application/JSON", "APPLICATION/JSON; charset=utf-8"])(
   "outputSchema: a mixed-case JSON media type preserves structuredContent: %s",
   async (contentType) => {
