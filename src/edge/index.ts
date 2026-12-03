@@ -956,6 +956,22 @@ export class EdgeFastMCP {
         return new Response(null, { status: 204 });
       }),
     );
+
+    // Any other method on the MCP path is answered here, not by Hono's 404:
+    // the resource exists and only the method does not, so RFC 9110 asks for
+    // a 405 that lists the methods it supports. The method handlers above
+    // answer first; this one runs only when none of them matched.
+    this.#honoApp.all(
+      this.#mcpPath,
+      this.#behindMiddleware(() =>
+        this.#errorResponse(
+          405,
+          -32000,
+          "Method Not Allowed: the MCP endpoint answers GET, POST and DELETE",
+          { Allow: "GET, POST, DELETE" },
+        ),
+      ),
+    );
   }
 }
 

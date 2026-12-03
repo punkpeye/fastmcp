@@ -26,6 +26,27 @@ describe("405 responses list the allowed methods", () => {
     expect(deleted.status).toBe(204);
   });
 
+  it("EdgeFastMCP answers an unsupported method with Allow", async () => {
+    const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
+
+    // The path exists and only the method does not, so this is a 405 rather
+    // than Hono's 404.
+    for (const method of ["PUT", "PATCH", "OPTIONS"]) {
+      const response = await server.fetch(
+        new Request("http://localhost/mcp", {
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          method,
+        }),
+      );
+
+      expect(response.status).toBe(405);
+      expect(response.headers.get("allow")).toBe("GET, POST, DELETE");
+    }
+  });
+
   it("WebStreamableHTTPServerTransport answers an unsupported method with Allow", async () => {
     const transport = new WebStreamableHTTPServerTransport({
       sessionIdGenerator: () => "test-session",
