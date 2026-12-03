@@ -1157,7 +1157,7 @@ export class OAuthProxy {
       proxyCodeChallenge: proxyPkce.challenge,
       proxyCodeVerifier: proxyPkce.verifier,
       scope: params.scope ? params.scope.split(" ") : this.config.scopes || [],
-      state: params.state || this.generateId(),
+      state: params.state ?? "",
     };
 
     await this.stateStore.saveTransaction(transaction);
@@ -2086,7 +2086,10 @@ export class OAuthProxy {
     for (const [name, value] of Object.entries(params)) {
       if (value !== undefined) url.searchParams.set(name, value);
     }
-    url.searchParams.set("state", transaction.state);
+    // RFC 6749 section 4.1.2: `state` is returned only if the client sent it.
+    if (transaction.state) {
+      url.searchParams.set("state", transaction.state);
+    }
     if (this.config.authorizationResponseIss) {
       url.searchParams.set("iss", this.config.baseUrl);
     }

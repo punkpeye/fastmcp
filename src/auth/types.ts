@@ -388,7 +388,7 @@ export interface OAuthTransaction {
   proxyCodeVerifier: string;
   /** Requested scopes */
   scope: string[];
-  /** OAuth state parameter */
+  /** The client's OAuth state parameter; empty when it sent none */
   state: string;
 }
 
