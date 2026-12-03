@@ -410,6 +410,43 @@ describe("WebStreamableHTTPServerTransport", () => {
     },
   );
 
+  it("answers -32600 for a message that parsed but is not a JSON-RPC message", async () => {
+    const transport = new WebStreamableHTTPServerTransport({
+      enableJsonResponse: true,
+      sessionIdGenerator: () => "test-session",
+    });
+    await createServer().connect(transport);
+
+    const invalid = await transport.handleRequest(
+      createPostRequest({ id: 1, jsonrpc: "2.0" }, "application/json"),
+    );
+    expect(invalid.status).toBe(400);
+    const body: JsonResponse = await invalid.json();
+    expect(body).toMatchObject({
+      error: { code: -32600 },
+      id: null,
+      jsonrpc: "2.0",
+    });
+    expect(body.error.message).toBe(
+      "Invalid Request: Invalid JSON-RPC message",
+    );
+
+    // -32700 stays reserved for a body that is not JSON at all.
+    const parseError = await transport.handleRequest(
+      new Request("http://localhost/mcp", {
+        body: "not json",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        method: "POST",
+      }),
+    );
+    expect(parseError.status).toBe(400);
+    const parseErrorBody: JsonResponse = await parseError.json();
+    expect(parseErrorBody.error.code).toBe(-32700);
+  });
+
   it("answers 400 for an unsupported MCP-Protocol-Version header", async () => {
     const transport = new WebStreamableHTTPServerTransport({
       enableJsonResponse: true,
