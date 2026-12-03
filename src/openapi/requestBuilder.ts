@@ -100,11 +100,16 @@ export function resolveBaseUrl(
     );
   }
 
-  let url = server.url;
-
-  for (const [name, variable] of Object.entries(server.variables ?? {})) {
-    url = url.replaceAll(`{${name}}`, () => variable.default);
-  }
+  // Substitute each template placeholder once. A default is a literal, so a
+  // value such as `files/{id}` must not be scanned again when `{id}` is
+  // another variable. The replacement function also keeps `$&` and `$$`
+  // literal, which `String.replaceAll` would otherwise treat as patterns.
+  const variables = server.variables ?? {};
+  const url = server.url.replace(
+    /\{([^{}]+)\}/g,
+    (placeholder, name: string) =>
+      Object.hasOwn(variables, name) ? variables[name].default : placeholder,
+  );
 
   try {
     return new URL(url).toString().replace(/\/$/, "");

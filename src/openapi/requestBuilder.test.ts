@@ -91,6 +91,38 @@ test.each(["$&", "$$", "$`", "$'", "v1"])(
   },
 );
 
+test.each([
+  {
+    order: "path first",
+    variables: Object.fromEntries([
+      ["path", { default: "files/{id}" }],
+      ["id", { default: "0" }],
+    ]),
+  },
+  {
+    order: "id first",
+    variables: Object.fromEntries([
+      ["id", { default: "0" }],
+      ["path", { default: "files/{id}" }],
+    ]),
+  },
+])(
+  "a server variable default is not scanned for other placeholders ($order)",
+  ({ variables }) => {
+    const url = resolveBaseUrl(
+      [
+        {
+          url: "https://example.com/{path}/items/{id}",
+          variables,
+        },
+      ],
+      undefined,
+      undefined,
+    );
+    expect(url).toBe("https://example.com/files/%7Bid%7D/items/0");
+  },
+);
+
 test("a relative servers[0].url with no origin and no baseUrl override throws instead of silently building a broken request", () => {
   expect(() =>
     resolveBaseUrl([{ url: "/api/v3" }], undefined, undefined),
