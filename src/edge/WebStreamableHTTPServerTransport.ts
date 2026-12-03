@@ -22,6 +22,22 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 
 /**
+ * Whether a header lists a media type. RFC 9110 compares type, subtype and
+ * parameter names case-insensitively, so `Application/JSON` names the same
+ * type as `application/json`. Parameters such as `q=0.9` are ignored: only
+ * the ranges matter here, and `*` stays a wildcard rather than a match.
+ */
+export const listsMediaType = (
+  header: null | string,
+  mediaType: string,
+): boolean =>
+  header !== null &&
+  header
+    .toLowerCase()
+    .split(",")
+    .some((range) => range.split(";")[0].trim() === mediaType);
+
+/**
  * The error message for a request whose `MCP-Protocol-Version` header names a
  * version this server does not support, which the specification answers with
  * 400 Bad Request. A request without the header is accepted.
@@ -497,7 +513,7 @@ export class WebStreamableHTTPServerTransport implements Transport {
    */
   private async handleGetRequest(request: Request): Promise<Response> {
     const acceptHeader = request.headers.get("accept");
-    if (!acceptHeader?.includes("text/event-stream")) {
+    if (!listsMediaType(acceptHeader, "text/event-stream")) {
       return this.createErrorResponse(
         406,
         -32000,
@@ -566,8 +582,8 @@ export class WebStreamableHTTPServerTransport implements Transport {
     // Validate Accept header
     const acceptHeader = request.headers.get("accept");
     if (
-      !acceptHeader?.includes("application/json") &&
-      !acceptHeader?.includes("text/event-stream")
+      !listsMediaType(acceptHeader, "application/json") &&
+      !listsMediaType(acceptHeader, "text/event-stream")
     ) {
       return this.createErrorResponse(
         406,
@@ -578,7 +594,7 @@ export class WebStreamableHTTPServerTransport implements Transport {
 
     // Validate Content-Type
     const contentType = request.headers.get("content-type");
-    if (!contentType?.includes("application/json")) {
+    if (!listsMediaType(contentType, "application/json")) {
       return this.createErrorResponse(
         415,
         -32000,
@@ -750,7 +766,7 @@ export class WebStreamableHTTPServerTransport implements Transport {
       .map((msg) => msg.id);
     const useJsonResponse =
       this._enableJsonResponse &&
-      Boolean(acceptHeader?.includes("application/json"));
+      listsMediaType(acceptHeader, "application/json");
 
     // Register the response sink before dispatching: the SDK produces
     // responses asynchronously and send() routes them back by request id.
