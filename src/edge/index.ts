@@ -430,6 +430,28 @@ export class EdgeFastMCP {
       return new Response(null, { status: 202 });
     }
 
+    const payloads: JSONRPCMessage[] = isBatch ? responses : [responses[0]];
+
+    // A client that accepts only text/event-stream is entitled to a stream,
+    // and may reject a JSON body outright. The transport answers it as an SSE
+    // stream, one `data:` frame per message, so do the same here rather than
+    // ignore the Accept header.
+    if (!acceptHeader.includes("application/json")) {
+      return new Response(
+        payloads
+          .map((payload) => `data: ${JSON.stringify(payload)}\n\n`)
+          .join(""),
+        {
+          headers: {
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+            "Content-Type": "text/event-stream",
+          },
+          status: 200,
+        },
+      );
+    }
+
     const responseBody = JSON.stringify(isBatch ? responses : responses[0]);
 
     return new Response(responseBody, {
