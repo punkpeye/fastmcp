@@ -448,7 +448,7 @@ export class EdgeFastMCP {
     // and may reject a JSON body outright. The transport answers it as an SSE
     // stream, one `data:` frame per message, so do the same here rather than
     // ignore the Accept header.
-    if (!acceptHeader.includes("application/json")) {
+    if (!listsMediaType(acceptHeader, "application/json")) {
       return new Response(
         payloads
           .map((payload) => `data: ${JSON.stringify(payload)}\n\n`)

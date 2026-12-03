@@ -63,6 +63,19 @@ describe("EdgeFastMCP honours the Accept header", () => {
     expect(replies.every((reply) => reply.error === undefined)).toBe(true);
   });
 
+  it("reads the Accept header case-insensitively", async () => {
+    const ping = { id: 1, jsonrpc: "2.0", method: "ping" };
+
+    const json = await post(server, ping, "Application/JSON");
+    expect(json.headers.get("content-type")).toBe("application/json");
+
+    const stream = await post(server, ping, "TEXT/EVENT-STREAM");
+    expect(stream.headers.get("content-type")).toBe("text/event-stream");
+    expect(frames(await stream.text())).toEqual([
+      { id: 1, jsonrpc: "2.0", result: {} },
+    ]);
+  });
+
   it("still answers JSON when the client accepts it", async () => {
     const response = await post(
       server,
