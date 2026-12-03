@@ -4241,14 +4241,6 @@ export class FastMCP<
   }
 
   /**
-   * Returns `true` if a tool with the given name has been registered on this
-   * server, `false` otherwise.
-   */
-  public hasTool(name: string): boolean {
-    return this.#tools.some((t) => t.name === name);
-  }
-
-  /**
    * Connects the server to a transport you constructed yourself, instead of
    * letting {@link FastMCP.start} create one.
    *
@@ -4399,6 +4391,14 @@ export class FastMCP<
    */
   public getApp(): Hono {
     return this.#honoApp;
+  }
+
+  /**
+   * Returns `true` if a tool with the given name has been registered on this
+   * server, `false` otherwise.
+   */
+  public hasTool(name: string): boolean {
+    return this.#tools.some((t) => t.name === name);
   }
 
   /**
