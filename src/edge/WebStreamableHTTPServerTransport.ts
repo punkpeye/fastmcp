@@ -638,15 +638,17 @@ export class WebStreamableHTTPServerTransport implements Transport {
       );
     }
 
-    // Validate messages
+    // Validate messages. The body parsed as JSON, so a value that is not a
+    // JSON-RPC message is an invalid request (-32600), not a parse error
+    // (-32700): only a body that is not JSON is a parse error.
     const messages: JSONRPCMessage[] = [];
     for (const msg of arrayMessage) {
       const result = JSONRPCMessageSchema.safeParse(msg);
       if (!result.success) {
         return this.createErrorResponse(
           400,
-          -32700,
-          "Parse error: Invalid JSON-RPC message",
+          -32600,
+          "Invalid Request: Invalid JSON-RPC message",
         );
       }
       messages.push(result.data);
