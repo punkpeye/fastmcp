@@ -518,6 +518,20 @@ export class EdgeFastMCP {
       );
     }
 
+    // JSON-RPC 2.0 §4.2: params, when present, is a structured value — an
+    // object or an array. A primitive or null is an invalid request, as the
+    // SDK's transport also decides when it parses the message.
+    if (
+      msg.params !== undefined &&
+      (msg.params === null || typeof msg.params !== "object")
+    ) {
+      return this.#rpcError(
+        msg.id,
+        -32600,
+        "Invalid Request: params must be an object or an array",
+      );
+    }
+
     const method = msg.method;
     const id = msg.id;
     const params = msg.params as Record<string, unknown> | undefined;

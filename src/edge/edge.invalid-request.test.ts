@@ -45,4 +45,33 @@ describe("EdgeFastMCP invalid request objects", () => {
     expect(response.status).toBe(400);
     expect(body.error.code).toBe(-32700);
   });
+
+  it.each([`"text"`, "1", "true", "null"])(
+    "answers -32600 for params that is %s",
+    async (params) => {
+      const response = await post(
+        server,
+        `{"id":7,"jsonrpc":"2.0","method":"ping","params":${params}}`,
+      );
+      const body = (await response.json()) as {
+        error: { code: number };
+        id: number;
+      };
+
+      expect(body.id).toBe(7);
+      expect(body.error.code).toBe(-32600);
+    },
+  );
+
+  it("keeps accepting positional params", async () => {
+    const response = await post(
+      server,
+      '{"id":8,"jsonrpc":"2.0","method":"ping","params":[]}',
+    );
+    const body = (await response.json()) as { id: number; result: unknown };
+
+    expect(response.status).toBe(200);
+    expect(body.id).toBe(8);
+    expect(body.result).toEqual({});
+  });
 });
