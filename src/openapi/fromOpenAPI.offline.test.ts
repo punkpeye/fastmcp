@@ -2,6 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
+import { z } from "zod";
 
 import { FastMCP } from "../FastMCP.js";
 import { fromOpenAPI } from "./fromOpenAPI.js";
@@ -2269,6 +2270,47 @@ test("mcpNames only uses own overrides for prototype-named operations", async ()
     await client.close();
     await server.stop();
   }
+});
+
+test("fromOpenAPI throws when an auto-generated name collides with an existing tool", async () => {
+  const server = new FastMCP({ name: "My Server", version: "1.0.0" });
+
+  server.addTool({
+    description: "local ping",
+    execute: async () => "local pong",
+    name: "createWidget",
+    parameters: z.object({}),
+  });
+
+  await expect(
+    fromOpenAPI({
+      server,
+      spec: WIDGETS_SPEC,
+    }),
+  ).rejects.toThrow(
+    'fromOpenAPI: the following tool name(s) already exist on the server: "createWidget"',
+  );
+});
+
+test("fromOpenAPI throws when an mcpNames override collides with an existing tool", async () => {
+  const server = new FastMCP({ name: "My Server", version: "1.0.0" });
+
+  server.addTool({
+    description: "local ping",
+    execute: async () => "local pong",
+    name: "ping",
+    parameters: z.object({}),
+  });
+
+  await expect(
+    fromOpenAPI({
+      mcpNames: { createWidget: "ping" },
+      server,
+      spec: WIDGETS_SPEC,
+    }),
+  ).rejects.toThrow(
+    'fromOpenAPI: the following tool name(s) already exist on the server: "ping"',
+  );
 });
 
 test("preserves replacement tokens in server variable defaults when calling a tool", async () => {

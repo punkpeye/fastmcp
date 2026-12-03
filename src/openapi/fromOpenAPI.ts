@@ -46,6 +46,23 @@ export async function fromOpenAPI(
       version: options.version ?? "1.0.0",
     });
 
+  // Detect name collisions with tools already registered on the server before
+  // any tool from this import is added. Collecting all conflicts up front lets
+  // the caller see the full set in a single error rather than one per tool.
+  if (options.server) {
+    const conflicts = [...names.values()].filter((name) =>
+      server.hasTool(name),
+    );
+
+    if (conflicts.length > 0) {
+      throw new Error(
+        "fromOpenAPI: the following tool name(s) already exist on the server: " +
+          conflicts.map((n) => JSON.stringify(n)).join(", ") +
+          ". Rename the operations via mcpNames or remove the conflicting tools before importing.",
+      );
+    }
+  }
+
   const skippedOperations: {
     contentType: string;
     method: string;
