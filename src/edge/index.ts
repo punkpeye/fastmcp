@@ -408,6 +408,17 @@ export class EdgeFastMCP {
       );
     }
 
+    // The protocol forbids batching `initialize` with other messages, and the
+    // transport refuses such a batch rather than negotiate in the middle of an
+    // array. A one-message batch is still answered, as it is there.
+    if (isBatch && messages.length > 1 && messages.some(isInitializeRequest)) {
+      return this.#errorResponse(
+        400,
+        ErrorCode.InvalidRequest,
+        "Invalid Request: The initialize request must not be part of a batch",
+      );
+    }
+
     // initialize negotiates the version in its body, as in the SDK's transport.
     const unsupported = messages.some((message) => isInitializeRequest(message))
       ? undefined
