@@ -42,6 +42,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import { strictInputSchema, zodInputSchema } from "../strictInputSchema.js";
 import {
   listsMediaType,
+  MAXIMUM_BATCH_SIZE,
   MAXIMUM_MESSAGE_SIZE,
   readBodyWithLimit,
   unsupportedProtocolVersion,
@@ -406,6 +407,14 @@ export class EdgeFastMCP {
         400,
         ErrorCode.InvalidRequest,
         "Invalid Request: Batch must contain at least one message",
+      );
+    }
+
+    if (messages.length > MAXIMUM_BATCH_SIZE) {
+      return this.#errorResponse(
+        400,
+        ErrorCode.InvalidRequest,
+        `Invalid Request: Batch must not exceed ${MAXIMUM_BATCH_SIZE} messages`,
       );
     }
 

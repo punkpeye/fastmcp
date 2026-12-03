@@ -74,4 +74,31 @@ describe("EdgeFastMCP invalid request objects", () => {
     expect(body.id).toBe(8);
     expect(body.result).toEqual({});
   });
+
+  it("answers -32600 for a batch larger than the SDK's limit", async () => {
+    const batch = Array.from({ length: 101 }, (_, index) => ({
+      id: index + 1,
+      jsonrpc: "2.0",
+      method: "ping",
+    }));
+    const response = await post(server, JSON.stringify(batch));
+    const body = (await response.json()) as JsonRpcError;
+
+    expect(response.status).toBe(400);
+    expect(body.id).toBeNull();
+    expect(body.error.code).toBe(-32600);
+  });
+
+  it("still accepts a batch at the limit", async () => {
+    const batch = Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1,
+      jsonrpc: "2.0",
+      method: "ping",
+    }));
+    const response = await post(server, JSON.stringify(batch));
+    const body = (await response.json()) as { id: number }[];
+
+    expect(response.status).toBe(200);
+    expect(body).toHaveLength(100);
+  });
 });

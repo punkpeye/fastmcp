@@ -159,6 +159,10 @@ type SSEStream = ReturnType<typeof createSSEStream>;
 
 export const MAXIMUM_MESSAGE_SIZE = 4 * 1024 * 1024; // 4MB
 
+// The SDK's web transport caps a JSON-RPC batch at the same number, so the
+// edge transports answer a larger one the same way: 400 with -32600.
+export const MAXIMUM_BATCH_SIZE = 100;
+
 /**
  * Read a request body as text, giving up once it exceeds
  * `MAXIMUM_MESSAGE_SIZE`. Returns `null` when the cap is exceeded so the
@@ -651,6 +655,14 @@ export class WebStreamableHTTPServerTransport implements Transport {
         400,
         -32600,
         "Invalid Request: Batch must contain at least one message",
+      );
+    }
+
+    if (arrayMessage.length > MAXIMUM_BATCH_SIZE) {
+      return this.createErrorResponse(
+        400,
+        -32600,
+        `Invalid Request: Batch must not exceed ${MAXIMUM_BATCH_SIZE} messages`,
       );
     }
 
