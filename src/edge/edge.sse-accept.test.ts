@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+
+import { EdgeFastMCP } from "./index.js";
+
+type JsonRpcReply = {
+  error?: { code: number };
+  id: null | number | string;
+  result?: unknown;
+};
+
+const post = (server: EdgeFastMCP, body: unknown, accept: string) =>
+  server.fetch(
+    new Request("http://localhost/mcp", {
+      body: JSON.stringify(body),
+      headers: { Accept: accept, "Content-Type": "application/json" },
+      method: "POST",
+    }),
+  );
+
+const frames = (body: string): JsonRpcReply[] =>
+  body
+    .split("\n\n")
+    .filter((frame) => frame.length > 0)
+    .map((frame) => {
+      // Every frame is `data: <json>`, as the transport writes it.
+      expect(frame.startsWith("data: ")).toBe(true);
+      return JSON.parse(frame.slice("data: ".length)) as JsonRpcReply;
+    });
+
+describe("EdgeFastMCP honours the Accept header", () => {
+  const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
+
+  it("answers a request as an SSE frame when only that is accepted", async () => {
+    const response = await post(
+      server,
+      { id: 1, jsonrpc: "2.0", method: "ping" },
+      "text/event-stream",
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+
+    // A client that asked for a stream may reject a JSON body, so the reply
+    // has to arrive framed the way it asked for.
+    const replies = frames(await response.text());
+    expect(replies).toEqual([{ id: 1, jsonrpc: "2.0", result: {} }]);
+  });
+
+  it("answers each message of a batch in its own frame", async () => {
+    const response = await post(
+      server,
+      [
+        { id: 1, jsonrpc: "2.0", method: "ping" },
+        { id: "two", jsonrpc: "2.0", method: "ping" },
+      ],
+      "text/event-stream",
+    );
+
+    expect(response.status).toBe(200);
+
+    const replies = frames(await response.text());
+    expect(replies.map((reply) => reply.id)).toEqual([1, "two"]);
+    expect(replies.every((reply) => reply.error === undefined)).toBe(true);
+  });
+
+  it("reads the Accept header case-insensitively", async () => {
+    const ping = { id: 1, jsonrpc: "2.0", method: "ping" };
+
+    const json = await post(server, ping, "Application/JSON");
+    expect(json.headers.get("content-type")).toBe("application/json");
+
+    const stream = await post(server, ping, "TEXT/EVENT-STREAM");
+    expect(stream.headers.get("content-type")).toBe("text/event-stream");
+    expect(frames(await stream.text())).toEqual([
+      { id: 1, jsonrpc: "2.0", result: {} },
+    ]);
+  });
+
+  it("still answers JSON when the client accepts it", async () => {
+    const response = await post(
+      server,
+      { id: 1, jsonrpc: "2.0", method: "ping" },
+      "application/json, text/event-stream",
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/json");
+    expect((await response.json()) as JsonRpcReply).toMatchObject({
+      id: 1,
+      result: {},
+    });
+  });
+});

@@ -283,8 +283,15 @@ const MAX_OUTPUT_SCHEMA_DEFS = 50;
  * `{ $ref: "#/components/schemas/Pet" }`) is followed via the same
  * `resolveComponentRef` chain-following already used for form-body `$ref`s,
  * so this still covers the common case without needing the schema to spell
- * out `type` inline. This is deliberately **not** "anything not explicitly
- * non-object": the MCP SDK's client-side `tools/list` response validation
+ * out `type` inline. A composition (`allOf` or `anyOf`) is an object when
+ * every branch is, including a branch reached through a component `$ref`. A
+ * branch that is an array, a string, or an unresolved reference keeps the
+ * response as plain text, as does a schema that only lists `properties` and
+ * never says it is an object. So does `oneOf`: a response that matches more
+ * than one branch fails it, and the branches of a discriminated union often
+ * overlap, which would turn a valid response into a tool error. This is
+ * deliberately **not** "anything not explicitly non-object": the MCP SDK's
+ * client-side `tools/list` response validation
  * requires an advertised `outputSchema.type` to literally be the *string*
  * `"object"` — a bare, unresolved `$ref` (no top-level `type` at all) fails
  * that validation and breaks `tools/list` for *every* tool in the response,
@@ -355,12 +362,8 @@ export function buildOutputSchema(
 
     const schema = resolveComponentRef(declaredSchema, sharedDefs);
     const rewritten = rewriteComponentRefs(schema, true) as OpenApiSchema;
-    const { type } = rewritten;
 
-    const isObjectShaped =
-      type === "object" || (Array.isArray(type) && type.includes("object"));
-
-    if (!isObjectShaped) {
+    if (!isAdvertisedObject(rewritten, sharedDefs, new Set())) {
       return undefined;
     }
 
@@ -678,6 +681,81 @@ function findMediaType<TMediaType>(
       );
 
   return key === undefined ? undefined : content[key];
+}
+
+/**
+ * Whether a response schema can be advertised as MCP `outputSchema`, which
+ * requires the literal type `"object"`. An explicit object type qualifies,
+ * and so does an `allOf` or `anyOf` whose every branch does. A schema that
+ * only declares `properties` does not: without `type` it also matches
+ * non-objects. Nor does `oneOf`, which a response matching two overlapping
+ * branches fails.
+ */
+function isAdvertisedObject(
+  schema: OpenApiSchema,
+  sharedDefs: Record<string, OpenApiSchema> | undefined,
+  seen: Set<string>,
+): boolean {
+  const { type } = schema;
+
+  if (type === "object" || (Array.isArray(type) && type.includes("object"))) {
+    return true;
+  }
+
+  if (typeof type === "string" || Array.isArray(type)) {
+    return false;
+  }
+
+  if (typeof schema.$ref === "string") {
+    const name = componentSchemaName(schema.$ref);
+    const target = name === undefined ? undefined : sharedDefs?.[name];
+
+    if (name === undefined || target === undefined || seen.has(name)) {
+      return false;
+    }
+
+    seen.add(name);
+
+    try {
+      return isAdvertisedObject(target, sharedDefs, seen);
+    } finally {
+      seen.delete(name);
+    }
+  }
+
+  if (schema.oneOf !== undefined) {
+    return false;
+  }
+
+  let sawComposition = false;
+
+  for (const keyword of ["allOf", "anyOf"] as const) {
+    const branches = schema[keyword];
+
+    if (!Array.isArray(branches)) {
+      continue;
+    }
+
+    if (branches.length === 0) {
+      return false;
+    }
+
+    sawComposition = true;
+
+    if (
+      !branches.every(
+        (branch) =>
+          branch !== null &&
+          typeof branch === "object" &&
+          !Array.isArray(branch) &&
+          isAdvertisedObject(branch as OpenApiSchema, sharedDefs, seen),
+      )
+    ) {
+      return false;
+    }
+  }
+
+  return sawComposition;
 }
 
 function normalizeExclusiveBound(

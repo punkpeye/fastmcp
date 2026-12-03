@@ -2126,6 +2126,87 @@ test("outputSchema: a schema-matching JSON response returns structuredContent", 
   expect(result.structuredContent).toEqual({ id: "w1", name: "sprocket" });
 });
 
+test("outputSchema: an allOf of object schemas returns structuredContent", async () => {
+  const payload = { id: 1, name: "sprocket" };
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () =>
+      new Response(JSON.stringify(payload), {
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      components: {
+        schemas: {
+          NewPet: {
+            properties: { name: { type: "string" } },
+            required: ["name"],
+            type: "object",
+          },
+          Pet: {
+            allOf: [
+              { $ref: "#/components/schemas/NewPet" },
+              { properties: { id: { type: "integer" } }, type: "object" },
+            ],
+          },
+        },
+      },
+      info: { title: "Pets", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/pets": {
+          post: {
+            operationId: "createPet",
+            requestBody: {
+              content: {
+                "application/json": {
+                  schema: {
+                    properties: { name: { type: "string" } },
+                    required: ["name"],
+                    type: "object",
+                  },
+                },
+              },
+              required: true,
+            },
+            responses: {
+              "200": {
+                content: {
+                  "application/json": {
+                    schema: { $ref: "#/components/schemas/Pet" },
+                  },
+                },
+                description: "Created",
+              },
+            },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+  try {
+    const { tools } = await client.listTools();
+    expect(
+      tools.find((tool) => tool.name === "createPet")?.outputSchema,
+    ).toMatchObject({
+      type: "object",
+    });
+    const result = await client.callTool({
+      arguments: { name: "sprocket" },
+      name: "createPet",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual(payload);
+  } finally {
+    await server.sessions[0]?.close();
+    await client.close();
+    await server.stop();
+  }
+});
+
 test.each(["Application/JSON", "APPLICATION/JSON; charset=utf-8"])(
   "outputSchema: a mixed-case JSON media type preserves structuredContent: %s",
   async (contentType) => {
@@ -2294,6 +2375,41 @@ test("preserves replacement tokens in server variable defaults when calling a to
     expect(result.isError).toBeFalsy();
     expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
       "https://api.example.com/$&/mirror/$&/widgets",
+      expect.objectContaining({ method: "POST" }),
+    );
+  } finally {
+    await server.sessions[0]?.close();
+    await client.close();
+    await server.stop();
+  }
+});
+
+test("does not rescan a server variable default for other placeholders when calling a tool", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      ...WIDGETS_SPEC,
+      servers: [
+        {
+          url: "https://example.com/{path}/items/{id}",
+          variables: Object.fromEntries([
+            ["path", { default: "files/{id}" }],
+            ["id", { default: "0" }],
+          ]),
+        },
+      ],
+    },
+  });
+  const client = await connect(server);
+  try {
+    const result = await client.callTool({
+      arguments: { name: "test" },
+      name: "createWidget",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://example.com/files/%7Bid%7D/items/0/widgets",
       expect.objectContaining({ method: "POST" }),
     );
   } finally {

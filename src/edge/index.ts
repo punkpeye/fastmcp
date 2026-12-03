@@ -41,6 +41,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 
 import { strictInputSchema, zodInputSchema } from "../strictInputSchema.js";
 import {
+  listsMediaType,
   MAXIMUM_BATCH_SIZE,
   MAXIMUM_MESSAGE_SIZE,
   readBodyWithLimit,
@@ -359,8 +360,8 @@ export class EdgeFastMCP {
     // Validate headers
     const acceptHeader = request.headers.get("accept");
     if (
-      !acceptHeader?.includes("application/json") &&
-      !acceptHeader?.includes("text/event-stream")
+      !listsMediaType(acceptHeader, "application/json") &&
+      !listsMediaType(acceptHeader, "text/event-stream")
     ) {
       return this.#errorResponse(
         406,
@@ -370,7 +371,7 @@ export class EdgeFastMCP {
     }
 
     const contentType = request.headers.get("content-type");
-    if (!contentType?.includes("application/json")) {
+    if (!listsMediaType(contentType, "application/json")) {
       return this.#errorResponse(
         415,
         -32000,
@@ -417,6 +418,17 @@ export class EdgeFastMCP {
       );
     }
 
+    // The protocol forbids batching `initialize` with other messages, and the
+    // transport refuses such a batch rather than negotiate in the middle of an
+    // array. A one-message batch is still answered, as it is there.
+    if (isBatch && messages.length > 1 && messages.some(isInitializeRequest)) {
+      return this.#errorResponse(
+        400,
+        ErrorCode.InvalidRequest,
+        "Invalid Request: The initialize request must not be part of a batch",
+      );
+    }
+
     // initialize negotiates the version in its body, as in the SDK's transport.
     const unsupported = messages.some((message) => isInitializeRequest(message))
       ? undefined
@@ -439,6 +451,28 @@ export class EdgeFastMCP {
       return new Response(null, { status: 202 });
     }
 
+    const payloads: JSONRPCMessage[] = isBatch ? responses : [responses[0]];
+
+    // A client that accepts only text/event-stream is entitled to a stream,
+    // and may reject a JSON body outright. The transport answers it as an SSE
+    // stream, one `data:` frame per message, so do the same here rather than
+    // ignore the Accept header.
+    if (!listsMediaType(acceptHeader, "application/json")) {
+      return new Response(
+        payloads
+          .map((payload) => `data: ${JSON.stringify(payload)}\n\n`)
+          .join(""),
+        {
+          headers: {
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+            "Content-Type": "text/event-stream",
+          },
+          status: 200,
+        },
+      );
+    }
+
     const responseBody = JSON.stringify(isBatch ? responses : responses[0]);
 
     return new Response(responseBody, {
@@ -454,7 +488,7 @@ export class EdgeFastMCP {
    */
   async #handleMcpSseRequest(request: Request): Promise<Response> {
     const acceptHeader = request.headers.get("accept");
-    if (!acceptHeader?.includes("text/event-stream")) {
+    if (!listsMediaType(acceptHeader, "text/event-stream")) {
       return this.#errorResponse(
         406,
         -32000,
@@ -524,6 +558,33 @@ export class EdgeFastMCP {
         null,
         -32600,
         "Invalid Request: id must be a string or number",
+      );
+    }
+
+    // Every request names its method, and JSON-RPC makes that a string. A
+    // message without one is not a request, so answering Method not found for
+    // it would name a method the client never sent.
+    if (typeof msg.method !== "string") {
+      return this.#rpcError(
+        msg.id,
+        -32600,
+        "Invalid Request: method must be a string",
+      );
+    }
+
+    // MCP params, when present, are an object. A primitive, null or an array
+    // (JSON-RPC's positional params) is an invalid request, as the SDK's
+    // transport also decides when it parses the message.
+    if (
+      msg.params !== undefined &&
+      (msg.params === null ||
+        typeof msg.params !== "object" ||
+        Array.isArray(msg.params))
+    ) {
+      return this.#rpcError(
+        msg.id,
+        -32600,
+        "Invalid Request: params must be an object",
       );
     }
 
@@ -964,6 +1025,22 @@ export class EdgeFastMCP {
 
         return new Response(null, { status: 204 });
       }),
+    );
+
+    // Any other method on the MCP path gets a 405, not Hono's 404: the
+    // resource exists and only the method does not, so RFC 9110 asks for a
+    // 405 that lists the methods it supports. This is the not-found handler
+    // rather than a route, so a route the app adds for another method on
+    // this path, such as a CORS preflight, still answers.
+    this.#honoApp.notFound((c) =>
+      c.req.path === this.#mcpPath
+        ? this.#errorResponse(
+            405,
+            -32000,
+            "Method Not Allowed: the MCP endpoint answers GET, POST and DELETE",
+            { Allow: "GET, POST, DELETE" },
+          )
+        : c.text("404 Not Found", 404),
     );
   }
 }

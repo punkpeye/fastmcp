@@ -35,7 +35,7 @@ Path Item `$ref`s are supported too: when multiple paths share a definition, eac
 
 Generated tools forward the call's cancellation signal to `fetch`, so cancelling a tool call or closing its session aborts the HTTP request and response-body reading. A custom `fetch` implementation must honor `RequestInit.signal` for this to work. Aborting a request does not undo work the API has already performed; resource reads do not receive a cancellation signal.
 
-Each operation uses the first server in its nearest non-empty `servers` array: operation, then path, then document. Server variables use their defaults, and relative URLs resolve against the spec URL. When none of them lists a server, the OpenAPI default `/` applies, which resolves to the root of the spec URL's host; pass `baseUrl` when the spec is hosted somewhere other than the API it describes. An explicit `baseUrl` overrides this selection for every generated tool or resource.
+Each operation uses the first server in its nearest non-empty `servers` array: operation, then path, then document. Server variables use their defaults as literal text: a default that itself contains `{name}` is not substituted again. Relative URLs resolve against the spec URL. When none of them lists a server, the OpenAPI default `/` applies, which resolves to the root of the spec URL's host; pass `baseUrl` when the spec is hosted somewhere other than the API it describes. An explicit `baseUrl` overrides this selection for every generated tool or resource.
 
 Tool inputs combine path, query, header, cookie, and body fields. If a parameter name is shared across locations or with a body property, it becomes `{name}__{location}`; body properties keep their names. If that generated alias is already occupied, `_2`, `_3`, and so on are appended until it is unique. These aliases only affect MCP input names; HTTP requests still use the original parameter and body names. Header parameters named `Accept`, `Content-Type` or `Authorization` are ignored, as the OpenAPI specification requires, so they never become tool inputs; set those headers through the `headers` option.
 
@@ -94,7 +94,7 @@ Eligibility checks the request shape, not the response's content type. Resource 
 
 ## Structured output
 
-When every declared `2xx` response has a usable `application/json` object schema, its tool is given an `outputSchema`, and a successful call returns `structuredContent` (the parsed response object) instead of just a text blob — so an agent can consume typed fields directly rather than parsing JSON out of a string.
+When every declared `2xx` response has a usable `application/json` object schema, its tool is given an `outputSchema`, and a successful call returns `structuredContent` (the parsed response object) instead of just a text blob — so an agent can consume typed fields directly rather than parsing JSON out of a string. `allOf` and `anyOf` count when every branch is an object, including a branch reached through a component `$ref`. A branch that is not an object, a schema that only lists `properties` without `type: object`, and `oneOf` keep the tool on plain text: a response that matches more than one `oneOf` branch, as overlapping discriminated branches often do, fails validation.
 
 When several success responses are declared, their object schemas are combined with `anyOf`, so a response matching any declared success schema is accepted. If any success response lacks a usable JSON object schema (for example, an empty `204` response), the tool keeps plain-text output instead.
 
