@@ -41,6 +41,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 
 import { strictInputSchema, zodInputSchema } from "../strictInputSchema.js";
 import {
+  listsMediaType,
   MAXIMUM_MESSAGE_SIZE,
   readBodyWithLimit,
   unsupportedProtocolVersion,
@@ -358,8 +359,8 @@ export class EdgeFastMCP {
     // Validate headers
     const acceptHeader = request.headers.get("accept");
     if (
-      !acceptHeader?.includes("application/json") &&
-      !acceptHeader?.includes("text/event-stream")
+      !listsMediaType(acceptHeader, "application/json") &&
+      !listsMediaType(acceptHeader, "text/event-stream")
     ) {
       return this.#errorResponse(
         406,
@@ -369,7 +370,7 @@ export class EdgeFastMCP {
     }
 
     const contentType = request.headers.get("content-type");
-    if (!contentType?.includes("application/json")) {
+    if (!listsMediaType(contentType, "application/json")) {
       return this.#errorResponse(
         415,
         -32000,
@@ -445,7 +446,7 @@ export class EdgeFastMCP {
    */
   async #handleMcpSseRequest(request: Request): Promise<Response> {
     const acceptHeader = request.headers.get("accept");
-    if (!acceptHeader?.includes("text/event-stream")) {
+    if (!listsMediaType(acceptHeader, "text/event-stream")) {
       return this.#errorResponse(
         406,
         -32000,
