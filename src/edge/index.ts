@@ -518,6 +518,17 @@ export class EdgeFastMCP {
       );
     }
 
+    // Every request names its method, and JSON-RPC makes that a string. A
+    // message without one is not a request, so answering Method not found for
+    // it would name a method the client never sent.
+    if (typeof msg.method !== "string") {
+      return this.#rpcError(
+        msg.id,
+        -32600,
+        "Invalid Request: method must be a string",
+      );
+    }
+
     const method = msg.method;
     const id = msg.id;
     const params = msg.params as Record<string, unknown> | undefined;
