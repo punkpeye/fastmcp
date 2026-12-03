@@ -41,6 +41,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 
 import { strictInputSchema, zodInputSchema } from "../strictInputSchema.js";
 import {
+  listsMediaType,
   MAXIMUM_MESSAGE_SIZE,
   readBodyWithLimit,
   unsupportedProtocolVersion,
@@ -358,8 +359,8 @@ export class EdgeFastMCP {
     // Validate headers
     const acceptHeader = request.headers.get("accept");
     if (
-      !acceptHeader?.includes("application/json") &&
-      !acceptHeader?.includes("text/event-stream")
+      !listsMediaType(acceptHeader, "application/json") &&
+      !listsMediaType(acceptHeader, "text/event-stream")
     ) {
       return this.#errorResponse(
         406,
@@ -369,7 +370,7 @@ export class EdgeFastMCP {
     }
 
     const contentType = request.headers.get("content-type");
-    if (!contentType?.includes("application/json")) {
+    if (!listsMediaType(contentType, "application/json")) {
       return this.#errorResponse(
         415,
         -32000,
@@ -405,6 +406,17 @@ export class EdgeFastMCP {
         400,
         ErrorCode.InvalidRequest,
         "Invalid Request: Batch must contain at least one message",
+      );
+    }
+
+    // The protocol forbids batching `initialize` with other messages, and the
+    // transport refuses such a batch rather than negotiate in the middle of an
+    // array. A one-message batch is still answered, as it is there.
+    if (isBatch && messages.length > 1 && messages.some(isInitializeRequest)) {
+      return this.#errorResponse(
+        400,
+        ErrorCode.InvalidRequest,
+        "Invalid Request: The initialize request must not be part of a batch",
       );
     }
 
@@ -445,7 +457,7 @@ export class EdgeFastMCP {
    */
   async #handleMcpSseRequest(request: Request): Promise<Response> {
     const acceptHeader = request.headers.get("accept");
-    if (!acceptHeader?.includes("text/event-stream")) {
+    if (!listsMediaType(acceptHeader, "text/event-stream")) {
       return this.#errorResponse(
         406,
         -32000,
@@ -515,6 +527,17 @@ export class EdgeFastMCP {
         null,
         -32600,
         "Invalid Request: id must be a string or number",
+      );
+    }
+
+    // Every request names its method, and JSON-RPC makes that a string. A
+    // message without one is not a request, so answering Method not found for
+    // it would name a method the client never sent.
+    if (typeof msg.method !== "string") {
+      return this.#rpcError(
+        msg.id,
+        -32600,
+        "Invalid Request: method must be a string",
       );
     }
 

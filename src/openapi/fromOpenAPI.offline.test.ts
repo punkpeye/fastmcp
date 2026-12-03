@@ -2303,6 +2303,41 @@ test("preserves replacement tokens in server variable defaults when calling a to
   }
 });
 
+test("does not rescan a server variable default for other placeholders when calling a tool", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      ...WIDGETS_SPEC,
+      servers: [
+        {
+          url: "https://example.com/{path}/items/{id}",
+          variables: Object.fromEntries([
+            ["path", { default: "files/{id}" }],
+            ["id", { default: "0" }],
+          ]),
+        },
+      ],
+    },
+  });
+  const client = await connect(server);
+  try {
+    const result = await client.callTool({
+      arguments: { name: "test" },
+      name: "createWidget",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://example.com/files/%7Bid%7D/items/0/widgets",
+      expect.objectContaining({ method: "POST" }),
+    );
+  } finally {
+    await server.sessions[0]?.close();
+    await client.close();
+    await server.stop();
+  }
+});
+
 test.each(["3.0.3", "3.1.0"])(
   "a $ref to a component name that needs a JSON Pointer escape keeps the component in OpenAPI %s",
   async (openapi) => {

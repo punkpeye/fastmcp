@@ -1598,6 +1598,39 @@ describe("EdgeFastMCP", () => {
     expect(Array.isArray(body)).toBe(false);
   });
 
+  it("should answer -32600 for a request whose method is missing or not a string", async () => {
+    const server = new EdgeFastMCP({
+      name: "TestServer",
+      version: "1.0.0",
+    });
+
+    for (const message of [
+      { id: 1, jsonrpc: "2.0" },
+      { id: 2, jsonrpc: "2.0", method: 5 },
+    ]) {
+      const response = await server.fetch(
+        new Request("http://localhost/mcp", {
+          body: JSON.stringify(message),
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+          },
+          method: "POST",
+        }),
+      );
+
+      // A request object without a string method is not a request, so this is
+      // Invalid Request rather than Method not found.
+      expect(response.status).toBe(200);
+      const body: JsonResponse = await response.json();
+      expect(body).toMatchObject({
+        error: { code: -32600 },
+        id: message.id,
+        jsonrpc: "2.0",
+      });
+    }
+  });
+
   it("should return error for invalid JSON", async () => {
     const server = new EdgeFastMCP({
       name: "TestServer",
