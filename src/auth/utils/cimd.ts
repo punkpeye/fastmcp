@@ -58,6 +58,19 @@ export async function resolveCimdClient(
     return null;
   }
 
+  // It must not contain userinfo, a fragment, or "." or ".." path segments,
+  // and its path must be more than "/". These are checked on the string as
+  // presented: the URL parser drops an empty userinfo or fragment and
+  // resolves dot segments, so `url` no longer shows them.
+  if (
+    url.pathname === "/" ||
+    clientId.includes("#") ||
+    hasUserinfo(clientId) ||
+    hasDotSegment(clientId)
+  ) {
+    return null;
+  }
+
   if (isPrivateOrLoopbackHost(url.hostname)) {
     return null;
   }
@@ -169,6 +182,21 @@ function expandIPv6(host: string): null | number[] {
 
   const groups = parts.map((g) => Number.parseInt(g || "0", 16));
   return groups.every((g) => !Number.isNaN(g)) ? groups : null;
+}
+
+/**
+ * Whether the path of an https URL string has a "." or ".." segment, in any
+ * spelling the URL parser treats as one (`%2e` included, `\` as a separator).
+ */
+function hasDotSegment(clientId: string): boolean {
+  return splitAuthorityAndPath(clientId)
+    .path.split(/[/\\]/)
+    .some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment));
+}
+
+/** Whether an https URL string has a userinfo component, even an empty one. */
+function hasUserinfo(clientId: string): boolean {
+  return splitAuthorityAndPath(clientId).authority.includes("@");
 }
 
 /**
@@ -305,4 +333,26 @@ async function readBoundedText(response: Response): Promise<null | string> {
   }
 
   return Buffer.concat(chunks).toString("utf-8");
+}
+
+/**
+ * Splits an https URL string (no query or fragment) into its authority and
+ * path as the URL parser reads them, with `\` counted as a separator.
+ */
+function splitAuthorityAndPath(clientId: string): {
+  authority: string;
+  path: string;
+} {
+  const afterScheme = clientId.slice(clientId.indexOf(":") + 1);
+  const authorityAndPath = afterScheme.replace(/^[/\\]*/, "");
+  const pathStart = authorityAndPath.search(/[/\\]/);
+
+  if (pathStart === -1) {
+    return { authority: authorityAndPath, path: "" };
+  }
+
+  return {
+    authority: authorityAndPath.slice(0, pathStart),
+    path: authorityAndPath.slice(pathStart),
+  };
 }
