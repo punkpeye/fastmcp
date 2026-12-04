@@ -840,7 +840,7 @@ export class WebStreamableHTTPServerTransport implements Transport {
       });
     }
 
-    // Return JSON response if enabled and client accepts it
+    // Return JSON when useJsonResponse chose it
     if (jsonResponses) {
       // Wait for the handlers to actually answer, however long they take
       const responses = await jsonResponses;
