@@ -358,6 +358,22 @@ describe("WebStreamableHTTPServerTransport", () => {
     expect(body.result.serverInfo.name).toBe("TestServer");
   });
 
+  it("should respond with JSON to a client that accepts only JSON", async () => {
+    const transport = new WebStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+    await createServer().connect(transport);
+
+    const response = await transport.handleRequest(
+      createInitializeRequest("application/json"),
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/json");
+    const body: JsonResponse = await response.json();
+    expect(body.result.serverInfo.name).toBe("TestServer");
+  });
+
   it.each([false, true])(
     "passes each POST's headers to SDK request handlers (JSON mode: %s)",
     async (enableJsonResponse) => {
