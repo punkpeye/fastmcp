@@ -58,13 +58,17 @@ export async function resolveCimdClient(
     return null;
   }
 
-  // It must not contain userinfo, a fragment, or "." or ".." path segments,
-  // and its path must be more than "/". These are checked on the string as
-  // presented: the URL parser drops an empty userinfo or fragment and
-  // resolves dot segments, so `url` no longer shows them.
+  // draft-ietf-oauth-client-id-metadata-document section 3 also rules out
+  // userinfo, a fragment, "." or ".." path segments and a bare "/" path.
+  // These checks run on the string as presented, because the URL parser
+  // hides some of them: it resolves dot segments, drops an empty userinfo,
+  // reports an empty fragment or query as "", strips tabs and newlines, and
+  // adds the "//" that "https:host/path" lacks.
   if (
+    !/^https:\/\/[^/\\]/i.test(clientId) ||
+    hasSpaceOrControl(clientId) ||
+    /[?#]/.test(clientId) ||
     url.pathname === "/" ||
-    clientId.includes("#") ||
     hasUserinfo(clientId) ||
     hasDotSegment(clientId)
   ) {
@@ -192,6 +196,22 @@ function hasDotSegment(clientId: string): boolean {
   return splitAuthorityAndPath(clientId)
     .path.split(/[/\\]/)
     .some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment));
+}
+
+/**
+ * Whether a string has a space or an ASCII control character. Neither may
+ * appear in a URI, and the URL parser strips some of them.
+ */
+function hasSpaceOrControl(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+
+    if (code <= 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /** Whether an https URL string has a userinfo component, even an empty one. */
@@ -336,23 +356,23 @@ async function readBoundedText(response: Response): Promise<null | string> {
 }
 
 /**
- * Splits an https URL string (no query or fragment) into its authority and
- * path as the URL parser reads them, with `\` counted as a separator.
+ * Splits a client_id that starts with "https://" and has no query or
+ * fragment into its authority and path, with `\` counted as a separator as
+ * the URL parser does.
  */
 function splitAuthorityAndPath(clientId: string): {
   authority: string;
   path: string;
 } {
-  const afterScheme = clientId.slice(clientId.indexOf(":") + 1);
-  const authorityAndPath = afterScheme.replace(/^[/\\]*/, "");
-  const pathStart = authorityAndPath.search(/[/\\]/);
+  const rest = clientId.slice("https://".length);
+  const pathStart = rest.search(/[/\\]/);
 
   if (pathStart === -1) {
-    return { authority: authorityAndPath, path: "" };
+    return { authority: rest, path: "" };
   }
 
   return {
-    authority: authorityAndPath.slice(0, pathStart),
-    path: authorityAndPath.slice(pathStart),
+    authority: rest.slice(0, pathStart),
+    path: rest.slice(pathStart),
   };
 }

@@ -50,7 +50,12 @@ describe("resolveCimdClient client_id URL rules", () => {
     "https://client.example.com/oauth/%2e%2e/client.json",
     "https://client.example.com/oauth/.%2E/client.json",
     "https://client.example.com/oauth/..",
-  ])("rejects a client_id with a dot path segment (%s)", async (clientId) => {
+    "https://client.example.com/oauth\\..\\client.json",
+    "https://client.example.com/oauth/b/..?",
+    "https://client.example.com/oauth/.\t./client.json",
+    "https://client.example.com/oauth/.\n./client.json",
+    "https://client.example.com/oauth/b/.. ",
+  ])("rejects a client_id with a dot path segment (%j)", async (clientId) => {
     const fetchSpy = serveSelfConsistentDocument();
 
     const client = await resolveCimdClient(clientId, REDIRECT_URI, () => true);
@@ -58,6 +63,27 @@ describe("resolveCimdClient client_id URL rules", () => {
     expect(client).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  it.each([
+    "https://client.example.com/client.json?",
+    "https:client.example.com/client.json",
+    "https:/client.example.com/client.json",
+    "https:\\\\client.example.com/client.json",
+  ])(
+    "rejects a client_id the URL parser would rewrite (%s)",
+    async (clientId) => {
+      const fetchSpy = serveSelfConsistentDocument();
+
+      const client = await resolveCimdClient(
+        clientId,
+        REDIRECT_URI,
+        () => true,
+      );
+
+      expect(client).toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     "https://user:pass@client.example.com/client.json",
