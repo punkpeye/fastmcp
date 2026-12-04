@@ -776,9 +776,15 @@ export class WebStreamableHTTPServerTransport implements Transport {
     const requestIds = messages
       .filter((msg) => isJSONRPCRequest(msg))
       .map((msg) => msg.id);
+    // A client that listed only `application/json` said it cannot take a
+    // stream, so answering one would hand it a body it never accepted. The
+    // stream is still the default: with both listed, or when
+    // `enableJsonResponse` asks for JSON, the configured form is kept.
+    const acceptsJson = listsMediaType(acceptHeader, "application/json");
     const useJsonResponse =
-      this._enableJsonResponse &&
-      listsMediaType(acceptHeader, "application/json");
+      acceptsJson &&
+      (this._enableJsonResponse ||
+        !listsMediaType(acceptHeader, "text/event-stream"));
 
     // Register the response sink before dispatching: the SDK produces
     // responses asynchronously and send() routes them back by request id.
