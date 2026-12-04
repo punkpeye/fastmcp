@@ -801,7 +801,23 @@ export class EdgeFastMCP {
     params?: Record<string, unknown>,
   ): Promise<JSONRPCMessage> {
     const toolName = params?.name as string;
-    const toolArgs = params?.arguments as Record<string, unknown> | undefined;
+    const toolArgs = params?.arguments;
+
+    // The MCP schema types arguments as an object. Passing a string or an
+    // array through to the tool hides the mistake: the tool reads fields from
+    // a value that has none, and answers as if the caller had sent nothing.
+    if (
+      toolArgs !== undefined &&
+      (toolArgs === null ||
+        typeof toolArgs !== "object" ||
+        Array.isArray(toolArgs))
+    ) {
+      return this.#rpcError(
+        id,
+        ErrorCode.InvalidParams,
+        "Tool arguments must be an object",
+      );
+    }
 
     const tool = this.#tools.find((t) => t.name === toolName);
     if (!tool) {
