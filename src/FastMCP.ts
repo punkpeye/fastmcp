@@ -56,6 +56,7 @@ import { setTimeout as delay } from "timers/promises";
 import parseURITemplate from "uri-templates";
 import { type JsonSchema, toJsonSchema } from "xsschema";
 import { z } from "zod";
+import { ignoreOverride, zodToJsonSchema } from "zod-to-json-schema";
 
 import type { OAuthProxy } from "./auth/OAuthProxy.js";
 import type {
@@ -522,6 +523,42 @@ function assertToolSchemas(tool: {
   if (tool.outputSchema) {
     assertStandardSchema(tool.name, "outputSchema", tool.outputSchema);
   }
+}
+
+/** Whether a Zod 3 definition is a `.transform()`, not a refine or preprocess. */
+function isZod3Transform(def: unknown): boolean {
+  const { effect, typeName } = def as {
+    effect?: { type?: string };
+    typeName?: string;
+  };
+  return typeName === "ZodEffects" && effect?.type === "transform";
+}
+
+/**
+ * Converts a tool's outputSchema by what the tool returns. Structured content
+ * is the parsed value, so a transform or pipe advertises its output type.
+ */
+async function outputJsonSchema(schema: ToolParameters): Promise<JsonSchema> {
+  if (schema["~standard"].vendor === "zod") {
+    return "_zod" in schema
+      ? zodOutputSchema(schema as z.ZodType, "draft-7")
+      : (zodToJsonSchema(schema as Parameters<typeof zodToJsonSchema>[0], {
+          // Zod 3 cannot describe what a transform returns, so leave it
+          // unconstrained rather than advertise the input it parses.
+          // effectStrategy "any" would also erase refinements' types.
+          override: (def) => (isZod3Transform(def) ? {} : ignoreOverride),
+          pipeStrategy: "output",
+        }) as JsonSchema);
+  }
+  // xsschema's toJsonSchema reads the Standard JSON Schema input side.
+  const standard = schema["~standard"] as {
+    jsonSchema?: {
+      output: (options: { target: "draft-07" }) => JsonSchema;
+    };
+  } & StandardSchemaV1.Props;
+  return standard.jsonSchema
+    ? standard.jsonSchema.output({ target: "draft-07" })
+    : toJsonSchema(schema);
 }
 
 const STREAM_KEEPALIVE_LOGGER = "fastmcp-keepalive";
@@ -3097,10 +3134,7 @@ export class FastMCPSession<
           if (tool.outputSchema) {
             try {
               outputSchema = objectRootSchema(
-                tool.outputSchema["~standard"].vendor === "zod" &&
-                  "_zod" in tool.outputSchema
-                  ? zodOutputSchema(tool.outputSchema as z.ZodType, "draft-7")
-                  : await toJsonSchema(tool.outputSchema),
+                await outputJsonSchema(tool.outputSchema),
               );
             } catch (error) {
               this.#logger.warn(

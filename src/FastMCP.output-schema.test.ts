@@ -1,11 +1,16 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { type } from "arktype";
 import { expect, test } from "vitest";
 import { z } from "zod";
+import { z as z3 } from "zod/v3";
 
-import { FastMCP } from "./FastMCP.js";
+import { FastMCP, type ToolParameters } from "./FastMCP.js";
 
-const callDiscoveredTool = async (outputSchema: z.ZodType, output: unknown) => {
+const callDiscoveredTool = async (
+  outputSchema: ToolParameters,
+  output: unknown,
+) => {
   const server = new FastMCP({ name: "Inventory", version: "1.0.0" });
   server.addTool({
     execute: async () => output,
@@ -243,4 +248,71 @@ test("agrees with a shared property across intersection operands", async () => {
 
   expect(result.isError).toBeFalsy();
   expect(result.structuredContent).toEqual(output);
+});
+
+test.each([
+  {
+    name: "a field pipeline",
+    output: { n: "abcd" },
+    schema: z3.object({
+      n: z3
+        .string()
+        .transform((value) => value.length)
+        .pipe(z3.number()),
+    }),
+  },
+  {
+    name: "an object pipeline",
+    output: { raw: "abcd" },
+    schema: z3
+      .object({ raw: z3.string() })
+      .transform(({ raw }) => ({ n: raw.length }))
+      .pipe(z3.object({ n: z3.number() })),
+  },
+])(
+  "advertises the parsed output of $name in Zod 3",
+  async ({ output, schema: outputSchema }) => {
+    const { result, schema } = await callDiscoveredTool(outputSchema, output);
+
+    expect(schema?.properties?.n).toEqual({ type: "number" });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({ n: 4 });
+  },
+);
+
+test("advertises the parsed output of an ArkType pipeline", async () => {
+  const outputSchema = type({ n: "string" })
+    .pipe(({ n }) => ({ n: n.length }))
+    .to({ n: "number" });
+  const { result, schema } = await callDiscoveredTool(outputSchema, {
+    n: "abcd",
+  });
+
+  expect(schema?.properties?.n).toEqual({ type: "number" });
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toEqual({ n: 4 });
+});
+
+test("lists a defaulted ArkType field as required in the output schema", async () => {
+  const { result, schema } = await callDiscoveredTool(
+    type({ n: "number = 4" }),
+    {},
+  );
+
+  expect(schema?.required).toEqual(["n"]);
+  expect(result.structuredContent).toEqual({ n: 4 });
+});
+
+test("leaves a Zod 3 transform unconstrained but keeps a refinement's type", async () => {
+  const { result, schema } = await callDiscoveredTool(
+    z3.object({
+      n: z3.string().transform((value) => value.length),
+      s: z3.string().refine((value) => value.length > 0),
+    }),
+    { n: "abcd", s: "x" },
+  );
+
+  expect(schema?.properties).toEqual({ n: {}, s: { type: "string" } });
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toEqual({ n: 4, s: "x" });
 });
