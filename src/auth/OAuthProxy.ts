@@ -2004,25 +2004,36 @@ export class OAuthProxy {
     token_type?: string;
   }> {
     // Define Zod schema for token response validation
-    const tokenResponseSchema = z.object({
-      access_token: z.string().min(1, "access_token cannot be empty"),
-      expires_in: z.coerce.number().int().positive().optional(),
-      id_token: z.string().optional(),
-      refresh_expires_in: z.coerce.number().int().positive().optional(),
-      refresh_token: z.string().optional(),
-      // GitHub separates scopes with commas; RFC 6749 allows commas inside
-      // a scope token, so other providers must keep them unchanged.
-      scope: z
-        .string()
-        .transform((scope) =>
-          this.config.upstreamTokenEndpoint ===
-          "https://github.com/login/oauth/access_token"
-            ? scope.split(/[ ,]+/).filter(Boolean).join(" ")
-            : scope,
-        )
-        .optional(),
-      token_type: z.string().optional(),
-    });
+    const tokenResponseSchema = z
+      .object({
+        access_token: z.string().min(1, "access_token cannot be empty"),
+        expires_in: z.coerce.number().int().positive().optional(),
+        id_token: z.string().optional(),
+        refresh_expires_in: z.coerce.number().int().positive().optional(),
+        refresh_token: z.string().optional(),
+        // GitHub names the refresh token lifetime `refresh_token_expires_in`
+        // instead of the `refresh_expires_in` Keycloak and Azure use. Reading
+        // only the latter made a GitHub refresh token look expired after the
+        // proxy's 30-day default, months before GitHub stops honouring it.
+        refresh_token_expires_in: z.coerce.number().int().positive().optional(),
+        // GitHub separates scopes with commas; RFC 6749 allows commas inside
+        // a scope token, so other providers must keep them unchanged.
+        scope: z
+          .string()
+          .transform((scope) =>
+            this.config.upstreamTokenEndpoint ===
+            "https://github.com/login/oauth/access_token"
+              ? scope.split(/[ ,]+/).filter(Boolean).join(" ")
+              : scope,
+          )
+          .optional(),
+        token_type: z.string().optional(),
+      })
+      .transform(({ refresh_token_expires_in, ...tokens }) => ({
+        ...tokens,
+        refresh_expires_in:
+          tokens.refresh_expires_in ?? refresh_token_expires_in,
+      }));
 
     const payload = await this.parseTokenResponseBody(response);
     if (payload instanceof URLSearchParams) {
@@ -2038,6 +2049,9 @@ export class OAuthProxy {
           ? parseInt(params.get("refresh_expires_in")!)
           : undefined,
         refresh_token: params.get("refresh_token") || undefined,
+        refresh_token_expires_in: params.get("refresh_token_expires_in")
+          ? parseInt(params.get("refresh_token_expires_in")!)
+          : undefined,
         scope: params.get("scope") || undefined,
         token_type: params.get("token_type") || undefined,
       };
