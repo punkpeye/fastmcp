@@ -206,11 +206,12 @@ export function buildFlatSchema(
       rewriteComponentRefs(schema),
       "schema",
       "readOnly",
+      sharedDefs,
     ) as OpenApiSchema;
     parameterMap[key] = { in: "body", name };
     bodyKeys.push(key);
 
-    if (isRequired && schema.readOnly !== true) {
+    if (isRequired && !declaresAnnotation(schema, "readOnly", sharedDefs)) {
       requiredBodyKeys.push(key);
     }
   }
@@ -244,6 +245,7 @@ export function buildFlatSchema(
       usedDefs,
       "schemaMap",
       "readOnly",
+      sharedDefs,
     ) as Record<string, OpenApiSchema>;
   }
 
@@ -396,6 +398,7 @@ export function buildOutputSchema(
     outputSchema,
     "schema",
     "writeOnly",
+    sharedDefs,
   ) as JsonSchemaObject;
 }
 
@@ -469,6 +472,46 @@ function componentSchemaName(ref: string): string | undefined {
   }
 
   return undefined;
+}
+
+/**
+ * Whether a property schema is marked `readOnly`/`writeOnly: true`. The
+ * annotation can sit on a `$ref`'d component rather than on the property
+ * itself: a spec that shares a field like `id` or `createdAt` writes it once,
+ * on the definition, and every request and response schema points at it. Such
+ * a property is left out of a `required` list it does not belong in only if
+ * the reference is followed, which is what this does.
+ */
+function declaresAnnotation(
+  schema: OpenApiSchema | undefined,
+  annotation: "readOnly" | "writeOnly",
+  sharedDefs: Record<string, OpenApiSchema> | undefined,
+): boolean {
+  const seen = new Set<string>();
+  let current = schema;
+
+  while (current) {
+    if (current[annotation] === true) {
+      return true;
+    }
+
+    const ref = current.$ref;
+
+    if (typeof ref !== "string") {
+      return false;
+    }
+
+    const name = componentSchemaName(ref);
+
+    if (name === undefined || seen.has(name)) {
+      return false;
+    }
+
+    seen.add(name);
+    current = sharedDefs?.[name];
+  }
+
+  return false;
 }
 
 /**
@@ -847,6 +890,7 @@ function omitRequiredByAnnotation(
   value: unknown,
   mode: WalkMode,
   annotation: "readOnly" | "writeOnly",
+  sharedDefs?: Record<string, OpenApiSchema>,
 ): unknown {
   if (mode === "data" || !value || typeof value !== "object") {
     return value;
@@ -854,7 +898,7 @@ function omitRequiredByAnnotation(
 
   if (Array.isArray(value)) {
     return value.map((item) =>
-      omitRequiredByAnnotation(item, "schema", annotation),
+      omitRequiredByAnnotation(item, "schema", annotation, sharedDefs),
     );
   }
 
@@ -865,6 +909,7 @@ function omitRequiredByAnnotation(
         child,
         mode === "schemaMap" ? "schema" : childMode(key),
         annotation,
+        sharedDefs,
       ),
     ]),
   );
@@ -881,8 +926,11 @@ function omitRequiredByAnnotation(
         !(
           typeof name === "string" &&
           Object.hasOwn(properties, name) &&
-          (properties as Record<string, OpenApiSchema>)[name]?.[annotation] ===
-            true
+          declaresAnnotation(
+            (properties as Record<string, OpenApiSchema>)[name],
+            annotation,
+            sharedDefs,
+          )
         ),
     );
 
