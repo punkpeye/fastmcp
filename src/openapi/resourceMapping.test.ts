@@ -333,3 +333,25 @@ test.each(["object", "string"] as const)(
     ).toBe(false);
   },
 );
+
+test("a generated alias is not rewritten as a later literal path parameter", () => {
+  // With both names in path and query, buildFlatSchema gives `a` the alias
+  // `a__path` and the literal `a__path` the alias `a__path__path`. Rewriting
+  // one parameter at a time would then turn both occurrences into
+  // `{a__path__path}`, leaving the `a__path` argument without a placeholder.
+  const mapping = buildResourceMapping(
+    route({ path: "/x/{a}/{a__path}" }),
+    "getX",
+    {
+      a__path: { in: "path", name: "a" },
+      a__path__path: { in: "path", name: "a__path" },
+      a__path__query: { in: "query", name: "a__path" },
+      a__query: { in: "query", name: "a" },
+    },
+    ["a__path", "a__path__path"],
+  );
+  expect(mapping.kind).toBe("template");
+  expect((mapping as { uriTemplate: string }).uriTemplate).toBe(
+    "openapi://getX/x/{a__path}/{a__path__path}{?a__path__query,a__query}",
+  );
+});
