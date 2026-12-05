@@ -113,6 +113,50 @@ test("accepts input matching the schema", async () => {
 });
 
 test.each([
+  "http://json-schema.org/draft-07/schema",
+  "http://json-schema.org/draft-07/schema#",
+  "https://json-schema.org/draft-07/schema",
+  "https://json-schema.org/draft-07/schema#",
+])("validates draft-07 schemas (%s)", async ($schema) => {
+  const declaredSchema = {
+    $schema,
+    else: { required: ["name"] },
+    if: {
+      properties: { anonymous: { const: true } },
+      required: ["anonymous"],
+    },
+    properties: {
+      anonymous: { type: "boolean" },
+      name: { type: "string" },
+      pair: {
+        additionalItems: false,
+        items: [{ type: "string" }, { type: "number" }],
+        type: "array",
+      },
+    },
+    required: ["pair"],
+    type: "object",
+  };
+  const schema = jsonSchemaAdapter(declaredSchema);
+  const valid = { name: "Alice", pair: ["answer", 42] };
+
+  await expect(schema["~standard"].validate(valid)).resolves.toEqual({
+    value: valid,
+  });
+  await expect(toJsonSchema(schema)).resolves.toEqual(declaredSchema);
+  expect(declaredSchema.$schema).toBe($schema);
+
+  for (const input of [
+    { name: "Alice", pair: [42, "answer"] },
+    { name: "Alice", pair: ["answer", 42, true] },
+    { pair: ["answer", 42] },
+  ]) {
+    const invalid = await schema["~standard"].validate(input);
+    expect(invalid.issues?.length).toBeGreaterThan(0);
+  }
+});
+
+test.each([
   "http://json-schema.org/draft/2020-12/schema",
   "http://json-schema.org/draft/2020-12/schema#",
   "https://json-schema.org/draft/2020-12/schema",
