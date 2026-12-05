@@ -3008,6 +3008,112 @@ test.each(
   },
 );
 
+test("a property that references a component keeps its readOnly and writeOnly annotations", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () =>
+      new Response(JSON.stringify({ name: "widget" }), {
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      // The annotation sits on the definition, as a spec shared across
+      // operations usually writes it, not at the property that uses it.
+      components: {
+        schemas: {
+          CreatedAt: { format: "date-time", readOnly: true, type: "string" },
+          Secret: { type: "string", writeOnly: true },
+          UpdatedAt: { format: "date-time", readOnly: true, type: "string" },
+        },
+      },
+      info: { title: "Widgets API", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/widgets": {
+          post: {
+            operationId: "createWidget",
+            requestBody: {
+              content: {
+                "application/json": {
+                  schema: {
+                    properties: {
+                      createdAt: { $ref: "#/components/schemas/CreatedAt" },
+                      meta: {
+                        properties: {
+                          note: { type: "string" },
+                          updatedAt: { $ref: "#/components/schemas/UpdatedAt" },
+                        },
+                        required: ["updatedAt"],
+                        type: "object",
+                      },
+                      name: { type: "string" },
+                    },
+                    required: ["createdAt", "name"],
+                    type: "object",
+                  },
+                },
+              },
+              required: true,
+            },
+            responses: {
+              200: {
+                content: {
+                  "application/json": {
+                    schema: {
+                      properties: {
+                        name: { type: "string" },
+                        secret: { $ref: "#/components/schemas/Secret" },
+                      },
+                      required: ["name", "secret"],
+                      type: "object",
+                    },
+                  },
+                },
+                description: "OK",
+              },
+            },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    const { tools } = await client.listTools();
+    const tool = tools.find((candidate) => candidate.name === "createWidget");
+
+    // Advertised, but not required: the server fills a readOnly property in.
+    expect(tool?.inputSchema.required).toEqual(["name"]);
+    expect(tool?.inputSchema.properties).toMatchObject({
+      createdAt: { $ref: "#/$defs/CreatedAt" },
+      meta: { properties: { updatedAt: { $ref: "#/$defs/UpdatedAt" } } },
+    });
+    expect(
+      (tool?.inputSchema.properties?.meta as { required?: string[] }).required,
+    ).toBeUndefined();
+    // A writeOnly property never comes back, so a response cannot be required
+    // to carry it.
+    expect(tool?.outputSchema?.required).toEqual(["name"]);
+
+    const result = await client.callTool({
+      arguments: { meta: { note: "hi" }, name: "widget" },
+      name: "createWidget",
+    });
+
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({ name: "widget" });
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ meta: { note: "hi" }, name: "widget" }),
+    );
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
 test("a query parameter declared with application/json content is advertised as that object and sent as one JSON value", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
     async () =>
