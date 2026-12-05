@@ -25,24 +25,44 @@
   "types": "dist/FastMCP.d.ts",
   "exports": {
     ".": {
-      "import": "./dist/FastMCP.js",
-      "types": "./dist/FastMCP.d.ts",
-      "require": "./dist/FastMCP.cjs"
+      "import": {
+        "types": "./dist/FastMCP.d.ts",
+        "default": "./dist/FastMCP.js"
+      },
+      "require": {
+        "types": "./dist/FastMCP.d.cts",
+        "default": "./dist/FastMCP.cjs"
+      }
     },
     "./auth": {
-      "import": "./dist/auth/index.js",
-      "types": "./dist/auth/index.d.ts",
-      "require": "./dist/auth/index.cjs"
+      "import": {
+        "types": "./dist/auth/index.d.ts",
+        "default": "./dist/auth/index.js"
+      },
+      "require": {
+        "types": "./dist/auth/index.d.cts",
+        "default": "./dist/auth/index.cjs"
+      }
     },
     "./edge": {
-      "import": "./dist/edge/index.js",
-      "types": "./dist/edge/index.d.ts",
-      "require": "./dist/edge/index.cjs"
+      "import": {
+        "types": "./dist/edge/index.d.ts",
+        "default": "./dist/edge/index.js"
+      },
+      "require": {
+        "types": "./dist/edge/index.d.cts",
+        "default": "./dist/edge/index.cjs"
+      }
     },
     "./openapi": {
-      "import": "./dist/openapi/index.js",
-      "types": "./dist/openapi/index.d.ts",
-      "require": "./dist/openapi/index.cjs"
+      "import": {
+        "types": "./dist/openapi/index.d.ts",
+        "default": "./dist/openapi/index.js"
+      },
+      "require": {
+        "types": "./dist/openapi/index.d.cts",
+        "default": "./dist/openapi/index.cjs"
+      }
     }
   },
   "dependencies": {
