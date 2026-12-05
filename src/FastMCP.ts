@@ -4428,6 +4428,13 @@ export class FastMCP<
   }
 
   /**
+   * Returns whether a tool with the given name is registered on the server.
+   */
+  public hasTool(name: string): boolean {
+    return this.#tools.some((tool) => tool.name === name);
+  }
+
+  /**
    * Removes a prompt from the server.
    */
   public removePrompt(name: string) {
