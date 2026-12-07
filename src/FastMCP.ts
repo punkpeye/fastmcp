@@ -2689,14 +2689,31 @@ export class FastMCPSession<
           });
         }
 
+        let completed: Completion;
+
+        try {
+          completed = await prompt.complete(
+            request.params.argument.name,
+            request.params.argument.value,
+            this.#auth,
+          );
+        } catch (error) {
+          if (error instanceof McpError) {
+            throw error;
+          }
+
+          // An error's own numeric `code` would otherwise become the JSON-RPC
+          // error code: report it as an internal error, as a failed load is.
+          const errorMessage =
+            error instanceof Error ? error.message : String(error);
+          throw new McpError(
+            ErrorCode.InternalError,
+            `Failed to complete prompt '${ref.name}': ${errorMessage}`,
+          );
+        }
+
         const completion = capCompletionValues(
-          CompletionZodSchema.parse(
-            await prompt.complete(
-              request.params.argument.name,
-              request.params.argument.value,
-              this.#auth,
-            ),
-          ),
+          CompletionZodSchema.parse(completed),
         );
 
         return {
@@ -2733,14 +2750,31 @@ export class FastMCPSession<
           );
         }
 
+        let completed: Completion;
+
+        try {
+          completed = await resource.complete(
+            request.params.argument.name,
+            request.params.argument.value,
+            this.#auth,
+          );
+        } catch (error) {
+          if (error instanceof McpError) {
+            throw error;
+          }
+
+          // An error's own numeric `code` would otherwise become the JSON-RPC
+          // error code: report it as an internal error, as a failed load is.
+          const errorMessage =
+            error instanceof Error ? error.message : String(error);
+          throw new McpError(
+            ErrorCode.InternalError,
+            `Failed to complete resource template '${ref.uri}': ${errorMessage}`,
+          );
+        }
+
         const completion = capCompletionValues(
-          CompletionZodSchema.parse(
-            await resource.complete(
-              request.params.argument.name,
-              request.params.argument.value,
-              this.#auth,
-            ),
-          ),
+          CompletionZodSchema.parse(completed),
         );
 
         return {
@@ -2910,15 +2944,31 @@ export class FastMCPSession<
                 continue;
               }
 
-              const result = await resourceTemplate.load(
-                match,
-                this.#auth,
-                this.#createLoadContext(
-                  request.params?._meta,
-                  extra.sendNotification,
-                  extra.requestId,
-                ),
-              );
+              let result: ResourceResult | ResourceResult[];
+
+              try {
+                result = await resourceTemplate.load(
+                  match,
+                  this.#auth,
+                  this.#createLoadContext(
+                    request.params?._meta,
+                    extra.sendNotification,
+                    extra.requestId,
+                  ),
+                );
+              } catch (error) {
+                if (error instanceof McpError) {
+                  throw error;
+                }
+
+                const errorMessage =
+                  error instanceof Error ? error.message : String(error);
+                throw new McpError(
+                  ErrorCode.InternalError,
+                  `Failed to load resource '${resourceTemplate.name}' (${request.params.uri}): ${errorMessage}`,
+                  { uri: request.params.uri },
+                );
+              }
 
               const resources = Array.isArray(result) ? result : [result];
               return {
