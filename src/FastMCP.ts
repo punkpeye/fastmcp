@@ -1217,7 +1217,7 @@ type ServerOptions<T extends FastMCPSessionAuth> = {
      */
     enabled?: boolean;
     /**
-     * Interval
+     * Interval. Values below 1ms fall back to the default.
      * @default 5000 (5s)
      */
     intervalMs?: number;
@@ -2196,7 +2196,11 @@ export class FastMCPSession<
     return {
       enabled:
         pingConfig.enabled !== undefined ? pingConfig.enabled : defaultEnabled,
-      intervalMs: pingConfig.intervalMs || 5000,
+      // Node clamps intervals below 1 ms to 1 ms.
+      intervalMs:
+        pingConfig.intervalMs && pingConfig.intervalMs >= 1
+          ? pingConfig.intervalMs
+          : 5000,
       logLevel: pingConfig.logLevel || "debug",
     };
   }
