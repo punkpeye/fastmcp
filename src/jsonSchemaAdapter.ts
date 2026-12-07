@@ -128,6 +128,7 @@ async function compileSchema(
     dialect === "https://json-schema.org/draft/2020-12/schema";
   const isDraft2019 =
     dialect === "https://json-schema.org/draft/2019-09/schema";
+  const isDraft07 = dialect === "https://json-schema.org/draft-07/schema";
   let ajvModule;
 
   try {
@@ -166,11 +167,17 @@ async function compileSchema(
     // ajv-formats is optional; `format` keywords are simply not enforced.
   }
 
-  // AJV registers the 2019-09 and 2020-12 meta-schemas under canonical HTTPS URIs.
-  // Normalize only the compiled copy, preserving the caller's advertised schema.
-  return ajv.compile(
-    isDraft2020 || isDraft2019 ? { ...schema, $schema: dialect } : schema,
-  );
+  // AJV registers the 2019-09 and 2020-12 meta-schemas under canonical HTTPS
+  // URIs, and the draft-07 one under its HTTP URI. Normalize only the
+  // compiled copy, preserving the caller's advertised schema.
+  const metaSchema =
+    isDraft2020 || isDraft2019
+      ? dialect
+      : isDraft07
+        ? "http://json-schema.org/draft-07/schema#"
+        : undefined;
+
+  return ajv.compile(metaSchema ? { ...schema, $schema: metaSchema } : schema);
 }
 
 function toIssue(error: AjvErrorObject): StandardSchemaV1.Issue {
