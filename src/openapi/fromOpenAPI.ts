@@ -57,6 +57,10 @@ export async function fromOpenAPI(
   // colliding with either gets a suffix instead of silently replacing the
   // existing tool (see #589).
   const registeredToolNames = new Set<string>();
+  // Every name this call generated. A renamed tool skips them too, so a
+  // collision renames only the tool that collided, never a later one.
+  const generatedNames = new Set(names.values());
+  const renamedTools: { from: string; to: string }[] = [];
 
   for (const route of selected) {
     const name = names.get(route);
@@ -122,9 +126,14 @@ export async function fromOpenAPI(
     const finalName = uniqueName(
       name,
       (candidate) =>
-        registeredToolNames.has(candidate) || server.hasTool(candidate),
+        registeredToolNames.has(candidate) ||
+        server.hasTool(candidate) ||
+        (candidate !== name && generatedNames.has(candidate)),
     );
     registeredToolNames.add(finalName);
+    if (finalName !== name) {
+      renamedTools.push({ from: name, to: finalName });
+    }
 
     server.addTool({
       description:
@@ -157,6 +166,13 @@ export async function fromOpenAPI(
             (op) => `${op.method.toUpperCase()} ${op.path} (${op.contentType})`,
           )
           .join(", "),
+    );
+  }
+
+  if (renamedTools.length > 0) {
+    console.warn(
+      `fromOpenAPI: renamed ${renamedTools.length} tool(s) whose name was already taken on the server: ` +
+        renamedTools.map(({ from, to }) => `${from} -> ${to}`).join(", "),
     );
   }
 

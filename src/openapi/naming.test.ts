@@ -139,11 +139,24 @@ test("uniqueName walks _2, _3, ... past taken names", () => {
   );
 });
 
-test("uniqueName restarts from the stem instead of stacking suffixes", () => {
+test("uniqueName suffixes the whole name, keeping a trailing number", () => {
   const taken = new Set(["foo_2"]);
   expect(uniqueName("foo_2", (candidate) => taken.has(candidate))).toBe(
-    "foo_3",
+    "foo_2_2",
   );
+});
+
+test("a duplicate name ending in a number does not rename a later one", () => {
+  const routes = [
+    route({ operationId: "Step 2", path: "/a" }),
+    route({ operationId: "Step 2", path: "/b" }),
+    route({ operationId: "Step 3", path: "/c" }),
+  ];
+  expect([...generateNames(routes, undefined).values()]).toEqual([
+    "Step_2",
+    "Step_2_2",
+    "Step_3",
+  ]);
 });
 
 test("uniqueName never pushes a capped name past 56 characters", () => {

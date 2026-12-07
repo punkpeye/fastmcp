@@ -1517,6 +1517,7 @@ test("a generated tool colliding with an existing tool gets a _2 suffix instead 
   const fetchImpl = vi.fn(
     async () => new Response(JSON.stringify({ id: "w1" })),
   );
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
   const returned = await fromOpenAPI({
     fetch: fetchImpl,
@@ -1524,6 +1525,12 @@ test("a generated tool colliding with an existing tool gets a _2 suffix instead 
     server: existing,
     spec: WIDGETS_SPEC,
   });
+
+  // The requested name was not used, so the rename is reported.
+  expect(warn).toHaveBeenCalledWith(
+    "fromOpenAPI: renamed 1 tool(s) whose name was already taken on the server: ping -> ping_2",
+  );
+  warn.mockRestore();
 
   const client = await connect(returned);
 
@@ -1595,7 +1602,7 @@ test("two generated tools colliding with the same existing tool get distinct suf
             content: {
               "application/json": {
                 schema: {
-                  properties: { name: "string" },
+                  properties: { name: { type: "string" } },
                   required: ["name"],
                   type: "object",
                 },
@@ -1612,7 +1619,7 @@ test("two generated tools colliding with the same existing tool get distinct suf
             content: {
               "application/json": {
                 schema: {
-                  properties: { name: "string" },
+                  properties: { name: { type: "string" } },
                   required: ["name"],
                   type: "object",
                 },
@@ -1642,6 +1649,11 @@ test("two generated tools colliding with the same existing tool get distinct suf
       "ping_2",
       "ping_3",
     ]);
+    // Only the tool that collided is renamed: createWidget keeps the ping_2
+    // that generateNames gave it.
+    expect(
+      Object.fromEntries(tools.map((tool) => [tool.name, tool.description])),
+    ).toMatchObject({ ping_2: "POST /widgets", ping_3: "POST /gadgets" });
   } finally {
     await client.close();
     await returned.stop();
