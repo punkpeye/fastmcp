@@ -44,9 +44,9 @@ export interface FromOpenAPIOptions {
    * every generated tool call.
    *
    * A function is called once per HTTP request with the context of the MCP
-   * call that caused it, so a header can depend on `context.session`. It is
-   * `undefined` when a resource is read through `server.embedded()`, which
-   * has no request.
+   * call that caused it, so a header can depend on `context.session`. When a
+   * resource is read through `server.embedded()`, it is the context passed as
+   * its second argument, and `undefined` when none is passed.
    */
   headers?:
     | ((
