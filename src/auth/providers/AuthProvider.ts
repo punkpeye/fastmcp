@@ -140,11 +140,15 @@ export abstract class AuthProvider<
     }
 
     const authHeader = request.headers?.authorization;
-    if (!authHeader || !/^Bearer /i.test(authHeader)) {
+    // RFC 6750 section 2.1 separates the scheme from the credentials with one
+    // or more spaces. Slicing a fixed length off only handles one of them, so
+    // a client that writes two would have a leading space on its token.
+    const match = /^Bearer\s+(\S+)$/i.exec(authHeader ?? "");
+    if (!match) {
       return undefined;
     }
 
-    const token = authHeader.slice(7);
+    const token = match[1];
     const upstreamTokens = await this.proxy.loadUpstreamTokens(token);
 
     if (!upstreamTokens) {

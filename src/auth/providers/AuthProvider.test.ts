@@ -91,6 +91,42 @@ describe("OAuthProvider", () => {
       // Without valid upstream tokens, should return undefined
       expect(result).toBeUndefined();
     });
+
+    it("should accept a Bearer header with more than one space", async () => {
+      const provider = new OAuthProvider(baseConfig);
+      const proxy = provider.getProxy();
+      const upstreamTokens: UpstreamTokenSet = {
+        accessToken: "upstream-access-token",
+        expiresIn: 3600,
+        issuedAt: new Date(),
+        scope: ["openid"],
+        tokenType: "Bearer",
+      };
+      const loadUpstreamTokens = vi
+        .spyOn(proxy, "loadUpstreamTokens")
+        .mockResolvedValue(upstreamTokens);
+
+      const request = {
+        headers: { authorization: "Bearer   upstream-access-token" },
+      } as IncomingMessage;
+      const result = await provider.authenticate(request);
+
+      expect(loadUpstreamTokens).toHaveBeenCalledWith("upstream-access-token");
+      expect(result?.accessToken).toBe("upstream-access-token");
+
+      loadUpstreamTokens.mockRestore();
+      proxy.destroy();
+    });
+
+    it("should return undefined when Bearer has no credentials", async () => {
+      const provider = new OAuthProvider(baseConfig);
+      const request = {
+        headers: { authorization: "Bearer    " },
+      } as IncomingMessage;
+      const result = await provider.authenticate(request);
+
+      expect(result).toBeUndefined();
+    });
   });
 });
 
