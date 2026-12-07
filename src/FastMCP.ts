@@ -107,6 +107,12 @@ type FastMCPSessionEvents = {
  */
 export const MEDIA_FETCH_TIMEOUT_MS = 30000;
 
+/**
+ * The longest delay a Node.js timer accepts. Node fires a longer one,
+ * `Infinity` included, after 1 ms instead.
+ */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 type MediaContentInput =
   | { buffer: Buffer }
   | { path: string }
@@ -3397,13 +3403,14 @@ export class FastMCPSession<
           });
 
           if (tool.timeoutMs && !signal.aborted) {
+            const timeoutMs = Math.min(tool.timeoutMs, MAX_TIMER_DELAY_MS);
             timeoutId = setTimeout(() => {
               timeoutAbort.abort(
                 new UserError(
                   `Tool '${request.params.name}' timed out after ${tool.timeoutMs}ms. Consider increasing timeoutMs or optimizing the tool implementation.`,
                 ),
               );
-            }, tool.timeoutMs);
+            }, timeoutMs);
           }
 
           const maybeStringResult = (await Promise.race([
