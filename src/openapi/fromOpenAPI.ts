@@ -5,7 +5,7 @@ import type { FromOpenAPIOptions } from "./types.js";
 import { FastMCP } from "../FastMCP.js";
 import { jsonSchemaAdapter } from "../jsonSchemaAdapter.js";
 import { loadSpec } from "./loadSpec.js";
-import { generateNames } from "./naming.js";
+import { generateNames, uniqueName } from "./naming.js";
 import {
   executeRequest,
   type ExecuteRequestResult,
@@ -51,6 +51,16 @@ export async function fromOpenAPI(
     method: string;
     path: string;
   }[] = [];
+
+  // Names registered as tools by this call, in order. Kept alongside
+  // `server.hasTool` (which sees the pre-existing tools) so a generated name
+  // colliding with either gets a suffix instead of silently replacing the
+  // existing tool (see #589).
+  const registeredToolNames = new Set<string>();
+  // Every name this call generated. A renamed tool skips them too, so a
+  // collision renames only the tool that collided, never a later one.
+  const generatedNames = new Set(names.values());
+  const renamedTools: { from: string; to: string }[] = [];
 
   for (const route of selected) {
     const name = names.get(route);
@@ -107,6 +117,24 @@ export async function fromOpenAPI(
       ? jsonSchemaAdapter(outputSchemaJson)
       : undefined;
 
+    // Suffix at registration time only: a generated name colliding with a
+    // tool already on the server — or with one registered earlier in this
+    // call — becomes `name_2`, `name_3`, ... instead of silently replacing
+    // it (see #589). Routes that never reach this branch (a `GET` mapped to
+    // a resource, or a skipped operation) never touch the taken names, so
+    // they are never renamed and never consume a suffix.
+    const finalName = uniqueName(
+      name,
+      (candidate) =>
+        registeredToolNames.has(candidate) ||
+        server.hasTool(candidate) ||
+        (candidate !== name && generatedNames.has(candidate)),
+    );
+    registeredToolNames.add(finalName);
+    if (finalName !== name) {
+      renamedTools.push({ from: name, to: finalName });
+    }
+
     server.addTool({
       description:
         route.summary ?? `${route.method.toUpperCase()} ${route.path}`,
@@ -122,7 +150,7 @@ export async function fromOpenAPI(
 
         return resolveToolResult(result, outputSchema);
       },
-      name,
+      name: finalName,
       parameters: jsonSchemaAdapter(flatSchema),
       ...(outputSchema ? { outputSchema } : {}),
     });
@@ -138,6 +166,13 @@ export async function fromOpenAPI(
             (op) => `${op.method.toUpperCase()} ${op.path} (${op.contentType})`,
           )
           .join(", "),
+    );
+  }
+
+  if (renamedTools.length > 0) {
+    console.warn(
+      `fromOpenAPI: renamed ${renamedTools.length} tool(s) whose name was already taken on the server: ` +
+        renamedTools.map(({ from, to }) => `${from} -> ${to}`).join(", "),
     );
   }
 

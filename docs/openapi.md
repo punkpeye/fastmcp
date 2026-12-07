@@ -212,6 +212,12 @@ server.addTool({ name: "customTool", execute: async () => "..." });
 await fromOpenAPI({ spec: "https://api.example.com/openapi.json", server });
 ```
 
+If a generated tool name collides with a tool already on the server, the
+generated tool is registered under a suffixed name instead (`ping` becomes
+`ping_2`, then `ping_3`, ...), so the existing tool is never replaced, and
+`fromOpenAPI` logs a warning naming each renamed tool. The same suffixing
+already applies to collisions between two operations in one spec.
+
 ## Known limitations
 
 This scope is deliberately kept tight:

@@ -1561,6 +1561,238 @@ test("registers onto an existing server (`server` option) instead of always crea
   ]);
 });
 
+test("a generated tool colliding with an existing tool gets a _2 suffix instead of replacing it (#589)", async () => {
+  const existing = new FastMCP({ name: "My Server", version: "2.0.0" });
+  existing.addTool({
+    execute: async () => "pong",
+    name: "ping",
+  });
+
+  const fetchImpl = vi.fn(
+    async () => new Response(JSON.stringify({ id: "w1" })),
+  );
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+  const returned = await fromOpenAPI({
+    fetch: fetchImpl,
+    mcpNames: { createWidget: "ping" },
+    server: existing,
+    spec: WIDGETS_SPEC,
+  });
+
+  // The requested name was not used, so the rename is reported.
+  expect(warn).toHaveBeenCalledWith(
+    "fromOpenAPI: renamed 1 tool(s) whose name was already taken on the server: ping -> ping_2",
+  );
+  warn.mockRestore();
+
+  const client = await connect(returned);
+
+  try {
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name).sort()).toEqual(["ping", "ping_2"]);
+
+    // The pre-existing tool survives: "ping" still answers locally.
+    const pingResult = await client.callTool({ arguments: {}, name: "ping" });
+    expect((pingResult.content as { text: string }[])[0].text).toContain(
+      "pong",
+    );
+
+    // The imported operation is reachable under its suffixed name.
+    const ping2Result = await client.callTool({
+      arguments: { name: "sprocket" },
+      name: "ping_2",
+    });
+    expect(fetchImpl).toHaveBeenCalledWith(
+      "https://api.example.com/widgets",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect((ping2Result.content as { text: string }[])[0].text).toContain("w1");
+  } finally {
+    await client.close();
+    await returned.stop();
+  }
+});
+
+test("a collision walks past names already taken by existing tools (#589)", async () => {
+  const existing = new FastMCP({ name: "My Server", version: "2.0.0" });
+  existing.addTool({ execute: async () => "pong", name: "ping" });
+  existing.addTool({ execute: async () => "pong 2", name: "ping_2" });
+
+  const returned = await fromOpenAPI({
+    fetch: vi.fn(async () => new Response("{}")),
+    mcpNames: { createWidget: "ping" },
+    server: existing,
+    spec: WIDGETS_SPEC,
+  });
+
+  const client = await connect(returned);
+
+  try {
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name).sort()).toEqual([
+      "ping",
+      "ping_2",
+      "ping_3",
+    ]);
+  } finally {
+    await client.close();
+    await returned.stop();
+  }
+});
+
+test("two generated tools colliding with the same existing tool get distinct suffixes (#589)", async () => {
+  const existing = new FastMCP({ name: "My Server", version: "2.0.0" });
+  existing.addTool({ execute: async () => "pong", name: "ping" });
+
+  const twoOpSpec = {
+    info: { title: "Widgets API", version: "1.0.0" },
+    openapi: "3.0.3",
+    paths: {
+      "/gadgets": {
+        post: {
+          operationId: "createGadget",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  properties: { name: { type: "string" } },
+                  required: ["name"],
+                  type: "object",
+                },
+              },
+            },
+          },
+          responses: { 200: { description: "OK" } },
+        },
+      },
+      "/widgets": {
+        post: {
+          operationId: "createWidget",
+          requestBody: {
+            content: {
+              "application/json": {
+                schema: {
+                  properties: { name: { type: "string" } },
+                  required: ["name"],
+                  type: "object",
+                },
+              },
+            },
+          },
+          responses: { 200: { description: "OK" } },
+        },
+      },
+    },
+    servers: [{ url: "https://api.example.com" }],
+  };
+
+  const returned = await fromOpenAPI({
+    fetch: vi.fn(async () => new Response("{}")),
+    mcpNames: { createGadget: "ping", createWidget: "ping" },
+    server: existing,
+    spec: twoOpSpec,
+  });
+
+  const client = await connect(returned);
+
+  try {
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name).sort()).toEqual([
+      "ping",
+      "ping_2",
+      "ping_3",
+    ]);
+    // Only the tool that collided is renamed: createWidget keeps the ping_2
+    // that generateNames gave it.
+    expect(
+      Object.fromEntries(tools.map((tool) => [tool.name, tool.description])),
+    ).toMatchObject({ ping_2: "POST /widgets", ping_3: "POST /gadgets" });
+  } finally {
+    await client.close();
+    await returned.stop();
+  }
+});
+
+test("a resource-mapped GET colliding with an existing tool keeps its resource name and consumes no suffix (#589)", async () => {
+  const existing = new FastMCP({ name: "My Server", version: "2.0.0" });
+  existing.addTool({ execute: async () => "pong", name: "ping" });
+
+  const returned = await fromOpenAPI({
+    fetch: vi.fn(async () => new Response(JSON.stringify({ widgets: [] }))),
+    mcpNames: { listWidgets: "ping" },
+    resources: true,
+    server: existing,
+    spec: WIDGETS_READ_SPEC,
+  });
+
+  const client = await connect(returned);
+
+  try {
+    // No tool was suffixed into existence: the only tool is the original.
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(["ping"]);
+
+    const pingResult = await client.callTool({ arguments: {}, name: "ping" });
+    expect((pingResult.content as { text: string }[])[0].text).toContain(
+      "pong",
+    );
+
+    // The GET is still a resource under its generated name.
+    const { resources } = await client.listResources();
+    expect(resources.map((r) => r.uri)).toContain("openapi://ping/widgets");
+  } finally {
+    await client.close();
+    await returned.stop();
+  }
+});
+
+test("a skipped operation colliding with an existing tool consumes no suffix (#589)", async () => {
+  const existing = new FastMCP({ name: "My Server", version: "2.0.0" });
+  existing.addTool({ execute: async () => "pong", name: "ping" });
+
+  const uploadSpec = {
+    info: { title: "Widgets API", version: "1.0.0" },
+    openapi: "3.0.3",
+    paths: {
+      "/widgets/upload": {
+        post: {
+          operationId: "uploadWidget",
+          requestBody: {
+            content: {
+              "multipart/form-data": {
+                schema: {
+                  properties: { file: { type: "string" } },
+                  type: "object",
+                },
+              },
+            },
+          },
+          responses: { 200: { description: "OK" } },
+        },
+      },
+    },
+    servers: [{ url: "https://api.example.com" }],
+  };
+
+  const returned = await fromOpenAPI({
+    fetch: vi.fn(async () => new Response("{}")),
+    mcpNames: { uploadWidget: "ping" },
+    server: existing,
+    spec: uploadSpec,
+  });
+
+  const client = await connect(returned);
+
+  try {
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(["ping"]);
+  } finally {
+    await client.close();
+    await returned.stop();
+  }
+});
+
 test("resources: true — a parameterless GET becomes a static resource, readable end-to-end", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
     async () => new Response(JSON.stringify({ widgets: [] })),

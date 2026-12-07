@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 
 import type { HttpRoute } from "./types.js";
 
-import { generateNames } from "./naming.js";
+import { generateNames, uniqueName } from "./naming.js";
 
 function route(overrides: Partial<HttpRoute>): HttpRoute {
   return {
@@ -126,4 +126,44 @@ test("honors own overrides for Object.prototype property names", () => {
     "create_Widget",
     "get_Value",
   ]);
+});
+
+test("uniqueName returns the base unchanged when it is free", () => {
+  expect(uniqueName("ping", () => false)).toBe("ping");
+});
+
+test("uniqueName walks _2, _3, ... past taken names", () => {
+  const taken = new Set(["ping", "ping_2"]);
+  expect(uniqueName("ping", (candidate) => taken.has(candidate))).toBe(
+    "ping_3",
+  );
+});
+
+test("uniqueName suffixes the whole name, keeping a trailing number", () => {
+  const taken = new Set(["foo_2"]);
+  expect(uniqueName("foo_2", (candidate) => taken.has(candidate))).toBe(
+    "foo_2_2",
+  );
+});
+
+test("a duplicate name ending in a number does not rename a later one", () => {
+  const routes = [
+    route({ operationId: "Step 2", path: "/a" }),
+    route({ operationId: "Step 2", path: "/b" }),
+    route({ operationId: "Step 3", path: "/c" }),
+  ];
+  expect([...generateNames(routes, undefined).values()]).toEqual([
+    "Step_2",
+    "Step_2_2",
+    "Step_3",
+  ]);
+});
+
+test("uniqueName never pushes a capped name past 56 characters", () => {
+  const longName = `${"a".repeat(51)}_1234`;
+  expect(longName.length).toBe(56);
+  const taken = new Set([longName]);
+  const name = uniqueName(longName, (candidate) => taken.has(candidate));
+  expect(name).toBe(`${"a".repeat(51)}_2`);
+  expect(name.length).toBeLessThanOrEqual(56);
 });
