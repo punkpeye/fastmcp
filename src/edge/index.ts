@@ -756,11 +756,13 @@ export class EdgeFastMCP {
     const uri = params?.uri as string;
     const resource = this.#resources.find((r) => r.uri === uri);
 
+    // SEP-2164: a missing resource is -32602 with the requested URI in `data`.
     if (!resource) {
       return this.#rpcError(
         id,
         ErrorCode.InvalidParams,
         `Resource not found: ${uri}`,
+        typeof uri === "string" ? { uri } : undefined,
       );
     }
 
