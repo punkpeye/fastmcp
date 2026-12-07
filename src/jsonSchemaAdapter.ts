@@ -129,6 +129,7 @@ async function compileSchema(
   const isDraft2019 =
     dialect === "https://json-schema.org/draft/2019-09/schema";
   const isDraft07 = dialect === "https://json-schema.org/draft-07/schema";
+  const isDraft06 = dialect === "https://json-schema.org/draft-06/schema";
   let ajvModule;
 
   try {
@@ -168,12 +169,15 @@ async function compileSchema(
   }
 
   // AJV registers the 2019-09 and 2020-12 meta-schemas under canonical HTTPS
-  // URIs, and the draft-07 one under its HTTP URI. Normalize only the
-  // compiled copy, preserving the caller's advertised schema.
+  // URIs, and the draft-07 one under its HTTP URI. Draft-07 only added
+  // keywords to draft-06, so a draft-06 schema compiles as draft-07; the
+  // default AJV class applies draft-07 keywords even with the draft-06
+  // meta-schema added. Normalize only the compiled copy, preserving the
+  // caller's advertised schema.
   const metaSchema =
     isDraft2020 || isDraft2019
       ? dialect
-      : isDraft07
+      : isDraft07 || isDraft06
         ? "http://json-schema.org/draft-07/schema#"
         : undefined;
 

@@ -157,6 +157,43 @@ test.each([
 });
 
 test.each([
+  "http://json-schema.org/draft-06/schema",
+  "http://json-schema.org/draft-06/schema#",
+  "https://json-schema.org/draft-06/schema",
+  "https://json-schema.org/draft-06/schema#",
+])("validates draft-06 schemas (%s)", async ($schema) => {
+  const declaredSchema = {
+    $schema,
+    properties: {
+      kind: { const: "point" },
+      score: { exclusiveMinimum: 0, type: "number" },
+      tags: { contains: { const: "primary" }, type: "array" },
+    },
+    propertyNames: { pattern: "^[a-z]+$" },
+    required: ["kind", "score"],
+    type: "object",
+  };
+  const schema = jsonSchemaAdapter(declaredSchema);
+  const valid = { kind: "point", score: 1, tags: ["primary"] };
+
+  await expect(schema["~standard"].validate(valid)).resolves.toEqual({
+    value: valid,
+  });
+  await expect(toJsonSchema(schema)).resolves.toEqual(declaredSchema);
+  expect(declaredSchema.$schema).toBe($schema);
+
+  for (const input of [
+    { kind: "line", score: 1 },
+    { kind: "point", score: 0 },
+    { kind: "point", score: 1, tags: ["secondary"] },
+    { Kind: "point", kind: "point", score: 1 },
+  ]) {
+    const invalid = await schema["~standard"].validate(input);
+    expect(invalid.issues?.length).toBeGreaterThan(0);
+  }
+});
+
+test.each([
   "http://json-schema.org/draft/2020-12/schema",
   "http://json-schema.org/draft/2020-12/schema#",
   "https://json-schema.org/draft/2020-12/schema",
