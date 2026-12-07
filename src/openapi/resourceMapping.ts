@@ -40,12 +40,12 @@ export function buildResourceMapping(
   const required = new Set(requiredKeys ?? []);
   const args: { name: string; required: boolean }[] = [];
   const queryKeys: string[] = [];
-  let path = route.path;
+  const pathKeys = new Map<string, string>();
 
   for (const [flatKey, mapping] of entries) {
     if (mapping.in === "path") {
-      if (flatKey !== mapping.name) {
-        path = path.replaceAll(`{${mapping.name}}`, `{${flatKey}}`);
+      if (flatKey !== mapping.name && !pathKeys.has(mapping.name)) {
+        pathKeys.set(mapping.name, flatKey);
       }
     } else {
       queryKeys.push(flatKey);
@@ -53,6 +53,19 @@ export function buildResourceMapping(
 
     args.push({ name: flatKey, required: required.has(flatKey) });
   }
+
+  // Rewrite against the original path in a single pass. Successive
+  // replaceAll() calls would rescan placeholders inserted by an earlier
+  // call: for `/x/{a}/{a__path}`, `a` gets the alias `a__path`, so the
+  // later rewrite of the literal `{a__path}` would also rewrite the
+  // placeholder just produced for `a` — leaving `a__path` with none.
+  const path = route.path.replace(
+    /\{([^{}]+)\}/g,
+    (placeholder: string, parameterName: string) => {
+      const flatKey = pathKeys.get(parameterName);
+      return flatKey === undefined ? placeholder : `{${flatKey}}`;
+    },
+  );
 
   const uriTemplate =
     `openapi://${name}${path}` +

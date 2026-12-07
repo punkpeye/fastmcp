@@ -716,6 +716,60 @@ test("resource templates preserve parameters whose literal names collide with ge
   }
 });
 
+test("resource templates rewrite each path placeholder only once", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("ok"));
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    resources: true,
+    spec: {
+      info: { title: "Alias API", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/x/{a}/{a__path}": {
+          get: {
+            operationId: "getX",
+            parameters: [
+              {
+                in: "path",
+                name: "a",
+                required: true,
+                schema: { type: "string" },
+              },
+              { in: "query", name: "a", schema: { type: "string" } },
+              {
+                in: "path",
+                name: "a__path",
+                required: true,
+                schema: { type: "string" },
+              },
+              { in: "query", name: "a__path", schema: { type: "string" } },
+            ],
+            responses: { 200: { description: "OK" } },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    const { resourceTemplates } = await client.listResourceTemplates();
+    expect(resourceTemplates.map((template) => template.uriTemplate)).toEqual([
+      "openapi://getX/x/{a__path}/{a__path__path}{?a__query,a__path__query}",
+    ]);
+
+    await client.readResource({ uri: "openapi://getX/x/one/two" });
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const [calledUrl] = fetchImpl.mock.calls[0]!;
+    expect(new URL(calledUrl).pathname).toBe("/x/one/two");
+  } finally {
+    await Promise.all(server.sessions.map((session) => session.close()));
+    await client.close();
+    await server.stop();
+  }
+});
+
 test.each([
   { expected: ["id,name"], explode: false, style: undefined },
   { expected: ["id,name"], explode: false, style: "form" },
