@@ -1395,3 +1395,109 @@ test("a JSON content path parameter is one encoded segment", async () => {
     `https://api.example.com/pets/${encodeURIComponent(JSON.stringify(filter))}`,
   );
 });
+
+const objectArray = [
+  { G: 200, R: 100 },
+  { G: 50, R: 150 },
+];
+
+test.each([true, false])(
+  "a form query array of objects serializes the members of every object (explode: %s)",
+  async (explode) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+    await executeRequest({
+      args: { color: objectArray },
+      fetchImpl,
+      parameterMap: { color: { explode, in: "query", name: "color" } },
+      route: route({ path: "/colors" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+
+    const [calledUrl] = fetchImpl.mock.calls[0]!;
+    expect(new URL(calledUrl).search).toBe(
+      explode
+        ? "?G=200&R=100&G=50&R=150"
+        : "?color=G%2C200%2CR%2C100%2CG%2C50%2CR%2C150",
+    );
+  },
+);
+
+test.each([
+  { expected: "/colors/G,200,R,100,G,50,R,150", style: undefined },
+  { expected: "/colors/G,200,R,100,G,50,R,150", style: "simple" },
+  {
+    expected: "/colors/.G,200,R,100,G,50,R,150",
+    explode: false,
+    style: "label",
+  },
+  {
+    expected: "/colors/.G=200.R=100.G=50.R=150",
+    explode: true,
+    style: "label",
+  },
+  {
+    expected: "/colors/;color=G,200,R,100,G,50,R,150",
+    explode: false,
+    style: "matrix",
+  },
+  {
+    expected: "/colors/;G=200;R=100;G=50;R=150",
+    explode: true,
+    style: "matrix",
+  },
+] as const)(
+  "a path array of objects serializes as the members of every object: $expected",
+  async ({ expected, explode, style }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+    await executeRequest({
+      args: { color: objectArray },
+      fetchImpl,
+      parameterMap: {
+        color: { explode, in: "path", name: "color", style },
+      },
+      route: route({ path: "/colors/{color}" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+
+    expect(fetchImpl.mock.calls[0]![0]).toBe(
+      `https://api.example.com${expected}`,
+    );
+  },
+);
+
+test.each([true, false])(
+  "a simple header array of objects serializes the members of every object (explode: %s)",
+  async (explode) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+    await executeRequest({
+      args: { filter: objectArray },
+      fetchImpl,
+      parameterMap: {
+        filter: { explode, in: "header", name: "X-Filter" },
+      },
+      route: route({ path: "/items" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+
+    const headers = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
+    expect(headers.get("x-filter")).toBe("G,200,R,100,G,50,R,150");
+  },
+);
+
+test("an array holding a nested member keeps the whole-value fallback", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+  await executeRequest({
+    args: { filter: [{ nested: { value: "x" } }] },
+    fetchImpl,
+    parameterMap: { filter: { in: "header", name: "X-Filter" } },
+    route: route({ path: "/items" }),
+    servers: [{ url: "https://api.example.com" }],
+  });
+
+  const headers = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
+  expect(headers.get("x-filter")).toBe("[object Object]");
+});
