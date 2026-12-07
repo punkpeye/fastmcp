@@ -3622,6 +3622,20 @@ function isLoopbackOrigin(origin: string): boolean {
 }
 
 /**
+ * Whether a handler Hono matched is a route rather than middleware: a route
+ * takes the context alone, middleware also takes `next`. A sub-app mounted
+ * with `route()` wraps its handlers, so look through the wrapper first.
+ */
+function isRouteHandler(handler: (...args: never[]) => unknown): boolean {
+  const wrapped = (handler as { __COMPOSED_HANDLER?: unknown })
+    .__COMPOSED_HANDLER;
+
+  return typeof wrapped === "function"
+    ? isRouteHandler(wrapped as (...args: never[]) => unknown)
+    : handler.length === 1;
+}
+
+/**
  * Whether `transport` is a Streamable HTTP server transport. Duck-typed because
  * mcp-proxy bundles its own copy of the SDK, so `instanceof` would not match.
  */
@@ -5148,8 +5162,16 @@ export class FastMCP<
         outgoing: res,
       });
 
-      // If Hono handled it (not 404), write response and return
-      if (honoResponse.status !== 404) {
+      // A route that answers 404 itself (say, for an unknown id) has handled
+      // the request, so only a path that no route matched falls through to
+      // the endpoints below. Middleware matches any path and does not count.
+      const [matched] = this.#honoApp.router.match(
+        webRequest.method === "HEAD" ? "GET" : webRequest.method,
+        url.pathname,
+      );
+      const routed = matched.some(([[handler]]) => isRouteHandler(handler));
+
+      if (honoResponse.status !== 404 || routed) {
         // Write Hono response to Node.js response
         if (!res.headersSent) {
           res.statusCode = honoResponse.status;
