@@ -3561,3 +3561,67 @@ test("resources: true — a comma in a resource template's query value is sent a
   const url = new URL(String(fetchImpl.mock.calls[0]![0]));
   expect(url.searchParams.getAll("fields")).toEqual(["id,name"]);
 });
+
+test.each([true, false])(
+  "a generated tool sends a query array of objects as JSON items (explode: %s)",
+  async (explode) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+    const server = await fromOpenAPI({
+      fetch: fetchImpl,
+      spec: {
+        info: { title: "Colors API", version: "1.0.0" },
+        openapi: "3.0.3",
+        paths: {
+          "/colors": {
+            get: {
+              operationId: "getColors",
+              parameters: [
+                {
+                  explode,
+                  in: "query",
+                  name: "color",
+                  schema: {
+                    items: {
+                      properties: {
+                        G: { type: "integer" },
+                        R: { type: "integer" },
+                      },
+                      type: "object",
+                    },
+                    type: "array",
+                  },
+                },
+              ],
+              responses: { 200: { description: "OK" } },
+            },
+          },
+        },
+        servers: [{ url: "https://api.example.com" }],
+      },
+    });
+    const client = await connect(server);
+
+    try {
+      const result = await client.callTool({
+        arguments: {
+          color: [
+            { G: 200, R: 100 },
+            { G: 50, R: 150 },
+          ],
+        },
+        name: "getColors",
+      });
+      expect(result.isError).toBeFalsy();
+      expect(fetchImpl).toHaveBeenCalledOnce();
+
+      const items = ['{"G":200,"R":100}', '{"G":50,"R":150}'];
+      expect(
+        new URL(fetchImpl.mock.calls[0]![0]).searchParams.getAll("color"),
+      ).toEqual(explode ? items : [items.join(",")]);
+    } finally {
+      await server.sessions[0]?.close();
+      await client.close();
+      await server.stop();
+    }
+  },
+);

@@ -181,7 +181,8 @@ function appendBracketPairs(
  * times across its filter/expand-style query params. The default `form`
  * style uses repeated keys for arrays and property pairs for objects unless
  * `explode: false` requests a single comma-separated value. Empty form-style
- * arrays and objects remain omitted.
+ * arrays and objects remain omitted. An array's object items are sent as JSON
+ * (see `serializeItem`).
  */
 function appendQueryValue(
   query: URLSearchParams,
@@ -206,7 +207,7 @@ function appendQueryValue(
         ? Object.entries(value as Record<string, unknown>).flat()
         : [value];
     const separator = style === "spaceDelimited" ? " " : "|";
-    query.append(name, items.map(String).join(separator));
+    query.append(name, items.map(serializeItem).join(separator));
     return;
   }
 
@@ -240,12 +241,12 @@ function appendQueryValue(
     Array.isArray(value) &&
     value.length > 0
   ) {
-    query.append(name, value.map(String).join(","));
+    query.append(name, value.map(serializeItem).join(","));
     return;
   }
 
   for (const item of Array.isArray(value) ? value : [value]) {
-    query.append(name, String(item));
+    query.append(name, serializeItem(item));
   }
 }
 
@@ -342,8 +343,9 @@ function encodePathComponent(value: string): string {
 }
 
 /**
- * Simple-style arrays use comma-separated items; flat objects use alternating
- * keys/values, or key=value pairs when exploded. Label and matrix styles add
+ * Simple-style arrays use comma-separated items, an object item as JSON (see
+ * `serializeItem`); flat objects use alternating keys/values, or key=value
+ * pairs when exploded. Label and matrix styles add
  * their `.` or `;name=` prefixes (see `encodePrefixedPathValue`). Encode each
  * component before adding separators so commas, equals signs and slashes in
  * the data cannot become serialization structure.
@@ -363,12 +365,10 @@ function encodePathValue(
     }
   }
 
-  if (
-    (style === undefined || style === "simple") &&
-    Array.isArray(value) &&
-    value.every((item) => item === null || typeof item !== "object")
-  ) {
-    return value.map((item) => encodePathComponent(String(item))).join(",");
+  if ((style === undefined || style === "simple") && Array.isArray(value)) {
+    return value
+      .map((item) => encodePathComponent(serializeItem(item)))
+      .join(",");
   }
 
   if (
@@ -404,8 +404,10 @@ function encodePathValue(
  * `.blue,black` or `;color=blue,black`, and with `explode: true` `.blue.black`
  * or `;color=blue;color=black`. A flat object becomes `.R,100,G,200` or
  * `;color=R,100,G,200`, and with `explode: true` `.R=100.G=200` or
- * `;R=100;G=200`. An empty array or object expands to nothing. Returns
- * `undefined` for null and nested values, which keep the whole-value fallback.
+ * `;R=100;G=200`. An array's object items are sent as JSON (see
+ * `serializeItem`). An empty array or object expands to nothing. Returns
+ * `undefined` for null and for an object with nested values, which keep the
+ * whole-value fallback.
  */
 function encodePrefixedPathValue(
   name: string,
@@ -433,11 +435,7 @@ function encodePrefixedPathValue(
   let pairs: [string, string][] | undefined;
 
   if (Array.isArray(value)) {
-    if (!value.every(isFlat)) {
-      return undefined;
-    }
-
-    items = value.map((item) => encodePathComponent(String(item)));
+    items = value.map((item) => encodePathComponent(serializeItem(item)));
   } else {
     const entries = Object.entries(value as Record<string, unknown>);
 
@@ -689,9 +687,11 @@ async function resolveHeaders(
 
 /**
  * Flat simple-style header objects use alternating keys/values, or key=value
- * pairs when exploded. Unlike a path value, a header is sent as given: OpenAPI
- * 3.2 rules out percent-encoding one, and scalar and array headers are not
- * encoded either. Other styles/shapes retain their existing string conversion.
+ * pairs when exploded, and arrays comma-separated items, an object item as
+ * JSON (see `serializeItem`). Unlike a path value, a header is sent as given:
+ * OpenAPI 3.2 rules out percent-encoding one, and scalar and array headers
+ * are not encoded either. Other styles/shapes retain their existing string
+ * conversion.
  */
 function serializeHeaderValue(
   value: unknown,
@@ -717,7 +717,22 @@ function serializeHeaderValue(
     }
   }
 
+  if (Array.isArray(value)) {
+    return value.map(serializeItem).join(",");
+  }
+
   return String(value);
+}
+
+/**
+ * An array item as text. OpenAPI defines no style serialization for an array
+ * of objects, and `String()` would send each object as `[object Object]`, so
+ * an object or array item is sent as JSON, as Swagger UI does.
+ */
+function serializeItem(item: unknown): string {
+  return item !== null && typeof item === "object"
+    ? JSON.stringify(item)
+    : String(item);
 }
 
 /**

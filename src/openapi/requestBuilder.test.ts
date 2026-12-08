@@ -1442,3 +1442,99 @@ test("decodes an error response with its declared charset", async () => {
     }),
   ).rejects.toThrow("GET /menu failed with 500: café");
 });
+
+const objectArray = [
+  { G: 200, R: 100 },
+  { G: 50, R: 150 },
+];
+// '{"G":200,"R":100}' and '{"G":50,"R":150}', percent-encoded.
+const encodedObjects = [
+  "%7B%22G%22%3A200%2C%22R%22%3A100%7D",
+  "%7B%22G%22%3A50%2C%22R%22%3A150%7D",
+];
+
+test.each([true, false])(
+  "a form query array of objects sends each object as JSON (explode: %s)",
+  async (explode) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+    await executeRequest({
+      args: { color: objectArray },
+      fetchImpl,
+      parameterMap: { color: { explode, in: "query", name: "color" } },
+      route: route({ path: "/colors" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+
+    const [calledUrl] = fetchImpl.mock.calls[0]!;
+    expect(new URL(calledUrl).search).toBe(
+      explode
+        ? `?color=${encodedObjects[0]}&color=${encodedObjects[1]}`
+        : `?color=${encodedObjects.join("%2C")}`,
+    );
+  },
+);
+
+test.each([
+  { expected: `/colors/${encodedObjects.join(",")}`, style: undefined },
+  { expected: `/colors/${encodedObjects.join(",")}`, style: "simple" },
+  {
+    expected: `/colors/.${encodedObjects.join(",")}`,
+    explode: false,
+    style: "label",
+  },
+  {
+    expected: `/colors/.${encodedObjects.join(".")}`,
+    explode: true,
+    style: "label",
+  },
+  {
+    expected: `/colors/;color=${encodedObjects.join(",")}`,
+    explode: false,
+    style: "matrix",
+  },
+  {
+    expected: `/colors/;color=${encodedObjects.join(";color=")}`,
+    explode: true,
+    style: "matrix",
+  },
+] as const)(
+  "a path array of objects sends each object as JSON: $style, explode $explode",
+  async ({ expected, explode, style }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+    await executeRequest({
+      args: { color: objectArray },
+      fetchImpl,
+      parameterMap: {
+        color: { explode, in: "path", name: "color", style },
+      },
+      route: route({ path: "/colors/{color}" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+
+    expect(fetchImpl.mock.calls[0]![0]).toBe(
+      `https://api.example.com${expected}`,
+    );
+  },
+);
+
+test.each([true, false])(
+  "a header array of objects sends each object as JSON (explode: %s)",
+  async (explode) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+    await executeRequest({
+      args: { filter: objectArray },
+      fetchImpl,
+      parameterMap: {
+        filter: { explode, in: "header", name: "X-Filter" },
+      },
+      route: route({ path: "/items" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+
+    const headers = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
+    expect(headers.get("x-filter")).toBe('{"G":200,"R":100},{"G":50,"R":150}');
+  },
+);
