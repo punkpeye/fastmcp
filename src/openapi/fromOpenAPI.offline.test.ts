@@ -3563,7 +3563,7 @@ test("resources: true — a comma in a resource template's query value is sent a
 });
 
 test.each([true, false])(
-  "a generated tool sends a query array of objects as the members of every object (explode: %s)",
+  "a generated tool sends a query array of objects as JSON items (explode: %s)",
   async (explode) => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
     const server = await fromOpenAPI({
@@ -3613,11 +3613,11 @@ test.each([true, false])(
       });
       expect(result.isError).toBeFalsy();
       expect(fetchImpl).toHaveBeenCalledOnce();
-      expect(new URL(fetchImpl.mock.calls[0]![0]).search).toBe(
-        explode
-          ? "?G=200&R=100&G=50&R=150"
-          : "?color=G%2C200%2CR%2C100%2CG%2C50%2CR%2C150",
-      );
+
+      const items = ['{"G":200,"R":100}', '{"G":50,"R":150}'];
+      expect(
+        new URL(fetchImpl.mock.calls[0]![0]).searchParams.getAll("color"),
+      ).toEqual(explode ? items : [items.join(",")]);
     } finally {
       await server.sessions[0]?.close();
       await client.close();

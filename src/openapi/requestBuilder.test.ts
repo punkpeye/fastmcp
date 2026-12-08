@@ -1447,9 +1447,14 @@ const objectArray = [
   { G: 200, R: 100 },
   { G: 50, R: 150 },
 ];
+// '{"G":200,"R":100}' and '{"G":50,"R":150}', percent-encoded.
+const encodedObjects = [
+  "%7B%22G%22%3A200%2C%22R%22%3A100%7D",
+  "%7B%22G%22%3A50%2C%22R%22%3A150%7D",
+];
 
 test.each([true, false])(
-  "a form query array of objects serializes the members of every object (explode: %s)",
+  "a form query array of objects sends each object as JSON (explode: %s)",
   async (explode) => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
 
@@ -1464,37 +1469,37 @@ test.each([true, false])(
     const [calledUrl] = fetchImpl.mock.calls[0]!;
     expect(new URL(calledUrl).search).toBe(
       explode
-        ? "?G=200&R=100&G=50&R=150"
-        : "?color=G%2C200%2CR%2C100%2CG%2C50%2CR%2C150",
+        ? `?color=${encodedObjects[0]}&color=${encodedObjects[1]}`
+        : `?color=${encodedObjects.join("%2C")}`,
     );
   },
 );
 
 test.each([
-  { expected: "/colors/G,200,R,100,G,50,R,150", style: undefined },
-  { expected: "/colors/G,200,R,100,G,50,R,150", style: "simple" },
+  { expected: `/colors/${encodedObjects.join(",")}`, style: undefined },
+  { expected: `/colors/${encodedObjects.join(",")}`, style: "simple" },
   {
-    expected: "/colors/.G,200,R,100,G,50,R,150",
+    expected: `/colors/.${encodedObjects.join(",")}`,
     explode: false,
     style: "label",
   },
   {
-    expected: "/colors/.G=200.R=100.G=50.R=150",
+    expected: `/colors/.${encodedObjects.join(".")}`,
     explode: true,
     style: "label",
   },
   {
-    expected: "/colors/;color=G,200,R,100,G,50,R,150",
+    expected: `/colors/;color=${encodedObjects.join(",")}`,
     explode: false,
     style: "matrix",
   },
   {
-    expected: "/colors/;G=200;R=100;G=50;R=150",
+    expected: `/colors/;color=${encodedObjects.join(";color=")}`,
     explode: true,
     style: "matrix",
   },
 ] as const)(
-  "a path array of objects serializes as the members of every object: $expected",
+  "a path array of objects sends each object as JSON: $style, explode $explode",
   async ({ expected, explode, style }) => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
 
@@ -1515,7 +1520,7 @@ test.each([
 );
 
 test.each([true, false])(
-  "a simple header array of objects serializes the members of every object (explode: %s)",
+  "a header array of objects sends each object as JSON (explode: %s)",
   async (explode) => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
 
@@ -1530,21 +1535,6 @@ test.each([true, false])(
     });
 
     const headers = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
-    expect(headers.get("x-filter")).toBe("G,200,R,100,G,50,R,150");
+    expect(headers.get("x-filter")).toBe('{"G":200,"R":100},{"G":50,"R":150}');
   },
 );
-
-test("an array holding a nested member keeps the whole-value fallback", async () => {
-  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
-
-  await executeRequest({
-    args: { filter: [{ nested: { value: "x" } }] },
-    fetchImpl,
-    parameterMap: { filter: { in: "header", name: "X-Filter" } },
-    route: route({ path: "/items" }),
-    servers: [{ url: "https://api.example.com" }],
-  });
-
-  const headers = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
-  expect(headers.get("x-filter")).toBe("[object Object]");
-});

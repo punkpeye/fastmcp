@@ -180,9 +180,9 @@ function appendBracketPairs(
  * real, if less common, OpenAPI styles — Stripe alone uses `deepObject` 354
  * times across its filter/expand-style query params. The default `form`
  * style uses repeated keys for arrays and property pairs for objects unless
- * `explode: false` requests a single comma-separated value. An array of
- * objects expands to the members of each object, exploded or not. Empty
- * form-style arrays and objects remain omitted.
+ * `explode: false` requests a single comma-separated value. Empty form-style
+ * arrays and objects remain omitted. An array's object items are sent as JSON
+ * (see `serializeItem`).
  */
 function appendQueryValue(
   query: URLSearchParams,
@@ -207,21 +207,7 @@ function appendQueryValue(
         ? Object.entries(value as Record<string, unknown>).flat()
         : [value];
     const separator = style === "spaceDelimited" ? " " : "|";
-    query.append(name, items.map(String).join(separator));
-    return;
-  }
-
-  const members = objectItemMembers(value);
-
-  if ((style === undefined || style === "form") && members) {
-    if (explode === false) {
-      query.append(name, members.flat().join(","));
-    } else {
-      for (const [key, member] of members) {
-        query.append(key, member);
-      }
-    }
-
+    query.append(name, items.map(serializeItem).join(separator));
     return;
   }
 
@@ -255,12 +241,12 @@ function appendQueryValue(
     Array.isArray(value) &&
     value.length > 0
   ) {
-    query.append(name, value.map(String).join(","));
+    query.append(name, value.map(serializeItem).join(","));
     return;
   }
 
   for (const item of Array.isArray(value) ? value : [value]) {
-    query.append(name, String(item));
+    query.append(name, serializeItem(item));
   }
 }
 
@@ -357,9 +343,9 @@ function encodePathComponent(value: string): string {
 }
 
 /**
- * Simple-style arrays use comma-separated items; flat objects use alternating
- * keys/values, or key=value pairs when exploded. An array of objects is the
- * members of every object in turn, in both modes. Label and matrix styles add
+ * Simple-style arrays use comma-separated items, an object item as JSON (see
+ * `serializeItem`); flat objects use alternating keys/values, or key=value
+ * pairs when exploded. Label and matrix styles add
  * their `.` or `;name=` prefixes (see `encodePrefixedPathValue`). Encode each
  * component before adding separators so commas, equals signs and slashes in
  * the data cannot become serialization structure.
@@ -379,22 +365,9 @@ function encodePathValue(
     }
   }
 
-  if (
-    (style === undefined || style === "simple") &&
-    Array.isArray(value) &&
-    value.every((item) => item === null || typeof item !== "object")
-  ) {
-    return value.map((item) => encodePathComponent(String(item))).join(",");
-  }
-
-  // The style table serializes an array of objects the same way whether it is
-  // exploded or not: the members of every object, comma separated.
-  const members = objectItemMembers(value);
-
-  if ((style === undefined || style === "simple") && members) {
-    return members
-      .flat()
-      .map((item) => encodePathComponent(item))
+  if ((style === undefined || style === "simple") && Array.isArray(value)) {
+    return value
+      .map((item) => encodePathComponent(serializeItem(item)))
       .join(",");
   }
 
@@ -431,10 +404,9 @@ function encodePathValue(
  * `.blue,black` or `;color=blue,black`, and with `explode: true` `.blue.black`
  * or `;color=blue;color=black`. A flat object becomes `.R,100,G,200` or
  * `;color=R,100,G,200`, and with `explode: true` `.R=100.G=200` or
- * `;R=100;G=200`. An array of objects is the members of each object in turn
- * (`.R,100,G,200` or `;color=R,100,G,200`, and with `explode: true`
- * `.R=100.G=200` or `;R=100;G=200`). An empty array or object expands to
- * nothing. Returns `undefined` for null and nested values, which keep the
+ * `;R=100;G=200`. An array's object items are sent as JSON (see
+ * `serializeItem`). An empty array or object expands to nothing. Returns
+ * `undefined` for null and for an object with nested values, which keep the
  * whole-value fallback.
  */
 function encodePrefixedPathValue(
@@ -463,31 +435,7 @@ function encodePrefixedPathValue(
   let pairs: [string, string][] | undefined;
 
   if (Array.isArray(value)) {
-    const members = objectItemMembers(value);
-
-    if (members) {
-      const encodedPairs = members.map(
-        ([key, member]) =>
-          [encodePathComponent(key), encodePathComponent(member)] as const,
-      );
-
-      if (explode !== true) {
-        const joined = encodedPairs.flat().join(",");
-        return style === "label" ? `.${joined}` : `;${encodedName}=${joined}`;
-      }
-
-      return encodedPairs
-        .map(([key, encoded]) =>
-          style === "label" ? `.${key}=${encoded}` : `;${named(key, encoded)}`,
-        )
-        .join("");
-    }
-
-    if (!value.every(isFlat)) {
-      return undefined;
-    }
-
-    items = value.map((item) => encodePathComponent(String(item)));
+    items = value.map((item) => encodePathComponent(serializeItem(item)));
   } else {
     const entries = Object.entries(value as Record<string, unknown>);
 
@@ -685,40 +633,6 @@ async function fetchResponse(
 }
 
 /**
- * An array of flat objects serializes as the members of each object in turn,
- * per the style examples in the OAS 3.0 style table (`color=R,100,G,200`, or
- * `R=100&G=200` when exploded). `String()` on one of those objects gives
- * `[object Object]`, so every style that carries an array expands the members
- * instead. Returns them in order, or `undefined` for any other shape so the
- * caller keeps its existing whole-value encoding.
- */
-function objectItemMembers(value: unknown): [string, string][] | undefined {
-  if (!Array.isArray(value) || value.length === 0) {
-    return undefined;
-  }
-
-  const members: [string, string][] = [];
-
-  for (const item of value) {
-    if (item === null || typeof item !== "object" || Array.isArray(item)) {
-      return undefined;
-    }
-
-    for (const [key, member] of Object.entries(
-      item as Record<string, unknown>,
-    )) {
-      if (member !== null && typeof member === "object") {
-        return undefined;
-      }
-
-      members.push([key, String(member)]);
-    }
-  }
-
-  return members;
-}
-
-/**
  * Decodes a body with the charset its `content-type` names: `Response.text()`
  * always decodes UTF-8. A charset `TextDecoder` does not know falls back to
  * UTF-8.
@@ -773,10 +687,11 @@ async function resolveHeaders(
 
 /**
  * Flat simple-style header objects use alternating keys/values, or key=value
- * pairs when exploded. An array of objects is the members of every object in
- * turn, in both modes. Unlike a path value, a header is sent as given: OpenAPI
- * 3.2 rules out percent-encoding one, and scalar and array headers are not
- * encoded either. Other styles/shapes retain their existing string conversion.
+ * pairs when exploded, and arrays comma-separated items, an object item as
+ * JSON (see `serializeItem`). Unlike a path value, a header is sent as given:
+ * OpenAPI 3.2 rules out percent-encoding one, and scalar and array headers
+ * are not encoded either. Other styles/shapes retain their existing string
+ * conversion.
  */
 function serializeHeaderValue(
   value: unknown,
@@ -802,15 +717,22 @@ function serializeHeaderValue(
     }
   }
 
-  // The style table serializes an array of objects the same way whether it is
-  // exploded or not: the members of every object, comma separated.
-  const members = objectItemMembers(value);
-
-  if ((style === undefined || style === "simple") && members) {
-    return members.flat().join(",");
+  if (Array.isArray(value)) {
+    return value.map(serializeItem).join(",");
   }
 
   return String(value);
+}
+
+/**
+ * An array item as text. OpenAPI defines no style serialization for an array
+ * of objects, and `String()` would send each object as `[object Object]`, so
+ * an object or array item is sent as JSON, as Swagger UI does.
+ */
+function serializeItem(item: unknown): string {
+  return item !== null && typeof item === "object"
+    ? JSON.stringify(item)
+    : String(item);
 }
 
 /**
