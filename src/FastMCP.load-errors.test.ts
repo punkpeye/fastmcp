@@ -16,6 +16,9 @@ describe.each(["core", "edge"])("%s load errors", (runtime) => {
     new McpError(ErrorCode.InvalidParams, "Unknown account", { account: "42" }),
     new UserError("Account is unavailable"),
     new Error("Upstream is unavailable"),
+    // `fetch` timeouts (DOMException), gRPC errors and MongoDB errors (such
+    // as 11000) carry their own numeric `code`, which is not a JSON-RPC code.
+    Object.assign(new Error("Upstream is unavailable"), { code: 14 }),
   ])("preserves $name from resources and prompts", async (error) => {
     const server =
       runtime === "core" ? new FastMCP(info) : new EdgeFastMCP(info);
