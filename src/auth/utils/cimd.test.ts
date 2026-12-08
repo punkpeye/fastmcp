@@ -344,7 +344,9 @@ describe("resolveCimdClient", () => {
   });
 
   it("rejects a document whose redirect_uris does not include the requested redirect_uri", async () => {
-    mockFetchOnce(validDocument({ redirect_uris: ["http://127.0.0.1:9999/"] }));
+    mockFetchOnce(
+      validDocument({ redirect_uris: ["http://127.0.0.1:33418/elsewhere"] }),
+    );
 
     const client = await resolveCimdClient(
       CLIENT_ID,

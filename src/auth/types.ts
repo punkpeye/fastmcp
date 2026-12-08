@@ -238,11 +238,13 @@ export interface OAuthProxyConfig {
    * be used. A URI with a fragment (`#…`) is refused whatever the patterns
    * say, as RFC 6749 §3.1.2 requires. Once
    * registered, the same exact URI must be echoed back at /oauth/authorize —
-   * the proxy performs an exact per-client match per RFC 6749 §3.1.2.3.
+   * the proxy performs an exact per-client match per RFC 6749 §3.1.2.3,
+   * except that a loopback URI may carry any port (RFC 8252 §7.3).
    *
    * Behaviour by value:
-   *   - `undefined` (default): allow `http://localhost:*` and `http://127.0.0.1:*`
-   *     only. Covers the standard MCP use-case of dynamic loopback ports.
+   *   - `undefined` (default): allow `http://localhost:*`, `http://127.0.0.1:*`,
+   *     `http://localhost/*` and `http://127.0.0.1/*` only. Covers the standard
+   *     MCP use-case of dynamic loopback ports.
    *   - `[]` (empty array): DCR rejects every URI — use for deployments that
    *     configure patterns explicitly and want no implicit fallback.
    *   - `["pattern", ...]`: accept URIs matching any glob pattern in the list.

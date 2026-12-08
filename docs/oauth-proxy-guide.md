@@ -350,9 +350,15 @@ ID Metadata Document](https://modelcontextprotocol.io/specification/draft/basic/
 (SEP-991) and accepted only if it:
 
 - self-identifies with the exact URL it was fetched from,
-- lists the `redirect_uri` being requested, and
+- lists the `redirect_uri` being requested, with any port on a loopback URI
+  ([RFC 8252 §7.3](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)), and
 - lists only redirect URIs that pass `allowedRedirectUriPatterns` — CIMD does
   not widen the allow-list.
+
+Claude Code and Codex list `http://localhost/callback` and
+`http://127.0.0.1/callback`. A custom `allowedRedirectUriPatterns` needs
+`http://localhost/*` and `http://127.0.0.1/*` for them, because
+`http://localhost:*` does not match a URI without a port.
 
 A CIMD client is a public client: it holds no secret, and its identity is a URL
 anyone can name. PKCE is therefore the only thing binding an authorization code
