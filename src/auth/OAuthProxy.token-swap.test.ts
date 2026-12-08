@@ -1084,6 +1084,39 @@ describe("OAuthProxy - Swap Mode Refresh Token", () => {
     proxy.destroy();
   });
 
+  it("keeps the ID token claims when the upstream refresh returns no ID token", async () => {
+    const proxy = new OAuthProxy(baseConfig);
+    const idToken = [
+      { alg: "none" },
+      { email: "user@example.com", sub: "user-1" },
+    ]
+      .map((part) => Buffer.from(JSON.stringify(part)).toString("base64url"))
+      .concat("signature")
+      .join(".");
+    const initialTokens = await getInitialTokens(proxy, { idToken });
+
+    const refreshedTokens = await proxy.exchangeRefreshToken({
+      ...initialTokens.client,
+      grant_type: "refresh_token",
+      refresh_token: initialTokens.refresh_token!,
+    });
+
+    const claims = JSON.parse(
+      Buffer.from(
+        refreshedTokens.access_token.split(".")[1],
+        "base64url",
+      ).toString(),
+    );
+    expect(claims.email).toBe("user@example.com");
+
+    const upstreamTokens = await proxy.loadUpstreamTokens(
+      refreshedTokens.access_token,
+    );
+    expect(upstreamTokens?.idToken).toBe(idToken);
+
+    proxy.destroy();
+  });
+
   it("should enforce one-time use of refresh tokens", async () => {
     const tokenStorage = new MemoryTokenStorage();
     const proxy = new OAuthProxy({

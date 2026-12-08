@@ -1637,6 +1637,10 @@ export class OAuthProxy {
         refreshedUpstreamTokens.scope = upstreamTokens.scope;
       }
 
+      // OIDC Core §12.2: a refresh response may leave out the ID token. Keep
+      // the one from before, so the claims taken from it are not lost.
+      refreshedUpstreamTokens.idToken ??= upstreamTokens.idToken;
+
       // RFC 6749 §6: a refresh may ask for less than the grant holds, and the
       // access token it gets back carries only that. The grant keeps its
       // scope, so a later refresh that asks for nothing gets all of it again.
