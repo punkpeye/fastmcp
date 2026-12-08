@@ -3649,9 +3649,7 @@ function isLoopbackHost(host: string): boolean {
   try {
     // The URL parser writes an address one way: `127.1` and `0x7f.0.0.1` as
     // `127.0.0.1`, `0:0:0:0:0:0:0:1` as `[::1]`.
-    name = new URL(
-      `http://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}`,
-    ).hostname;
+    name = new URL(`http://${urlHost(host)}`).hostname;
   } catch {
     return false;
   }
@@ -4146,6 +4144,14 @@ function toolsVisibleTo<T extends FastMCPSessionAuth>(
   }
 
   return authRequired ? tools.filter((tool) => !tool.canAccess) : tools;
+}
+
+/**
+ * Writes `host` as a URL authority: an IPv6 address such as `::` or `::1`
+ * goes in brackets, or the URL parser rejects it.
+ */
+function urlHost(host: string): string {
+  return host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
 }
 
 const FastMCPEventEmitterBase: {
@@ -5223,7 +5229,7 @@ export class FastMCP<
     streamEndpoint?: string,
     basePath: "" | `/${string}` = "",
   ) => {
-    const url = new URL(req.url || "", `http://${host}`);
+    const url = new URL(req.url || "", `http://${urlHost(host)}`);
     const basePathRelativePath = stripBasePath(url.pathname, basePath);
     // A 404 from a matched custom route, sent if no endpoint below answers.
     let routeNotFound: Response | undefined;
@@ -5355,7 +5361,7 @@ export class FastMCP<
     // Handle OAuth well-known endpoints
     const oauthConfig = this.#options.oauth;
     if (oauthConfig?.enabled && req.method === "GET") {
-      const url = new URL(req.url || "", `http://${host}`);
+      const url = new URL(req.url || "", `http://${urlHost(host)}`);
       const authorizationServerMetadataPath = joinPaths(
         "",
         `/.well-known/oauth-authorization-server${basePath}`,
@@ -5414,7 +5420,7 @@ export class FastMCP<
     // Handle OAuth Proxy endpoints
     const oauthProxy = oauthConfig?.proxy;
     if (oauthProxy && oauthConfig?.enabled) {
-      const url = new URL(req.url || "", `http://${host}`);
+      const url = new URL(req.url || "", `http://${urlHost(host)}`);
       const oauthPath = basePathRelativePath;
 
       try {
@@ -5501,7 +5507,7 @@ export class FastMCP<
                 response_type: string;
               },
               // The consent cookie this browser already holds, if any
-              new Request(`http://${host}${req.url}`, {
+              new Request(`http://${urlHost(host)}${req.url}`, {
                 headers: cookieHeaders(req),
               }),
             );
@@ -5526,9 +5532,12 @@ export class FastMCP<
           oauthPath === oauthProxy.getRedirectPath()
         ) {
           try {
-            const mockRequest = new Request(`http://${host}${req.url}`, {
-              headers: cookieHeaders(req),
-            });
+            const mockRequest = new Request(
+              `http://${urlHost(host)}${req.url}`,
+              {
+                headers: cookieHeaders(req),
+              },
+            );
             const response = await oauthProxy.handleCallback(mockRequest);
 
             await sendOAuthProxyResponse(res, response);
@@ -5590,7 +5599,7 @@ export class FastMCP<
               }
               try {
                 const mockRequest = new Request(
-                  `http://${host}${url.pathname}${url.search}`,
+                  `http://${urlHost(host)}${url.pathname}${url.search}`,
                   {
                     body: Buffer.concat(bodyChunks).toString("utf8"),
                     headers: {
