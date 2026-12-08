@@ -107,12 +107,6 @@ type FastMCPSessionEvents = {
  */
 export const MEDIA_FETCH_TIMEOUT_MS = 30000;
 
-/**
- * The longest delay a Node.js timer accepts. Node fires a longer one,
- * `Infinity` included, after 1 ms instead.
- */
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
-
 type MediaContentInput =
   | { buffer: Buffer }
   | { path: string }
