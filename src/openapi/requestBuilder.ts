@@ -625,7 +625,7 @@ async function fetchResponse(
   });
 
   if (!response.ok) {
-    const text = await response.text();
+    const text = await readBodyText(response);
     throw new UserError(
       `${options.route.method.toUpperCase()} ${path} failed with ${response.status}: ${text.slice(0, 2000)}`,
     );
@@ -634,10 +634,32 @@ async function fetchResponse(
   return response;
 }
 
+/**
+ * Decodes a body with the charset its `content-type` names: `Response.text()`
+ * always decodes UTF-8. A charset `TextDecoder` does not know falls back to
+ * UTF-8.
+ */
+async function readBodyText(response: Response): Promise<string> {
+  const contentType = response.headers.get("content-type") ?? "";
+  const charset = /;\s*charset\s*=\s*"?([^";\s]+)/i.exec(contentType)?.[1];
+  if (charset === undefined) {
+    return response.text();
+  }
+
+  let decoder: InstanceType<typeof TextDecoder>;
+  try {
+    decoder = new TextDecoder(charset);
+  } catch {
+    return response.text();
+  }
+
+  return decoder.decode(await response.arrayBuffer());
+}
+
 async function readTextResponse(
   response: Response,
 ): Promise<ExecuteRequestResult> {
-  const text = await response.text();
+  const text = await readBodyText(response);
   const mediaType = response.headers.get("content-type")?.split(";")[0];
 
   if (mediaType?.toLowerCase().includes("json")) {
