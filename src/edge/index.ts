@@ -696,7 +696,7 @@ export class EdgeFastMCP {
       return {
         id,
         jsonrpc: "2.0",
-        result: { messages },
+        result: { description: prompt.description, messages },
       } as JSONRPCMessage;
     } catch (error) {
       if (error instanceof McpError) {
