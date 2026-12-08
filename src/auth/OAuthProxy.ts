@@ -39,6 +39,7 @@ import { ConsentManager } from "./utils/consent.js";
 import { equalsConstantTime } from "./utils/constantTime.js";
 import { JWTIssuer } from "./utils/jwtIssuer.js";
 import { PKCEUtils } from "./utils/pkce.js";
+import { isRegisteredRedirectUri } from "./utils/redirectUri.js";
 import {
   EncryptedTokenStorage,
   MemoryTokenStorage,
@@ -248,7 +249,12 @@ export class OAuthProxy {
     // that was registered by this specific client. Skipping this check is
     // CWE-601: an attacker can steal an authorization code by passing their
     // own URL as redirect_uri.
-    if (!registeredClient.redirectUris.includes(params.redirect_uri)) {
+    if (
+      !isRegisteredRedirectUri(
+        params.redirect_uri,
+        registeredClient.redirectUris,
+      )
+    ) {
       throw new OAuthProxyError(
         "invalid_request",
         "redirect_uri is not registered for this client",
@@ -1933,8 +1939,11 @@ export class OAuthProxy {
     );
 
     return (
-      registeredClient?.redirectUris.includes(transaction.clientCallbackUrl) ??
-      false
+      registeredClient !== null &&
+      isRegisteredRedirectUri(
+        transaction.clientCallbackUrl,
+        registeredClient.redirectUris,
+      )
     );
   }
 
@@ -2441,6 +2450,8 @@ export class OAuthProxy {
     const effectivePatterns = patterns ?? [
       "http://localhost:*",
       "http://127.0.0.1:*",
+      "http://localhost/*",
+      "http://127.0.0.1/*",
     ];
 
     return effectivePatterns.some((pattern) =>

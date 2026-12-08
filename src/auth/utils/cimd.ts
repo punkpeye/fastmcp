@@ -9,6 +9,7 @@
 import type { DCRClientMetadata, ProxyDCRClient } from "../types.js";
 
 import { cancelResponseBody } from "../../cancelResponseBody.js";
+import { isRegisteredRedirectUri } from "./redirectUri.js";
 
 const CIMD_FETCH_TIMEOUT_MS = 5000;
 
@@ -36,7 +37,7 @@ const CIMD_MAX_RESPONSE_BYTES = 65536;
  *
  * @param clientId The `client_id` presented by the client.
  * @param requestedRedirectUri The `redirect_uri` from the current request,
- *   if any; when present it must appear in the document's `redirect_uris`.
+ *   if any; when present it must match one of the document's `redirect_uris`.
  * @param validateRedirectUri The proxy's redirect-URI allow-list check —
  *   every URI in the document must pass it, exactly as DCR requires.
  */
@@ -127,7 +128,10 @@ export async function resolveCimdClient(
 
   const redirectUris = doc.redirect_uris;
 
-  if (requestedRedirectUri && !redirectUris.includes(requestedRedirectUri)) {
+  if (
+    requestedRedirectUri &&
+    !isRegisteredRedirectUri(requestedRedirectUri, redirectUris)
+  ) {
     return null;
   }
 

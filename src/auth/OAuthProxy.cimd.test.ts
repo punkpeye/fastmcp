@@ -156,38 +156,60 @@ describe("OAuthProxy CIMD support", () => {
     proxy.destroy();
   });
 
-  it("resolves a valid CIMD client_id and completes the full authorize -> callback -> token flow", async () => {
-    const proxy = new OAuthProxy({ ...baseConfig, enableCimd: true });
-    mockFetchRouting(clientMetadataResponse);
+  it.each([
+    [
+      "a listed redirect URI",
+      baseConfig.allowedRedirectUriPatterns,
+      [REDIRECT_URI],
+      REDIRECT_URI,
+    ],
+    [
+      "a free port on a port-less loopback URI, under the default patterns",
+      undefined,
+      ["http://localhost/callback", "http://127.0.0.1/callback"],
+      "http://localhost:53124/callback",
+    ],
+  ])(
+    "resolves a valid CIMD client_id and completes the full authorize -> callback -> token flow for %s",
+    async (_, allowedRedirectUriPatterns, redirect_uris, redirectUri) => {
+      const proxy = new OAuthProxy({
+        ...baseConfig,
+        allowedRedirectUriPatterns,
+        enableCimd: true,
+      });
+      mockFetchRouting(() => clientMetadataResponse({ redirect_uris }));
 
-    const authResp = await proxy.authorize(buildAuthParams());
-    expect(authResp.status).toBe(302);
+      const authResp = await proxy.authorize(
+        buildAuthParams({ redirect_uri: redirectUri }),
+      );
+      expect(authResp.status).toBe(302);
 
-    const upstreamUrl = new URL(authResp.headers.get("Location")!);
-    const transactionId = upstreamUrl.searchParams.get("state")!;
+      const upstreamUrl = new URL(authResp.headers.get("Location")!);
+      const transactionId = upstreamUrl.searchParams.get("state")!;
 
-    const cbReq = new Request(
-      `${baseConfig.baseUrl}${baseConfig.redirectPath}?code=UP_CODE&state=${encodeURIComponent(transactionId)}`,
-    );
-    const cbResp = await proxy.handleCallback(cbReq);
-    expect(cbResp.status).toBe(302);
+      const cbReq = new Request(
+        `${baseConfig.baseUrl}${baseConfig.redirectPath}?code=UP_CODE&state=${encodeURIComponent(transactionId)}`,
+      );
+      const cbResp = await proxy.handleCallback(cbReq);
+      expect(cbResp.status).toBe(302);
 
-    const finalLocation = new URL(cbResp.headers.get("Location")!);
-    expect(finalLocation.origin + finalLocation.pathname).toBe(REDIRECT_URI);
-    const code = finalLocation.searchParams.get("code")!;
-    expect(code).toBeTruthy();
+      const finalLocation = new URL(cbResp.headers.get("Location")!);
+      expect(finalLocation.origin + finalLocation.pathname).toBe(redirectUri);
+      const code = finalLocation.searchParams.get("code")!;
+      expect(code).toBeTruthy();
 
-    const tokenResp = await proxy.exchangeAuthorizationCode({
-      client_id: CLIENT_METADATA_URL,
-      code,
-      code_verifier: PKCE.verifier,
-      grant_type: "authorization_code",
-      redirect_uri: REDIRECT_URI,
-    });
-    expect(tokenResp.access_token).toBe("UP_ACCESS_TOKEN");
+      const tokenResp = await proxy.exchangeAuthorizationCode({
+        client_id: CLIENT_METADATA_URL,
+        code,
+        code_verifier: PKCE.verifier,
+        grant_type: "authorization_code",
+        redirect_uri: redirectUri,
+      });
+      expect(tokenResp.access_token).toBe("UP_ACCESS_TOKEN");
 
-    proxy.destroy();
-  });
+      proxy.destroy();
+    },
+  );
 
   it("caches the resolved client: the metadata document is fetched only once across authorize + token exchange", async () => {
     const proxy = new OAuthProxy({ ...baseConfig, enableCimd: true });
@@ -283,7 +305,7 @@ describe("OAuthProxy CIMD support", () => {
       await expect(proxy.authorize(buildAuthParams())).resolves.toBeDefined();
 
       // The client rotates the URI away — a revocation the proxy must observe.
-      currentRedirectUris = ["http://127.0.0.1:9999/"];
+      currentRedirectUris = ["http://127.0.0.1:33418/elsewhere"];
 
       vi.advanceTimersByTime(16 * 60 * 1000);
       await expect(proxy.authorize(buildAuthParams())).rejects.toMatchObject({
@@ -413,7 +435,9 @@ describe("OAuthProxy CIMD support", () => {
   it("rejects a CIMD document that does not vouch for the requested redirect_uri", async () => {
     const proxy = new OAuthProxy({ ...baseConfig, enableCimd: true });
     mockFetchRouting(() =>
-      clientMetadataResponse({ redirect_uris: ["http://127.0.0.1:9999/"] }),
+      clientMetadataResponse({
+        redirect_uris: ["http://127.0.0.1:33418/elsewhere"],
+      }),
     );
 
     await expect(proxy.authorize(buildAuthParams())).rejects.toMatchObject({
