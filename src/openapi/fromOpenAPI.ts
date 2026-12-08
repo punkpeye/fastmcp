@@ -208,12 +208,20 @@ function registerResource(
   server.addResourceTemplate({
     arguments: mapping.args,
     description,
-    load: async (args, _auth, context) =>
-      executeResourceRequest({
+    load: async (args, _auth, context) => {
+      // Every parameter of a resource template is a scalar, but a query
+      // capture comes back as a list when its value has a comma: rejoin it.
+      const scalarArgs: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(args)) {
+        scalarArgs[key] = Array.isArray(value) ? value.join(",") : value;
+      }
+
+      return executeResourceRequest({
         ...execOptions,
-        args: args as Record<string, unknown>,
+        args: scalarArgs,
         context,
-      }),
+      });
+    },
     name,
     uriTemplate: mapping.uriTemplate,
   });

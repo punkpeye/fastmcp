@@ -1396,6 +1396,53 @@ test("a JSON content path parameter is one encoded segment", async () => {
   );
 });
 
+// "café" in ISO-8859-1. `Response.text()` decodes every body as UTF-8.
+const latin1Cafe = new Uint8Array([0x63, 0x61, 0x66, 0xe9]);
+
+test.each([
+  "text/plain; charset=iso-8859-1",
+  "text/csv; charset=windows-1252",
+  'text/plain; charset="ISO-8859-1"',
+])(
+  "decodes a text response with its declared charset: %s",
+  async (contentType) => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(latin1Cafe, { headers: { "content-type": contentType } }),
+    );
+
+    const result = await executeRequest({
+      args: {},
+      fetchImpl,
+      parameterMap: {},
+      route: route({ path: "/menu" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+
+    expect(result).toEqual({ text: "café" });
+  },
+);
+
+test("decodes an error response with its declared charset", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () =>
+      new Response(latin1Cafe, {
+        headers: { "content-type": "text/plain; charset=iso-8859-1" },
+        status: 500,
+      }),
+  );
+
+  await expect(
+    executeRequest({
+      args: {},
+      fetchImpl,
+      parameterMap: {},
+      route: route({ path: "/menu" }),
+      servers: [{ url: "https://api.example.com" }],
+    }),
+  ).rejects.toThrow("GET /menu failed with 500: café");
+});
+
 const objectArray = [
   { G: 200, R: 100 },
   { G: 50, R: 150 },
