@@ -287,6 +287,21 @@ test("points a missing-property issue at the missing field", async () => {
   expect(result.issues?.map((issue) => issue.path)).toContainEqual(["name"]);
 });
 
+test("points an additional-property issue at the unexpected field", async () => {
+  const schema = jsonSchemaAdapter({
+    additionalProperties: false,
+    properties: { name: { type: "string" } },
+    type: "object",
+  });
+
+  const result = await schema["~standard"].validate({ extra: 1, name: "x" });
+
+  // AJV reports `additionalProperties` against the parent object as well, so
+  // without the same fix-up the caller is told the object is wrong but not
+  // which key to remove.
+  expect(result.issues?.map((issue) => issue.path)).toContainEqual(["extra"]);
+});
+
 test("reports paths into nested objects and arrays", async () => {
   const schema = jsonSchemaAdapter({
     properties: {
