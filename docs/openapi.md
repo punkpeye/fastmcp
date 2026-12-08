@@ -219,6 +219,10 @@ generated tool is registered under a suffixed name instead (`ping` becomes
 `ping_2`, then `ping_3`, ...), so the existing tool is never replaced, and
 `fromOpenAPI` logs a warning naming each renamed tool. The same suffixing
 already applies to collisions between two operations in one spec.
+The same applies to resources and resource templates created by
+`resources: true`: a generated name already taken by one of the same kind gets
+a suffix, the resource URI uses the suffixed name, and the warning names each
+renamed resource.
 
 ## Known limitations
 
