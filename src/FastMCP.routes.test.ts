@@ -1206,3 +1206,63 @@ test("custom route stream failure after headers are sent settles the response", 
     await server.stop();
   }
 });
+
+test("keeps the body and headers of a custom route that answers 404", async () => {
+  await runWithTestServer({
+    run: async ({ port }) => {
+      const response = await fetch(`http://localhost:${port}/missing`);
+      expect(response.status).toBe(404);
+      expect(await response.text()).toBe('{"error":"Not found"}');
+      expect(response.headers.get("content-type")).toContain(
+        "application/json",
+      );
+      expect(response.headers.get("x-route")).toBe("1");
+
+      // A path that no route matches still reaches the built-in endpoints.
+      const health = await fetch(`http://localhost:${port}/health`);
+      expect(health.status).toBe(200);
+      expect(await health.text()).toBe("✓ Ok");
+    },
+    server: async () => {
+      const server = new FastMCP({
+        name: "Test",
+        version: "1.0.0",
+      });
+
+      const app = server.getApp();
+
+      app.use("*", async (c, next) => {
+        await next();
+        c.header("x-route", "1");
+      });
+
+      app.get("/missing", (c) => c.json({ error: "Not found" }, 404));
+
+      return server;
+    },
+  });
+});
+
+test("a catch-all route that answers 404 does not hide the built-in endpoints", async () => {
+  await runWithTestServer({
+    run: async ({ port }) => {
+      const health = await fetch(`http://localhost:${port}/health`);
+      expect(health.status).toBe(200);
+      expect(await health.text()).toBe("✓ Ok");
+
+      const missing = await fetch(`http://localhost:${port}/missing`);
+      expect(missing.status).toBe(404);
+      expect(await missing.json()).toEqual({ error: "Not found" });
+    },
+    server: async () => {
+      const server = new FastMCP({
+        name: "Test",
+        version: "1.0.0",
+      });
+
+      server.getApp().all("*", (c) => c.json({ error: "Not found" }, 404));
+
+      return server;
+    },
+  });
+});

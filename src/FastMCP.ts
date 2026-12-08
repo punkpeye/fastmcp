@@ -3684,6 +3684,20 @@ function isLoopbackOrigin(origin: string): boolean {
 }
 
 /**
+ * Whether a handler Hono matched is a route rather than middleware: a route
+ * takes the context alone, middleware also takes `next`. A sub-app mounted
+ * with `route()` wraps its handlers, so look through the wrapper first.
+ */
+function isRouteHandler(handler: (...args: never[]) => unknown): boolean {
+  const wrapped = (handler as { __COMPOSED_HANDLER?: unknown })
+    .__COMPOSED_HANDLER;
+
+  return typeof wrapped === "function"
+    ? isRouteHandler(wrapped as (...args: never[]) => unknown)
+    : handler.length === 1;
+}
+
+/**
  * Whether `transport` is a Streamable HTTP server transport. Duck-typed because
  * mcp-proxy bundles its own copy of the SDK, so `instanceof` would not match.
  */
@@ -5186,6 +5200,19 @@ export class FastMCP<
   }
 
   /**
+   * Drops a custom route's response that failed after it committed the Node
+   * response, so the client sees the failure. Ending cleanly would terminate a
+   * chunked body as if it were complete, or stall a Content-Length response
+   * forever. end() writes nothing after destroy() but sets writableEnded,
+   * which mcp-proxy checks before running its own fallback response.
+   */
+  #dropFailedRouteResponse(res: http.ServerResponse, error: unknown): void {
+    this.#logger.error("[FastMCP error] custom route stream failed", error);
+    res.destroy();
+    res.end();
+  }
+
+  /**
    * Handles unhandled HTTP requests with health, readiness, OAuth endpoints, and custom routes
    */
   #handleUnhandledRequest = async (
@@ -5198,6 +5225,8 @@ export class FastMCP<
   ) => {
     const url = new URL(req.url || "", `http://${host}`);
     const basePathRelativePath = stripBasePath(url.pathname, basePath);
+    // A 404 from a matched custom route, sent if no endpoint below answers.
+    let routeNotFound: Response | undefined;
 
     // Try Hono routes first - users may have added routes via getApp()
     try {
@@ -5210,66 +5239,22 @@ export class FastMCP<
         outgoing: res,
       });
 
-      // If Hono handled it (not 404), write response and return
       if (honoResponse.status !== 404) {
-        // Write Hono response to Node.js response
-        if (!res.headersSent) {
-          res.statusCode = honoResponse.status;
-          honoResponse.headers.forEach((value, key) => {
-            // Fetch Headers exposes Set-Cookie through getSetCookie() because
-            // combining multiple cookies with a comma changes their meaning
-            // (notably when Expires itself contains a comma). Preserve each
-            // field as a distinct Node response header below.
-            if (key.toLowerCase() === "set-cookie") {
-              return;
-            }
-            res.setHeader(key, value);
-          });
-          const setCookies = honoResponse.headers.getSetCookie();
-          if (setCookies.length > 0) {
-            res.setHeader("Set-Cookie", setCookies);
-          }
-
-          if (honoResponse.body) {
-            const reader = honoResponse.body.getReader();
-
-            // A custom route is free to return a stream that never ends on its
-            // own (SSE, a proxied upstream). The client going away is then the
-            // only thing that ends it, and such a stream may well be quiet at
-            // that moment, so waiting on `read()` alone would keep pumping
-            // until a chunk that may never arrive. Race every read against the
-            // response closing instead.
-            let resolveClosed!: () => void;
-            const closed = new Promise<undefined>((resolve) => {
-              resolveClosed = () => resolve(undefined);
-            });
-            res.once("close", resolveClosed);
-            if (res.writableEnded || res.destroyed) {
-              resolveClosed();
-            }
-
-            try {
-              while (!res.writableEnded && !res.destroyed) {
-                const read = reader.read();
-                // `closed` may win the race, leaving this promise to settle
-                // with nobody observing it.
-                read.catch(() => {});
-                const result = await Promise.race([read, closed]);
-                if (!result || result.done) break;
-                res.write(result.value);
-              }
-            } finally {
-              res.off("close", resolveClosed);
-              // `releaseLock` detaches this reader but leaves the body itself
-              // unread and its source running; only `cancel` tells the route
-              // to stop producing and release what it holds.
-              await reader.cancel().catch(() => {});
-              reader.releaseLock();
-            }
-          }
-          res.end();
-        }
+        await this.#writeRouteResponse(res, honoResponse);
         return;
+      }
+
+      // A route that answers 404 itself (say, for an unknown id) keeps its
+      // response, but the endpoints below get the request first, so a
+      // catch-all route cannot hide /health. Middleware matches any path and
+      // does not count.
+      const [matched] = this.#honoApp.router.match(
+        webRequest.method === "HEAD" ? "GET" : webRequest.method,
+        this.#honoApp.getPath(webRequest),
+      );
+
+      if (matched.some(([[handler]]) => isRouteHandler(handler))) {
+        routeNotFound = honoResponse;
       }
     } catch (error) {
       // A streaming custom route may fail after its first chunk has committed
@@ -5278,14 +5263,7 @@ export class FastMCP<
       // second response and can throw ERR_HTTP_HEADERS_SENT. End the committed
       // response and stop routing it instead.
       if (res.headersSent) {
-        this.#logger.error("[FastMCP error] custom route stream failed", error);
-        // Drop the connection so the client sees the failure. Ending cleanly
-        // would terminate a chunked body as if it were complete, or stall a
-        // Content-Length response forever. end() writes nothing after
-        // destroy() but sets writableEnded, which mcp-proxy checks before
-        // running its own fallback response.
-        res.destroy();
-        res.end();
+        this.#dropFailedRouteResponse(res, error);
         return;
       }
 
@@ -5802,6 +5780,19 @@ export class FastMCP<
         return;
       }
     }
+
+    // No endpoint above answered: send the custom route's own 404.
+    if (routeNotFound) {
+      try {
+        await this.#writeRouteResponse(res, routeNotFound);
+      } catch (error) {
+        if (!res.headersSent) {
+          throw error;
+        }
+
+        this.#dropFailedRouteResponse(res, error);
+      }
+    }
   };
 
   /**
@@ -6189,6 +6180,73 @@ export class FastMCP<
         },
       },
     };
+  }
+
+  /**
+   * Writes a custom route's response to the Node.js response.
+   */
+  async #writeRouteResponse(
+    res: http.ServerResponse,
+    honoResponse: Response,
+  ): Promise<void> {
+    if (res.headersSent) {
+      return;
+    }
+
+    res.statusCode = honoResponse.status;
+    honoResponse.headers.forEach((value, key) => {
+      // Fetch Headers exposes Set-Cookie through getSetCookie() because
+      // combining multiple cookies with a comma changes their meaning
+      // (notably when Expires itself contains a comma). Preserve each
+      // field as a distinct Node response header below.
+      if (key.toLowerCase() === "set-cookie") {
+        return;
+      }
+      res.setHeader(key, value);
+    });
+    const setCookies = honoResponse.headers.getSetCookie();
+    if (setCookies.length > 0) {
+      res.setHeader("Set-Cookie", setCookies);
+    }
+
+    if (honoResponse.body) {
+      const reader = honoResponse.body.getReader();
+
+      // A custom route is free to return a stream that never ends on its
+      // own (SSE, a proxied upstream). The client going away is then the
+      // only thing that ends it, and such a stream may well be quiet at
+      // that moment, so waiting on `read()` alone would keep pumping
+      // until a chunk that may never arrive. Race every read against the
+      // response closing instead.
+      let resolveClosed!: () => void;
+      const closed = new Promise<undefined>((resolve) => {
+        resolveClosed = () => resolve(undefined);
+      });
+      res.once("close", resolveClosed);
+      if (res.writableEnded || res.destroyed) {
+        resolveClosed();
+      }
+
+      try {
+        while (!res.writableEnded && !res.destroyed) {
+          const read = reader.read();
+          // `closed` may win the race, leaving this promise to settle
+          // with nobody observing it.
+          read.catch(() => {});
+          const result = await Promise.race([read, closed]);
+          if (!result || result.done) break;
+          res.write(result.value);
+        }
+      } finally {
+        res.off("close", resolveClosed);
+        // `releaseLock` detaches this reader but leaves the body itself
+        // unread and its source running; only `cancel` tells the route
+        // to stop producing and release what it holds.
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    }
+    res.end();
   }
 }
 
