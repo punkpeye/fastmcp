@@ -1377,6 +1377,26 @@ describe("EdgeFastMCP", () => {
     expect(body.result.messages[0].content.text).toBe("Prompt with test");
   });
 
+  it("includes the prompt description in prompts/get", async () => {
+    const server = new EdgeFastMCP({
+      name: "TestServer",
+      version: "1.0.0",
+    });
+
+    server.addPrompt({
+      description: "A test prompt",
+      load: async () => "Hello",
+      name: "test_prompt",
+    });
+
+    expect(
+      await postResult(server, "prompts/get", { name: "test_prompt" }),
+    ).toEqual({
+      description: "A test prompt",
+      messages: [{ content: { text: "Hello", type: "text" }, role: "user" }],
+    });
+  });
+
   it("answers -32602 when prompts/get omits a required argument", async () => {
     const server = new EdgeFastMCP({
       name: "TestServer",
