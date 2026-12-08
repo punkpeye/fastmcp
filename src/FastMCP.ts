@@ -139,7 +139,7 @@ export const imageContent = async (
 
       try {
         const response = await fetch(input.url, {
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: AbortSignal.timeout(Math.min(timeoutMs, MAX_TIMER_DELAY_MS)),
         });
 
         if (!response.ok) {
@@ -264,7 +264,7 @@ export const audioContent = async (
 
       try {
         const response = await fetch(input.url, {
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: AbortSignal.timeout(Math.min(timeoutMs, MAX_TIMER_DELAY_MS)),
         });
 
         if (!response.ok) {
