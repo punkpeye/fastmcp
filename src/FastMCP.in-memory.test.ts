@@ -1103,30 +1103,33 @@ describe("FastMCP in-memory transport", () => {
     }
   });
 
-  it.each([-1, 0.5])("uses the default ping for %s ms", async (intervalMs) => {
-    const server = new FastMCP({
-      name: "Test",
-      ping: { enabled: true, intervalMs },
-      version: "1.0.0",
-    });
+  it.each([-1, 0.5, 2 ** 31, Infinity])(
+    "uses the default ping for %s ms",
+    async (intervalMs) => {
+      const server = new FastMCP({
+        name: "Test",
+        ping: { enabled: true, intervalMs },
+        version: "1.0.0",
+      });
 
-    const [clientTransport, serverTransport] =
-      InMemoryTransport.createLinkedPair();
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair();
 
-    const client = new Client({ name: "test-client", version: "0.0.0" });
-    const onPing = vi.fn().mockReturnValue({});
+      const client = new Client({ name: "test-client", version: "0.0.0" });
+      const onPing = vi.fn().mockReturnValue({});
 
-    client.setRequestHandler(PingRequestSchema, onPing);
+      client.setRequestHandler(PingRequestSchema, onPing);
 
-    await Promise.all([
-      server.connect(serverTransport),
-      client.connect(clientTransport),
-    ]);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      await new Promise((resolve) => setTimeout(resolve, 100));
 
-    // No ping is due yet at the default interval.
-    expect(onPing).not.toHaveBeenCalled();
+      // No ping is due yet at the default interval.
+      expect(onPing).not.toHaveBeenCalled();
 
-    await client.close();
-  });
+      await client.close();
+    },
+  );
 });

@@ -199,7 +199,7 @@ await fromOpenAPI({
 });
 ```
 
-The context is `undefined` when a resource is read through `server.embedded()`.
+When a resource is read through `server.embedded()`, the context is the one passed as its second argument, and `undefined` when none is passed.
 
 ## Adding to an existing server
 

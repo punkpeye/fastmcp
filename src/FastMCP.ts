@@ -571,6 +571,21 @@ const STREAM_KEEPALIVE_LOGGER = "fastmcp-keepalive";
 
 const STREAM_KEEPALIVE_DEFAULT_INTERVAL_MS = 20_000;
 
+/**
+ * The longest delay a Node.js timer accepts. Node fires a longer one,
+ * `Infinity` included, after 1 ms instead.
+ */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+/**
+ * A configured interval, or `fallback` when Node would not honour it. A value
+ * below 1 ms or above `MAX_TIMER_DELAY_MS` is clamped by Node to 1 ms, which
+ * turns a ping or a keepalive into a tight loop instead of a long wait.
+ */
+function usableTimerDelay(value: number | undefined, fallback: number): number {
+  return value && value >= 1 && value <= MAX_TIMER_DELAY_MS ? value : fallback;
+}
+
 const TextContentZodSchema =
   TextContentSchema.strict() satisfies z.ZodType<TextContent>;
 
@@ -1223,7 +1238,8 @@ type ServerOptions<T extends FastMCPSessionAuth> = {
      */
     enabled?: boolean;
     /**
-     * Interval. Values below 1ms fall back to the default.
+     * Interval. Values below 1ms, or above Node.js's largest timer delay,
+     * fall back to the default.
      * @default 5000 (5s)
      */
     intervalMs?: number;
@@ -1263,8 +1279,8 @@ type ServerOptions<T extends FastMCPSessionAuth> = {
     enabled?: boolean;
     /**
      * Interval between keepalives. Keep it comfortably below the shortest idle
-     * timeout on the path (AWS ALB defaults to 60s). Values below 1ms fall back
-     * to the default.
+     * timeout on the path (AWS ALB defaults to 60s). Values below 1ms, or above
+     * Node.js's largest timer delay, fall back to the default.
      * @default 20000 (20s)
      */
     intervalMs?: number;
@@ -2202,11 +2218,7 @@ export class FastMCPSession<
     return {
       enabled:
         pingConfig.enabled !== undefined ? pingConfig.enabled : defaultEnabled,
-      // Node clamps intervals below 1 ms to 1 ms.
-      intervalMs:
-        pingConfig.intervalMs && pingConfig.intervalMs >= 1
-          ? pingConfig.intervalMs
-          : 5000,
+      intervalMs: usableTimerDelay(pingConfig.intervalMs, 5000),
       logLevel: pingConfig.logLevel || "debug",
     };
   }
@@ -2517,11 +2529,10 @@ export class FastMCPSession<
       return () => {};
     }
 
-    // Node clamps intervals below 1 ms to 1 ms.
-    const intervalMs =
-      config.intervalMs && config.intervalMs >= 1
-        ? config.intervalMs
-        : STREAM_KEEPALIVE_DEFAULT_INTERVAL_MS;
+    const intervalMs = usableTimerDelay(
+      config.intervalMs,
+      STREAM_KEEPALIVE_DEFAULT_INTERVAL_MS,
+    );
 
     const timer = setInterval(() => {
       extra
@@ -2695,14 +2706,31 @@ export class FastMCPSession<
           });
         }
 
+        let completed: Completion;
+
+        try {
+          completed = await prompt.complete(
+            request.params.argument.name,
+            request.params.argument.value,
+            this.#auth,
+          );
+        } catch (error) {
+          if (error instanceof McpError) {
+            throw error;
+          }
+
+          // An error's own numeric `code` would otherwise become the JSON-RPC
+          // error code: report it as an internal error, as a failed load is.
+          const errorMessage =
+            error instanceof Error ? error.message : String(error);
+          throw new McpError(
+            ErrorCode.InternalError,
+            `Failed to complete prompt '${ref.name}': ${errorMessage}`,
+          );
+        }
+
         const completion = capCompletionValues(
-          CompletionZodSchema.parse(
-            await prompt.complete(
-              request.params.argument.name,
-              request.params.argument.value,
-              this.#auth,
-            ),
-          ),
+          CompletionZodSchema.parse(completed),
         );
 
         return {
@@ -2739,14 +2767,31 @@ export class FastMCPSession<
           );
         }
 
+        let completed: Completion;
+
+        try {
+          completed = await resource.complete(
+            request.params.argument.name,
+            request.params.argument.value,
+            this.#auth,
+          );
+        } catch (error) {
+          if (error instanceof McpError) {
+            throw error;
+          }
+
+          // An error's own numeric `code` would otherwise become the JSON-RPC
+          // error code: report it as an internal error, as a failed load is.
+          const errorMessage =
+            error instanceof Error ? error.message : String(error);
+          throw new McpError(
+            ErrorCode.InternalError,
+            `Failed to complete resource template '${ref.uri}': ${errorMessage}`,
+          );
+        }
+
         const completion = capCompletionValues(
-          CompletionZodSchema.parse(
-            await resource.complete(
-              request.params.argument.name,
-              request.params.argument.value,
-              this.#auth,
-            ),
-          ),
+          CompletionZodSchema.parse(completed),
         );
 
         return {
@@ -2916,15 +2961,31 @@ export class FastMCPSession<
                 continue;
               }
 
-              const result = await resourceTemplate.load(
-                match,
-                this.#auth,
-                this.#createLoadContext(
-                  request.params?._meta,
-                  extra.sendNotification,
-                  extra.requestId,
-                ),
-              );
+              let result: ResourceResult | ResourceResult[];
+
+              try {
+                result = await resourceTemplate.load(
+                  match,
+                  this.#auth,
+                  this.#createLoadContext(
+                    request.params?._meta,
+                    extra.sendNotification,
+                    extra.requestId,
+                  ),
+                );
+              } catch (error) {
+                if (error instanceof McpError) {
+                  throw error;
+                }
+
+                const errorMessage =
+                  error instanceof Error ? error.message : String(error);
+                throw new McpError(
+                  ErrorCode.InternalError,
+                  `Failed to load resource '${resourceTemplate.name}' (${request.params.uri}): ${errorMessage}`,
+                  { uri: request.params.uri },
+                );
+              }
 
               const resources = Array.isArray(result) ? result : [result];
               return {
