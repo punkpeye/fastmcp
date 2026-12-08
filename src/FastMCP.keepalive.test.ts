@@ -303,28 +303,31 @@ describe("FastMCP stream keepalive", () => {
     expect(keepalivesSeen()).toBe(afterResponse);
   });
 
-  it.each([0, 0.5])("uses the default for %s ms", async (intervalMs) => {
-    const server = new FastMCP({
-      name: "Test",
-      streamKeepalive: { enabled: true, intervalMs },
-      version: "1.0.0",
-    });
+  it.each([0, 0.5, 2 ** 31, Infinity])(
+    "uses the default for %s ms",
+    async (intervalMs) => {
+      const server = new FastMCP({
+        name: "Test",
+        streamKeepalive: { enabled: true, intervalMs },
+        version: "1.0.0",
+      });
 
-    server.addTool({
-      description: "Slow enough to be flooded",
-      execute: async () => {
-        await delay(TOOL_DURATION_MS);
+      server.addTool({
+        description: "Slow enough to be flooded",
+        execute: async () => {
+          await delay(TOOL_DURATION_MS);
 
-        return "done";
-      },
-      name: "slow",
-    });
+          return "done";
+        },
+        name: "slow",
+      });
 
-    const { client, keepalivesSeen } = await connectInMemory(server);
+      const { client, keepalivesSeen } = await connectInMemory(server);
 
-    await client.callTool({ arguments: {}, name: "slow" });
+      await client.callTool({ arguments: {}, name: "slow" });
 
-    // The tool finishes before the first keepalive at the default interval.
-    expect(keepalivesSeen()).toBe(0);
-  });
+      // The tool finishes before the first keepalive at the default interval.
+      expect(keepalivesSeen()).toBe(0);
+    },
+  );
 });

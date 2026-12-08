@@ -3528,3 +3528,36 @@ test("a query parameter whose content is not JSON stays a string tool argument, 
     await server.stop();
   }
 });
+
+test("resources: true — a comma in a resource template's query value is sent as one value", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("[]"));
+
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    resources: true,
+    spec: {
+      info: { title: "Items API", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/items": {
+          get: {
+            operationId: "listItems",
+            parameters: [
+              { in: "query", name: "fields", schema: { type: "string" } },
+            ],
+            responses: { 200: { description: "OK" } },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  await client.readResource({
+    uri: "openapi://listItems/items?fields=id,name",
+  });
+
+  const url = new URL(String(fetchImpl.mock.calls[0]![0]));
+  expect(url.searchParams.getAll("fields")).toEqual(["id,name"]);
+});
