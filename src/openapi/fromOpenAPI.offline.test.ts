@@ -1824,6 +1824,97 @@ test("resources: true — a parameterless GET becomes a static resource, readabl
   expect((result.contents[0] as { text: string }).text).toContain("widgets");
 });
 
+test("resources: true — a generated resource colliding with an existing resource gets a _2 suffix instead of replacing it", async () => {
+  const existing = new FastMCP({ name: "My Server", version: "2.0.0" });
+  existing.addResource({
+    async load() {
+      return { text: "local widgets" };
+    },
+    name: "listWidgets",
+    uri: "local://widgets",
+  });
+
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+  const returned = await fromOpenAPI({
+    fetch: vi.fn(async () => new Response("{}")),
+    resources: true,
+    server: existing,
+    spec: WIDGETS_READ_SPEC,
+  });
+
+  const client = await connect(returned);
+
+  try {
+    const { resources } = await client.listResources();
+    expect(resources.map((r) => r.uri).sort()).toEqual([
+      "local://widgets",
+      "openapi://listWidgets_2/widgets",
+    ]);
+
+    // The pre-existing resource survives and still answers locally.
+    const result = await client.readResource({ uri: "local://widgets" });
+    expect((result.contents[0] as { text: string }).text).toBe("local widgets");
+
+    // The generated name was taken, so the rename is reported.
+    expect(warn).toHaveBeenCalledWith(
+      "fromOpenAPI: renamed 1 resource(s) whose name was already taken on the server: listWidgets -> listWidgets_2",
+    );
+  } finally {
+    warn.mockRestore();
+    await client.close();
+    await returned.stop();
+  }
+});
+
+test("resources: true — a generated resource template colliding with an existing template gets a _2 suffix instead of replacing it", async () => {
+  const existing = new FastMCP({ name: "My Server", version: "2.0.0" });
+  existing.addResourceTemplate({
+    arguments: [{ name: "id", required: true }],
+    async load(args) {
+      return { text: `local widget ${args.id}` };
+    },
+    name: "getWidget",
+    uriTemplate: "local://widgets/{id}",
+  });
+
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+  const returned = await fromOpenAPI({
+    fetch: vi.fn(async () => new Response("{}")),
+    resources: true,
+    server: existing,
+    spec: WIDGETS_READ_SPEC,
+  });
+
+  const client = await connect(returned);
+
+  try {
+    const { resourceTemplates } = await client.listResourceTemplates();
+    expect(
+      resourceTemplates.map((template) => template.uriTemplate).sort(),
+    ).toEqual([
+      "local://widgets/{id}",
+      "openapi://getWidget_2/widgets/{widgetId}",
+    ]);
+
+    // The pre-existing template survives and still answers locally.
+    const result = await client.readResource({ uri: "local://widgets/w1" });
+    expect((result.contents[0] as { text: string }).text).toBe(
+      "local widget w1",
+    );
+
+    // The generated name was taken, so the rename is reported.
+    expect(warn).toHaveBeenCalledWith(
+      "fromOpenAPI: renamed 1 resource(s) whose name was already taken on the server: getWidget -> getWidget_2",
+    );
+  } finally {
+    warn.mockRestore();
+    await client.close();
+    await returned.stop();
+  }
+});
+
 test("resources: true — a GET with a path parameter becomes a resource template, readable end-to-end", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
     async () => new Response(JSON.stringify({ id: "w1", name: "sprocket" })),

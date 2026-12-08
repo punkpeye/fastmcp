@@ -4508,6 +4508,21 @@ export class FastMCP<
   }
 
   /**
+   * Returns whether a resource with the given name is registered on the server.
+   */
+  public hasResource(name: string): boolean {
+    return this.#resources.some((resource) => resource.name === name);
+  }
+
+  /**
+   * Returns whether a resource template with the given name is registered on
+   * the server.
+   */
+  public hasResourceTemplate(name: string): boolean {
+    return this.#resourcesTemplates.some((template) => template.name === name);
+  }
+
+  /**
    * Returns whether a tool with the given name is registered on the server.
    */
   public hasTool(name: string): boolean {
