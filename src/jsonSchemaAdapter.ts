@@ -205,6 +205,16 @@ function toIssue(error: AjvErrorObject): StandardSchemaV1.Issue {
     path.push(missingProperty);
   }
 
+  // An extra property is reported the same way, against its parent object.
+  const additionalProperty = error.params?.additionalProperty;
+
+  if (
+    error.keyword === "additionalProperties" &&
+    typeof additionalProperty === "string"
+  ) {
+    path.push(additionalProperty);
+  }
+
   return {
     message: error.message || "Validation error",
     path,
