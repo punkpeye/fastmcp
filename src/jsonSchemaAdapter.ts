@@ -201,7 +201,10 @@ function toIssue(error: AjvErrorObject): StandardSchemaV1.Issue {
   // `params`. Appending it points the issue at the field the user has to fix.
   const missingProperty = error.params?.missingProperty;
 
-  if (error.keyword === "required" && typeof missingProperty === "string") {
+  if (
+    (error.keyword === "required" || error.keyword === "dependentRequired") &&
+    typeof missingProperty === "string"
+  ) {
     path.push(missingProperty);
   }
 

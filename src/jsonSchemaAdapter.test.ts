@@ -582,3 +582,18 @@ test("explains what to install when ajv is missing", async () => {
   vi.doUnmock("ajv");
   vi.resetModules();
 });
+
+test("points a dependent-required issue at the missing field", async () => {
+  const schema = jsonSchemaAdapter({
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    dependentRequired: { card: ["cvc"] },
+    properties: { card: { type: "string" }, cvc: { type: "string" } },
+    type: "object",
+  });
+
+  const result = await schema["~standard"].validate({ card: "4242" });
+
+  // AJV reports `dependentRequired` against the parent object too, so without
+  // the same fix-up the issue names the object and not the field to add.
+  expect(result.issues?.map((issue) => issue.path)).toContainEqual(["cvc"]);
+});
