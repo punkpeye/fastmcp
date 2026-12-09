@@ -126,7 +126,7 @@ Form-style cookie values (the default) are percent-encoded, leaving only letters
 
 Request bodies get the same bracket-notation treatment for nested objects/arrays (e.g. Stripe's `metadata[key]=value`) when form-urlencoded. A null field, array item or object member of a form-urlencoded body is left out, as it is in a query, rather than sent as the string `"null"`.
 
-Required flattened JSON request bodies are sent as `{}` when no body properties are supplied. A required `application/json` body without a schema also sends `{}`. Omitted optional bodies remain absent.
+Required flattened JSON request bodies are sent as `{}` when no body properties are supplied. A required `application/json` body without a schema also sends `{}`. Required form-urlencoded bodies with no submitted fields are sent as an empty form with `Content-Type: application/x-www-form-urlencoded`. Omitted optional bodies remain absent.
 
 JSON request bodies with top-level `allOf`, `anyOf`, or `oneOf` are exposed as a single `body` argument, even when they also declare their own `properties`. Call these tools with `{ body: { ... } }`, as for a referenced JSON body: this preserves the composition's fields and validation rules instead of flattening only the directly declared fields. Ordinary flat JSON objects and form-urlencoded bodies keep their existing mapping.
 

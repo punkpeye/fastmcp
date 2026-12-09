@@ -143,6 +143,8 @@ const JOB_SCHEMA = {
   type: "object",
 };
 const JOB_JSON = { "application/json": { schema: JOB_SCHEMA } };
+const FORM_CONTENT_TYPE = "application/x-www-form-urlencoded";
+const JOB_FORM = { [FORM_CONTENT_TYPE]: { schema: JOB_SCHEMA } };
 const JOB_REF_JSON = {
   "application/json": { schema: { $ref: "#/components/schemas/Job" } },
 };
@@ -216,15 +218,27 @@ test.each(
         requestBody: { content: JOB_REF_JSON, required: false },
       },
       {
+        args: { limit: 10 },
+        expectedBody: "",
+        expectedContentType: FORM_CONTENT_TYPE,
+        label: "required form with only query arguments supplied",
+        requestBody: { content: JOB_FORM, required: true },
+      },
+      {
         args: {},
-        expectedBody: undefined,
-        label: "unchanged omitted form body",
+        expectedBody: "",
+        expectedContentType: FORM_CONTENT_TYPE,
+        label: "required form without a schema",
         requestBody: {
-          content: {
-            "application/x-www-form-urlencoded": { schema: JOB_SCHEMA },
-          },
+          content: { [FORM_CONTENT_TYPE]: {} },
           required: true,
         },
+      },
+      {
+        args: {},
+        expectedBody: undefined,
+        label: "omitted optional form",
+        requestBody: { content: JOB_FORM, required: false },
       },
       {
         args: {},
@@ -235,8 +249,8 @@ test.each(
     ].map((entry) => ({ ...entry, openapi })),
   ),
 )(
-  "empty JSON request body: $label in OpenAPI $openapi",
-  async ({ args, expectedBody, openapi, requestBody }) => {
+  "request body encoding: $label in OpenAPI $openapi",
+  async ({ args, expectedBody, expectedContentType, openapi, requestBody }) => {
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
     const server = await fromOpenAPI({
       fetch: fetchImpl,
@@ -273,7 +287,11 @@ test.each(
       );
       expect(
         new Headers(fetchImpl.mock.calls[0][1]?.headers).get("content-type"),
-      ).toBe(expectedBody === undefined ? null : "application/json");
+      ).toBe(
+        expectedBody === undefined
+          ? null
+          : (expectedContentType ?? "application/json"),
+      );
     } finally {
       await server.sessions[0]?.close();
       await client.close();
