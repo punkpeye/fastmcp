@@ -866,11 +866,13 @@ type Resource<T extends FastMCPSessionAuth> = {
 
 type ResourceResult =
   | {
+      _meta?: Record<string, unknown>;
       blob: string;
       mimeType?: string;
       uri?: string;
     }
   | {
+      _meta?: Record<string, unknown>;
       mimeType?: string;
       text: string;
       uri?: string;
@@ -4442,6 +4444,10 @@ export class FastMCP<
         resourceData.blob = firstResult.blob;
       }
 
+      if (firstResult._meta !== undefined) {
+        resourceData._meta = firstResult._meta;
+      }
+
       return resourceData;
     }
 
@@ -4480,6 +4486,10 @@ export class FastMCP<
 
       if ("blob" in firstResult) {
         resourceData.blob = firstResult.blob;
+      }
+
+      if (firstResult._meta !== undefined) {
+        resourceData._meta = firstResult._meta;
       }
 
       return resourceData; // The resource we're looking for
