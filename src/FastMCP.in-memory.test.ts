@@ -642,6 +642,58 @@ describe("FastMCP in-memory transport", () => {
     }
   });
 
+  it.each(["resource", "template"])(
+    "keeps a loaded %s's _meta in an embedded tool result",
+    async (kind) => {
+      const server = new FastMCP({ name: "Test", version: "1.0.0" });
+      const uri =
+        kind === "resource" ? "file:///report.txt" : "file:///reports/q1.txt";
+      const loaded = {
+        _meta: { source: "document" },
+        text: "Report contents",
+        uri,
+      };
+
+      if (kind === "resource") {
+        server.addResource({
+          load: async () => loaded,
+          name: "Report",
+          uri,
+        });
+      } else {
+        server.addResourceTemplate({
+          arguments: [{ name: "name", required: true }],
+          load: async () => loaded,
+          name: "Report",
+          uriTemplate: "file:///reports/{name}.txt",
+        });
+      }
+
+      server.addTool({
+        execute: async () => ({
+          resource: await server.embedded(uri),
+          type: "resource",
+        }),
+        name: "embedReport",
+      });
+
+      const { client, session } = await connectInMemory(server);
+      try {
+        // resources/read already forwards the loader's _meta, so embedding must
+        // not be the one path that silently drops it.
+        expect(await client.readResource({ uri })).toMatchObject({
+          contents: [loaded],
+        });
+        expect(await client.callTool({ name: "embedReport" })).toEqual({
+          content: [{ resource: loaded, type: "resource" }],
+        });
+      } finally {
+        await client.close();
+        await session.close();
+      }
+    },
+  );
+
   it.each([false, true])(
     "uses the last resource in a batch for each URI (replacing existing: %s)",
     async (replaceExisting) => {
