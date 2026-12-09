@@ -139,6 +139,14 @@ export async function resolveCimdClient(
     return null;
   }
 
+  // The proxy treats a CIMD client as public (no secret, PKCE only), so it
+  // can only serve one that may use "none". A client that declares only other
+  // methods must be refused with invalid_client rather than let through
+  // without the authentication it asked for (CIMD draft, section 5).
+  if (!allowsNoneAuthMethod(doc)) {
+    return null;
+  }
+
   const metadata: DCRClientMetadata = {
     client_name: optionalString(doc.client_name),
     client_uri: optionalString(doc.client_uri),
@@ -159,6 +167,27 @@ export async function resolveCimdClient(
     registeredAt: new Date(),
     source: "cimd",
   };
+}
+
+/**
+ * Whether a CIMD document lets its client authenticate at the token endpoint
+ * with "none". `token_endpoint_auth_methods_supported` takes precedence over
+ * `token_endpoint_auth_method`, and a document that names neither means
+ * "none" (CIMD draft, section 5).
+ */
+function allowsNoneAuthMethod(doc: Record<string, unknown>): boolean {
+  if (doc.token_endpoint_auth_methods_supported !== undefined) {
+    return (
+      isStringArray(doc.token_endpoint_auth_methods_supported) &&
+      doc.token_endpoint_auth_methods_supported.includes("none")
+    );
+  }
+
+  if (doc.token_endpoint_auth_method !== undefined) {
+    return doc.token_endpoint_auth_method === "none";
+  }
+
+  return true;
 }
 
 /** Expands a (possibly `::`-abbreviated) IPv6 address into 8 16-bit groups. */
