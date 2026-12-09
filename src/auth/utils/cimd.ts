@@ -173,17 +173,17 @@ export async function resolveCimdClient(
  * Whether a CIMD document lets its client authenticate at the token endpoint
  * with "none". `token_endpoint_auth_methods_supported` takes precedence over
  * `token_endpoint_auth_method`, and a document that names neither means
- * "none" (CIMD draft, section 5).
+ * "none" (CIMD draft, section 5). A JSON null counts as not named.
  */
 function allowsNoneAuthMethod(doc: Record<string, unknown>): boolean {
-  if (doc.token_endpoint_auth_methods_supported !== undefined) {
+  if (doc.token_endpoint_auth_methods_supported != null) {
     return (
       isStringArray(doc.token_endpoint_auth_methods_supported) &&
       doc.token_endpoint_auth_methods_supported.includes("none")
     );
   }
 
-  if (doc.token_endpoint_auth_method !== undefined) {
+  if (doc.token_endpoint_auth_method != null) {
     return doc.token_endpoint_auth_method === "none";
   }
 
