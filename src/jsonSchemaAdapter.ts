@@ -50,6 +50,9 @@ type AjvValidateFunction = {
  * (and `ajv-formats` if you use `format` keywords) to use this. It is imported
  * on first validation, so servers that never call this pay nothing for it.
  *
+ * A schema without `$schema` is validated as JSON Schema 2020-12, the MCP
+ * default.
+ *
  * FastMCP advertises tool input objects with `additionalProperties: false`.
  * Output schemas preserve the declared rules for additional properties.
  *
@@ -121,9 +124,12 @@ export function jsonSchemaAdapter(
 async function compileSchema(
   schema: JsonSchemaObject,
 ): Promise<AjvValidateFunction> {
-  const dialect = schema.$schema
-    ?.replace(/^http:\/\//, "https://")
-    .replace(/#$/, "");
+  const dialect =
+    schema.$schema?.replace(/^http:\/\//, "https://").replace(/#$/, "") ??
+    // The MCP specification says a JSON Schema without $schema is JSON Schema
+    // 2020-12, so a missing dialect must not fall back to AJV's draft-07
+    // default.
+    "https://json-schema.org/draft/2020-12/schema";
   const isDraft2020 =
     dialect === "https://json-schema.org/draft/2020-12/schema";
   const isDraft2019 =
@@ -181,7 +187,11 @@ async function compileSchema(
         ? "http://json-schema.org/draft-07/schema#"
         : undefined;
 
-  return ajv.compile(metaSchema ? { ...schema, $schema: metaSchema } : schema);
+  return ajv.compile(
+    metaSchema
+      ? { ...(withUniqueMembers(schema) as object), $schema: metaSchema }
+      : schema,
+  );
 }
 
 function toIssue(error: AjvErrorObject): StandardSchemaV1.Issue {
@@ -232,4 +242,38 @@ function unwrapDefault(value: unknown): unknown {
   return typeof value === "object" && value !== null && "default" in value
     ? (value as { default: unknown }).default
     : value;
+}
+
+/**
+ * Folds repeated members of `type` and `required` arrays into one.
+ *
+ * Real-world OpenAPI documents do contain `type: ["boolean", "null", "null"]`.
+ * Draft-07 never checked a schema under `$defs`, where `fromOpenAPI` puts the
+ * shared ones, but the 2020-12 meta-schema checks it there and requires both
+ * arrays to be unique, so validating a schema that carries no `$schema` as
+ * 2020-12 would reject a document that draft-07 accepted before. A repeated
+ * member carries no extra meaning, so folding it into one is lossless.
+ * Instance values (`const`, `default`, `enum`, `examples`) are kept as
+ * declared.
+ */
+function withUniqueMembers(schema: unknown): unknown {
+  if (Array.isArray(schema)) {
+    return schema.map(withUniqueMembers);
+  }
+
+  if (typeof schema !== "object" || schema === null) {
+    return schema;
+  }
+
+  // `Object.fromEntries` keeps an own `__proto__` key; assigning it would not.
+  return Object.fromEntries(
+    Object.entries(schema).map(([key, value]) => [
+      key,
+      ["const", "default", "enum", "examples"].includes(key)
+        ? value
+        : (key === "required" || key === "type") && Array.isArray(value)
+          ? [...new Set(value)]
+          : withUniqueMembers(value),
+    ]),
+  );
 }
