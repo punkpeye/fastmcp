@@ -11,7 +11,7 @@ import { UserError } from "../FastMCP.js";
 export interface ExecuteRequestOptions {
   args: Record<string, unknown>;
   baseUrlOverride?: string;
-  /** Selected body encoding, including an empty required JSON object. */
+  /** Selected body encoding, including an empty required body. */
   bodyEncoding?: "form" | "json";
   /** The MCP call's context, passed to a `headers` function. */
   context?: LoadContext<FastMCPSessionAuth>;
@@ -590,12 +590,12 @@ async function fetchResponse(
 
   let body: string | undefined;
 
-  const requiredJsonBody =
-    options.bodyEncoding === "json" &&
+  const requiredFlatBody =
+    options.bodyEncoding !== undefined &&
     options.route.requestBody?.required === true &&
     !options.wholeBodyKey;
 
-  if (Object.keys(bodyProps).length > 0 || requiredJsonBody) {
+  if (Object.keys(bodyProps).length > 0 || requiredFlatBody) {
     const payload = options.wholeBodyKey
       ? bodyProps[options.wholeBodyKey]
       : bodyProps;
