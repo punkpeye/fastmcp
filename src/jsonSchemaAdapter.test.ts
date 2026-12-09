@@ -582,9 +582,39 @@ test("rejects a tool call whose arguments do not match", async () => {
   });
 });
 
+test("validates a schema without $schema as 2020-12", async () => {
+  // The MCP specification says a JSON Schema without $schema is JSON Schema
+  // 2020-12. Draft-07 ignores prefixItems and reads `items: false` as "no
+  // items", so a closed tuple would reject every correct call.
+  const schema = jsonSchemaAdapter({
+    properties: {
+      pair: {
+        items: false,
+        prefixItems: [{ type: "string" }, { type: "number" }],
+        type: "array",
+      },
+    },
+    required: ["pair"],
+    type: "object",
+  });
+
+  expect(
+    (await schema["~standard"].validate({ pair: ["answer", 42] })).issues,
+  ).toBeUndefined();
+  expect(
+    (await schema["~standard"].validate({ pair: ["answer", "42"] })).issues,
+  ).toEqual([expect.objectContaining({ path: ["pair", 1] })]);
+});
+
 test("explains what to install when ajv is missing", async () => {
   vi.doMock("ajv", () => {
     throw new Error("Cannot find module 'ajv'");
+  });
+  // A schema without $schema is validated as 2020-12, which loads the 2020
+  // build; both entry points have to be missing for the peer dependency to be
+  // absent.
+  vi.doMock("ajv/dist/2020.js", () => {
+    throw new Error("Cannot find module 'ajv/dist/2020.js'");
   });
   vi.resetModules();
 

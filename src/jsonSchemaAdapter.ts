@@ -121,9 +121,12 @@ export function jsonSchemaAdapter(
 async function compileSchema(
   schema: JsonSchemaObject,
 ): Promise<AjvValidateFunction> {
-  const dialect = schema.$schema
-    ?.replace(/^http:\/\//, "https://")
-    .replace(/#$/, "");
+  const dialect =
+    schema.$schema?.replace(/^http:\/\//, "https://").replace(/#$/, "") ??
+    // The MCP specification says a JSON Schema without $schema is JSON Schema
+    // 2020-12, so a missing dialect must not fall back to AJV's draft-07
+    // default.
+    "https://json-schema.org/draft/2020-12/schema";
   const isDraft2020 =
     dialect === "https://json-schema.org/draft/2020-12/schema";
   const isDraft2019 =
