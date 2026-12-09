@@ -199,9 +199,16 @@ function toIssue(error: AjvErrorObject): StandardSchemaV1.Issue {
 
   // AJV reports a missing property against its parent object, with the name in
   // `params`. Appending it points the issue at the field the user has to fix.
+  // A property that another one makes required is reported the same way, by
+  // `dependentRequired` and by its draft-07 form, `dependencies`.
   const missingProperty = error.params?.missingProperty;
 
-  if (error.keyword === "required" && typeof missingProperty === "string") {
+  if (
+    (error.keyword === "required" ||
+      error.keyword === "dependentRequired" ||
+      error.keyword === "dependencies") &&
+    typeof missingProperty === "string"
+  ) {
     path.push(missingProperty);
   }
 
