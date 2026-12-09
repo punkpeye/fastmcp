@@ -351,9 +351,12 @@ ID Metadata Document](https://modelcontextprotocol.io/specification/draft/basic/
 
 - self-identifies with the exact URL it was fetched from,
 - lists the `redirect_uri` being requested, with any port on a loopback URI
-  ([RFC 8252 §7.3](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)), and
+  ([RFC 8252 §7.3](https://www.rfc-editor.org/rfc/rfc8252#section-7.3)),
 - lists only redirect URIs that pass `allowedRedirectUriPatterns` — CIMD does
-  not widen the allow-list.
+  not widen the allow-list, and
+- allows token endpoint auth method `none`: `token_endpoint_auth_methods_supported`
+  includes it, or else `token_endpoint_auth_method` is `none` (a document with
+  neither means `none`).
 
 Claude Code and Codex list `http://localhost/callback` and
 `http://127.0.0.1/callback`. A custom `allowedRedirectUriPatterns` needs
