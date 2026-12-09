@@ -35,25 +35,33 @@ const proxyConfig = {
   upstreamTokenEndpoint: "https://provider.com/oauth/token",
 };
 
+/** The document was fetched, so the refusal comes from its content. */
+function expectMetadataFetched(
+  fetchMock: ReturnType<typeof mockClientMetadata>,
+) {
+  expect(fetchMock.mock.calls.map(([input]) => String(input))).toContain(
+    CLIENT_METADATA_URL,
+  );
+}
+
 /** Serves the metadata document; any other URL is a test failure. */
 function mockClientMetadata(overrides: Record<string, unknown>) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: Request | string | URL) => {
-      const url = typeof input === "string" ? input : input.toString();
-      if (url !== CLIENT_METADATA_URL) {
-        throw new Error(`unexpected fetch: ${url}`);
-      }
-      return new Response(
-        JSON.stringify({
-          client_id: CLIENT_METADATA_URL,
-          redirect_uris: [REDIRECT_URI],
-          ...overrides,
-        }),
-        { headers: { "Content-Type": "application/json" }, status: 200 },
-      );
-    }),
-  );
+  const fetchMock = vi.fn(async (input: Request | string | URL) => {
+    const url = typeof input === "string" ? input : input.toString();
+    if (url !== CLIENT_METADATA_URL) {
+      throw new Error(`unexpected fetch: ${url}`);
+    }
+    return new Response(
+      JSON.stringify({
+        client_id: CLIENT_METADATA_URL,
+        redirect_uris: [REDIRECT_URI],
+        ...overrides,
+      }),
+      { headers: { "Content-Type": "application/json" }, status: 200 },
+    );
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
 }
 
 function resolveDocument(overrides: Record<string, unknown>) {
@@ -109,7 +117,7 @@ describe("CIMD token endpoint auth method", () => {
 
   it("authorize() answers invalid_client for a private_key_jwt-only client", async () => {
     const proxy = new OAuthProxy(proxyConfig);
-    mockClientMetadata(PRIVATE_KEY_JWT_ONLY);
+    const fetchMock = mockClientMetadata(PRIVATE_KEY_JWT_ONLY);
 
     try {
       await expect(
@@ -122,6 +130,7 @@ describe("CIMD token endpoint auth method", () => {
           state: "test-state",
         }),
       ).rejects.toMatchObject({ code: "invalid_client" });
+      expectMetadataFetched(fetchMock);
     } finally {
       proxy.destroy();
     }
@@ -131,7 +140,7 @@ describe("CIMD token endpoint auth method", () => {
     // A fresh proxy has not resolved the client yet, so the token endpoint
     // reads the document itself.
     const proxy = new OAuthProxy(proxyConfig);
-    mockClientMetadata(PRIVATE_KEY_JWT_ONLY);
+    const fetchMock = mockClientMetadata(PRIVATE_KEY_JWT_ONLY);
 
     try {
       await expect(
@@ -143,6 +152,7 @@ describe("CIMD token endpoint auth method", () => {
           redirect_uri: REDIRECT_URI,
         }),
       ).rejects.toMatchObject({ code: "invalid_client" });
+      expectMetadataFetched(fetchMock);
     } finally {
       proxy.destroy();
     }
