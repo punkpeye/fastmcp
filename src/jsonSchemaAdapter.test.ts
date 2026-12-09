@@ -606,6 +606,26 @@ test("validates a schema without $schema as 2020-12", async () => {
   ).toEqual([expect.objectContaining({ path: ["pair", 1] })]);
 });
 
+test("accepts a schema whose type array repeats a member", async () => {
+  // Live OpenAPI documents ship `type: ["boolean", "null", "null"]`. A
+  // repeated member has no meaning and the 2020-12 meta-schema rejects it, so
+  // folding the duplicate keeps a document that works today working.
+  const schema = jsonSchemaAdapter({
+    properties: {
+      available: { type: ["boolean", "null", "null"] },
+    },
+    required: ["available"],
+    type: "object",
+  });
+
+  expect(
+    (await schema["~standard"].validate({ available: null })).issues,
+  ).toBeUndefined();
+  expect(
+    (await schema["~standard"].validate({ available: "yes" })).issues,
+  ).toEqual([expect.objectContaining({ path: ["available"] })]);
+});
+
 test("explains what to install when ajv is missing", async () => {
   vi.doMock("ajv", () => {
     throw new Error("Cannot find module 'ajv'");

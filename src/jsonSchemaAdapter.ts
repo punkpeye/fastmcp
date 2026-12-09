@@ -184,7 +184,9 @@ async function compileSchema(
         ? "http://json-schema.org/draft-07/schema#"
         : undefined;
 
-  return ajv.compile(metaSchema ? { ...schema, $schema: metaSchema } : schema);
+  return ajv.compile(
+    metaSchema ? { ...withUniqueTypes(schema), $schema: metaSchema } : schema,
+  );
 }
 
 function toIssue(error: AjvErrorObject): StandardSchemaV1.Issue {
@@ -235,4 +237,46 @@ function unwrapDefault(value: unknown): unknown {
   return typeof value === "object" && value !== null && "default" in value
     ? (value as { default: unknown }).default
     : value;
+}
+
+/**
+ * Collapses repeated members of a `type` array.
+ *
+ * Real-world OpenAPI documents do contain `type: ["boolean", "null", "null"]`,
+ * and the 2020-12 meta-schema requires the members to be unique, so validating
+ * a schema that carries no `$schema` as 2020-12 would reject a document that
+ * draft-07 accepted before. A repeated member carries no extra meaning, so
+ * folding it into one is lossless.
+ */
+function withUniqueTypes(schema: unknown): JsonSchemaObject {
+  if (Array.isArray(schema)) {
+    return schema.map(withUniqueTypes) as unknown as JsonSchemaObject;
+  }
+
+  if (typeof schema !== "object" || schema === null) {
+    return schema as JsonSchemaObject;
+  }
+
+  const source = schema as Record<string, unknown>;
+  const result: Record<string, unknown> = {};
+
+  for (const [key, value] of Object.entries(source)) {
+    result[key] = withUniqueTypes(value);
+  }
+
+  if (Array.isArray(source.type)) {
+    const seen = new Set<unknown>();
+
+    result.type = source.type.filter((member) => {
+      if (seen.has(member)) {
+        return false;
+      }
+
+      seen.add(member);
+
+      return true;
+    });
+  }
+
+  return result as JsonSchemaObject;
 }
