@@ -266,6 +266,58 @@ describe("imageContent/audioContent fetch timeout", () => {
   });
 });
 
+describe("imageContent/audioContent timeoutMs beyond the timer range", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  // A server that answers after 50 ms, unless the fetch is aborted first.
+  const mockSlowServer = (body: Buffer) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      (_input, init) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(
+            () => resolve(new Response(new Uint8Array(body))),
+            50,
+          );
+
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(init?.signal?.reason);
+          });
+        }),
+    );
+  };
+
+  it.each([Infinity, 2 ** 31])(
+    "imageContent waits for a slow server with timeoutMs %s",
+    async (timeoutMs) => {
+      mockSlowServer(PNG_BUFFER);
+
+      await expect(
+        imageContent({
+          timeoutMs,
+          url: "https://media.example.com/slow.png",
+        }),
+      ).resolves.toMatchObject({ mimeType: "image/png", type: "image" });
+    },
+  );
+
+  it.each([Infinity, 2 ** 31])(
+    "audioContent waits for a slow server with timeoutMs %s",
+    async (timeoutMs) => {
+      mockSlowServer(WAV_BUFFER);
+
+      await expect(
+        audioContent({
+          timeoutMs,
+          url: "https://media.example.com/slow.wav",
+        }),
+      ).resolves.toMatchObject({ mimeType: "audio/wav", type: "audio" });
+    },
+  );
+});
+
 describe("imageContent/audioContent HTTP errors", () => {
   afterEach(() => {
     vi.restoreAllMocks();
