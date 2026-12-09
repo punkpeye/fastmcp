@@ -30,7 +30,7 @@ export function extractRoutes(document: BundledOpenApiDocument): HttpRoute[] {
   const routes: HttpRoute[] = [];
 
   for (const [path, rawPathItem] of Object.entries(document.paths ?? {})) {
-    const pathItem = resolvePathItem(document, rawPathItem);
+    const pathItem = resolveRef<RawPathItem>(document, rawPathItem);
     const pathLevelParams = (pathItem.parameters ?? []).map((param) =>
       resolveRef<OpenApiParameter>(document, param),
     );
@@ -89,60 +89,10 @@ function isIgnoredParameter(param: OpenApiParameter): boolean {
   );
 }
 
-function mergeParameters(
-  pathLevel: OpenApiParameter[],
-  operationLevel: OpenApiParameter[],
-): OpenApiParameter[] {
-  const overridden = new Set(
-    operationLevel.map((param) => `${param.in}:${param.name}`),
-  );
-
-  return [
-    ...pathLevel.filter(
-      (param) => !overridden.has(`${param.in}:${param.name}`),
-    ),
-    ...operationLevel,
-  ].filter((param) => !isIgnoredParameter(param));
-}
-
-/**
- * Resolves a path item's `$ref`, following chains of them — bundling leaves
- * shared path items as local refs, and doesn't collapse a chain whose
- * intermediate items have sibling fields.
- *
- * A referring item's sibling fields (e.g. `parameters`) replace the
- * referenced item's rather than merging with them: bundling inlines a shared
- * path item at one referrer with that referrer's siblings folded in, so
- * merging would leak them into every other path sharing the item.
- */
-function resolvePathItem(
+function lookupPointer(
   document: BundledOpenApiDocument,
-  pathItem: RawPathItem,
-): RawPathItem {
-  const visited = new Set<string>();
-  let resolved = pathItem;
-
-  while (resolved.$ref && !visited.has(resolved.$ref)) {
-    visited.add(resolved.$ref);
-
-    const { $ref, ...siblings } = resolved;
-
-    resolved = { ...resolveRef<RawPathItem>(document, { $ref }), ...siblings };
-  }
-
-  return resolved;
-}
-
-function resolveRef<TValue>(
-  document: BundledOpenApiDocument,
-  value: OpenApiParameterRef | TValue,
-): TValue {
-  if (!value || typeof value !== "object" || !("$ref" in value)) {
-    return value;
-  }
-
-  const pointer = value.$ref;
-
+  pointer: string,
+): unknown {
   if (!pointer.startsWith("#/")) {
     // Bundling should have already turned every external ref into a local
     // one — if this fires, swagger-parser's output shape has changed.
@@ -162,10 +112,82 @@ function resolveRef<TValue>(
   let node: unknown = document;
 
   for (const segment of segments) {
-    node = (node as Record<string, unknown> | undefined)?.[segment];
+    if (!node || typeof node !== "object" || !Object.hasOwn(node, segment)) {
+      return undefined;
+    }
+
+    node = (node as Record<string, unknown>)[segment];
   }
 
-  return node as TValue;
+  return node;
+}
+
+function mergeParameters(
+  pathLevel: OpenApiParameter[],
+  operationLevel: OpenApiParameter[],
+): OpenApiParameter[] {
+  const overridden = new Set(
+    operationLevel.map((param) => `${param.in}:${param.name}`),
+  );
+
+  return [
+    ...pathLevel.filter(
+      (param) => !overridden.has(`${param.in}:${param.name}`),
+    ),
+    ...operationLevel,
+  ].filter((param) => !isIgnoredParameter(param));
+}
+
+/**
+ * Resolves a structural `$ref`, following chains of them — bundling leaves
+ * shared path items and OpenAPI 3.1 reference objects with sibling fields
+ * (e.g. `summary`, `description`, `parameters`) as local refs and does not
+ * collapse a chain whose intermediate items carry siblings.
+ *
+ * A referring object's sibling fields replace the referenced target's rather
+ * than merging deeply: bundling inlines a shared target at one referrer with
+ * that referrer's siblings folded in, so mutating or deep-merging would leak
+ * them into other referrers sharing the target.
+ */
+function resolveRef<TValue>(
+  document: BundledOpenApiDocument,
+  value: OpenApiParameterRef | TValue,
+): TValue {
+  const visited = new Set<string>();
+  let resolved: unknown = value;
+
+  while (
+    resolved !== null &&
+    typeof resolved === "object" &&
+    "$ref" in resolved &&
+    typeof (resolved as { $ref?: unknown }).$ref === "string"
+  ) {
+    const { $ref: pointer, ...siblings } = resolved as {
+      $ref: string;
+    } & Record<string, unknown>;
+
+    if (visited.has(pointer)) {
+      break;
+    }
+
+    visited.add(pointer);
+    const target = lookupPointer(document, pointer);
+
+    if (
+      target === null ||
+      typeof target !== "object" ||
+      Array.isArray(target)
+    ) {
+      break;
+    }
+
+    const hasSiblings = Object.keys(siblings).length > 0;
+    resolved = hasSiblings
+      ? { ...(target as Record<string, unknown>), ...siblings }
+      : target;
+  }
+
+  return resolved as TValue;
 }
 
 /** A response object can itself be `$ref`'d to `#/components/responses/X`. */
