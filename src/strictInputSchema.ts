@@ -30,12 +30,14 @@ export function objectRootSchema(schema: JsonSchema): JsonSchema {
  * A plain object that declares an empty `properties`, or a bare one at the
  * top of the input, is still closed: that is how a schema says "no keys" —
  * `z.object({})`, or a tool without arguments. An object with `allOf`,
- * `anyOf`, `oneOf`, `$ref`, or `if`, at the root or nested, keeps its own
- * `additionalProperties` as declared, as do the branches of a composition and
- * the `then` and `else` of a condition: `additionalProperties` only sees
- * adjacent properties, so adding it would reject keys declared by a branch,
- * reference target, or condition. The ordinary objects among their
- * `properties` are closed like any other.
+ * `anyOf`, `oneOf`, `$ref`, `if`, or a dependent schema (`dependentSchemas`,
+ * or a schema in draft-07 `dependencies`), at the root or nested, keeps its
+ * own `additionalProperties` as declared, as do the branches of a
+ * composition, the `then` and `else` of a condition, and dependent schemas:
+ * `additionalProperties` only sees adjacent properties, so adding it would
+ * reject keys declared by a branch, reference target, condition, or
+ * dependency. The ordinary objects among their `properties` are closed like
+ * any other.
  *
  * The root is given an object type (see `objectRootSchema`).
  *
@@ -267,6 +269,21 @@ function flattenClosedIntersections(node: Record<string, unknown>): JsonSchema {
   return mergeClosedOperands(next);
 }
 
+/**
+ * Whether a schema applies another schema to the same object when one of its
+ * properties is present: `dependentSchemas`, or the schema form of draft-07
+ * `dependencies` (its array form only requires keys).
+ */
+function hasDependentSchema(schema: JsonSchema): boolean {
+  return ["dependencies", "dependentSchemas"].some((keyword) => {
+    const dependencies = (schema as Record<string, unknown>)[keyword];
+    return (
+      isSchemaRecord(dependencies) &&
+      Object.values(dependencies).some(isSchemaRecord)
+    );
+  });
+}
+
 /** Keeps both declarations of a property two operands share. */
 function intersectSchema(left: unknown, right: unknown): unknown {
   if (JSON.stringify(left) === JSON.stringify(right)) return left;
@@ -360,7 +377,12 @@ function strictSchemaNode(
     schema;
   const hasConditional = "if" in schema && schema.if !== undefined;
   const hasComposition = Boolean(
-    $ref || allOf || anyOf || oneOf || hasConditional,
+    $ref ||
+    allOf ||
+    anyOf ||
+    oneOf ||
+    hasConditional ||
+    hasDependentSchema(schema),
   );
   const isObjectSchema = nested
     ? schema.type === "object"
@@ -449,6 +471,19 @@ function strictSchemaNode(
     const branch = (schema as Record<string, unknown>)[keyword];
     if (isSchemaRecord(branch)) {
       next[keyword] = strictSchemaNode(branch, true, true);
+    }
+  }
+
+  // A dependent schema applies to the same object, like `then`.
+  for (const keyword of ["dependencies", "dependentSchemas"] as const) {
+    const dependencies = (schema as Record<string, unknown>)[keyword];
+    if (isSchemaRecord(dependencies)) {
+      next[keyword] = Object.fromEntries(
+        Object.entries(dependencies).map(([key, value]) => [
+          key,
+          isSchemaRecord(value) ? strictSchemaNode(value, true, true) : value,
+        ]),
+      );
     }
   }
 

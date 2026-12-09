@@ -735,6 +735,48 @@ test.each([
       { plain: { label: "ok" }, value: { kind: "sms", phone: "5550100" } },
     ],
   },
+  ...(
+    [
+      ["dependentSchemas", "https://json-schema.org/draft/2020-12/schema"],
+      ["dependencies", undefined],
+    ] as const
+  ).map(([keyword, $schema]) => ({
+    keyword,
+    schema: {
+      ...($schema ? { $schema } : {}),
+      properties: {
+        plain: {
+          properties: { label: { type: "string" } },
+          required: ["label"],
+          type: "object",
+        },
+        value: {
+          [keyword]: {
+            card: {
+              properties: {
+                billing: {
+                  properties: { street: { type: "string" } },
+                  type: "object",
+                },
+              },
+              required: ["billing"],
+            },
+          },
+          properties: { card: { type: "string" } },
+          type: "object",
+        },
+      },
+      required: ["plain", "value"],
+      type: "object",
+    },
+    valid: [
+      {
+        plain: { label: "ok" },
+        value: { billing: { street: "Main St" }, card: "4242" },
+      },
+      { plain: { label: "ok" }, value: {} },
+    ],
+  })),
 ])(
   "preserves nested composition and keeps ordinary nested objects closed ($keyword)",
   async ({ schema, valid }) => {
@@ -858,6 +900,23 @@ test.each([
           properties: { kind: { enum: ["a", "b"] } },
           required: ["kind"],
           then: { properties: { meta: metaObject }, type: "object" },
+          type: "object",
+        },
+      },
+      type: "object",
+    },
+  },
+  {
+    accepted: [{ value: { card: "4242", meta: { tag: "t" } } }, { value: {} }],
+    name: "a dependent schema",
+    rejected: [{ value: { card: "4242", meta: { extra: true } } }],
+    schema: {
+      properties: {
+        value: {
+          dependencies: {
+            card: { properties: { meta: metaObject }, required: ["meta"] },
+          },
+          properties: { card: { type: "string" } },
           type: "object",
         },
       },
