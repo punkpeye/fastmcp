@@ -30,12 +30,13 @@ export function objectRootSchema(schema: JsonSchema): JsonSchema {
  * A plain object that declares an empty `properties`, or a bare one at the
  * top of the input, is still closed: that is how a schema says "no keys" —
  * `z.object({})`, or a tool without arguments. An object with `allOf`,
- * `anyOf`, `oneOf`, `$ref`, or `if`, at the root or nested, keeps its own
- * `additionalProperties` as declared, as do the branches of a composition and
- * the `then` and `else` of a condition: `additionalProperties` only sees
- * adjacent properties, so adding it would reject keys declared by a branch,
- * reference target, or condition. The ordinary objects among their
- * `properties` are closed like any other.
+ * `anyOf`, `oneOf`, `$ref`, `if`, or a dependent schema, at the root or nested,
+ * keeps its own `additionalProperties` as declared, as do the branches of a
+ * composition and the `then` and `else` of a condition: `additionalProperties`
+ * only sees adjacent properties, so adding it would reject keys declared by a
+ * branch, reference target, condition, or dependency.
+ * Child value schemas shared with a dependency keep their declared rules.
+ * Ordinary objects under property names known to be independent are closed.
  *
  * The root is given an object type (see `objectRootSchema`).
  *
@@ -46,7 +47,12 @@ export function strictInputSchema(
   schema: JsonSchema,
   nested = false,
 ): JsonSchema {
-  const strict = strictSchemaNode(schema, nested, false);
+  const strict = strictSchemaNode(
+    schema,
+    nested,
+    false,
+    schemaDependencyAnalysis(schema),
+  );
   return nested ? strict : objectRootSchema(strict);
 }
 
@@ -350,17 +356,347 @@ function mergeClosedOperands(node: Record<string, unknown>): JsonSchema {
   } as JsonSchema;
 }
 
+const sameInstanceKeywords = [
+  "allOf",
+  "anyOf",
+  "else",
+  "if",
+  "not",
+  "oneOf",
+  "then",
+];
+const arrayValueKeywords = [
+  "additionalItems",
+  "contains",
+  "items",
+  "prefixItems",
+  "unevaluatedItems",
+];
+
+type MappedProperty = {
+  exactName?: string;
+  location: string;
+  matches: (name: string) => boolean;
+  owner: JsonSchema;
+  value: JsonSchema;
+};
+
+function dependencyScope(
+  schema: JsonSchema,
+  analysis: NonNullable<ReturnType<typeof schemaDependencyAnalysis>>,
+) {
+  const nodes = Array.from(
+    schemaNodes(schema, false, { reference: analysis.reference }),
+  );
+  const dependencies = nodes.flatMap(schemaDependencies);
+  const dependencyNodes = dependencies.flatMap((dependency) =>
+    Array.from(
+      schemaNodes(dependency, false, {
+        includeDependencies: true,
+        reference: analysis.reference,
+      }),
+    ),
+  );
+  const properties = new Set(
+    dependencyNodes.flatMap((node) => Object.keys(node.properties ?? {})),
+  );
+  const namedValues = new Map<string, JsonSchema[]>();
+  const arrayGroups: JsonSchema[][] = [];
+  const mapped = nodes.flatMap(mappedProperties);
+  const dependencyMapped = dependencyNodes.flatMap(mappedProperties);
+  const mappedValues = new Map<JsonSchema, Set<string>>();
+
+  for (const node of nodes) {
+    const fields = node as Record<string, unknown>;
+    for (const [key, value] of Object.entries(node.properties ?? {})) {
+      if (isSchemaRecord(value)) {
+        const previous = namedValues.get(key) ?? [];
+        previous.push(value);
+        namedValues.set(key, previous);
+      }
+    }
+    for (const keyword of arrayValueKeywords) {
+      const values = schemaValues(fields[keyword]);
+      if (values.length > 0) arrayGroups.push(values);
+    }
+  }
+
+  // At the first overlap, preserve the entire child value. Two schemas can
+  // apply to the same value even when the dependency is deeper inside one.
+  for (const [key, values] of namedValues) {
+    const matching = mapped.filter((property) => property.matches(key));
+    if (
+      dependencyMapped.some((property) => property.matches(key)) ||
+      (values.length + matching.length > 1 &&
+        (values.some(analysis.mayHaveDependency) ||
+          matching.some(({ value }) => analysis.mayHaveDependency(value))))
+    ) {
+      properties.add(key);
+    }
+  }
+
+  const unresolvedReference = [...nodes, ...dependencyNodes].some(
+    (node) => analysis.reference(node) === null,
+  );
+  const namedKeys = [...properties];
+  for (const property of mapped) {
+    if (
+      unresolvedReference ||
+      namedKeys.some(property.matches) ||
+      dependencyMapped.some((dependency) =>
+        mappedPropertiesOverlap(property, dependency),
+      ) ||
+      mapped.some(
+        (other) =>
+          other !== property &&
+          (analysis.mayHaveDependency(property.value) ||
+            analysis.mayHaveDependency(other.value)) &&
+          mappedPropertiesOverlap(property, other),
+      )
+    ) {
+      const locations = mappedValues.get(property.owner) ?? new Set<string>();
+      locations.add(property.location);
+      mappedValues.set(property.owner, locations);
+    }
+  }
+
+  return {
+    hasDependency: dependencies.length > 0 || unresolvedReference,
+    mappedValues,
+    mayConstrainArrayValues:
+      arrayGroups.length > 1 &&
+      arrayGroups.some((values) => values.some(analysis.mayHaveDependency)),
+    mayConstrainOtherProperties: unresolvedReference,
+    properties,
+  };
+}
+
+function localReference(
+  schema: JsonSchema,
+  resources: WeakMap<JsonSchema, JsonSchema | null>,
+) {
+  const fields = schema as Record<string, unknown>;
+  if (
+    typeof fields.$dynamicRef === "string" ||
+    typeof fields.$recursiveRef === "string"
+  )
+    return null;
+  if (typeof fields.$ref !== "string") return undefined;
+  const resource = resources.get(schema);
+  if (!resource || !fields.$ref.startsWith("#")) return null;
+
+  try {
+    const pointer = decodeURIComponent(fields.$ref.slice(1));
+    let target: unknown = resource;
+    if (pointer) {
+      if (!pointer.startsWith("/")) return null;
+      for (const segment of pointer.slice(1).split("/")) {
+        const key = segment.replaceAll("~1", "/").replaceAll("~0", "~");
+        if (
+          !target ||
+          typeof target !== "object" ||
+          !Object.hasOwn(target, key)
+        )
+          return null;
+        target = (target as Record<string, unknown>)[key];
+      }
+    }
+    if (typeof target === "boolean") return undefined;
+    return isSchemaRecord(target) ? target : null;
+  } catch {
+    return null;
+  }
+}
+
+function mappedProperties(schema: JsonSchema): MappedProperty[] {
+  const { patternProperties, unevaluatedProperties } = schema as Record<
+    string,
+    unknown
+  >;
+  const entries = isSchemaRecord(patternProperties)
+    ? Object.entries(patternProperties)
+    : [];
+  const patterns = entries.map(([pattern, value]) => ({
+    exactName: /^\^([a-zA-Z0-9_-]+)\$$/.exec(pattern)?.[1],
+    location: `patternProperties:${pattern}`,
+    matches: propertyPattern(pattern),
+    value,
+  }));
+  const mapped: MappedProperty[] = [];
+  for (const { exactName, location, matches, value } of patterns) {
+    if (isSchemaRecord(value)) {
+      mapped.push({ exactName, location, matches, owner: schema, value });
+    }
+  }
+  if (isSchemaRecord(schema.additionalProperties)) {
+    mapped.push({
+      location: "additionalProperties",
+      matches: (name) =>
+        !Object.hasOwn(schema.properties ?? {}, name) &&
+        !patterns.some((property) => property.matches(name)),
+      owner: schema,
+      value: schema.additionalProperties,
+    });
+  }
+  if (isSchemaRecord(unevaluatedProperties)) {
+    mapped.push({
+      location: "unevaluatedProperties",
+      matches: () => true,
+      owner: schema,
+      value: unevaluatedProperties,
+    });
+  }
+  return mapped;
+}
+
+function mappedPropertiesOverlap(left: MappedProperty, right: MappedProperty) {
+  if (left.exactName !== undefined) return right.matches(left.exactName);
+  if (right.exactName !== undefined) return left.matches(right.exactName);
+  return true;
+}
+
+function propertyPattern(pattern: string) {
+  try {
+    const expression = new RegExp(pattern, "u");
+    return (name: string) => expression.test(name);
+  } catch {
+    return () => true;
+  }
+}
+
+function schemaDependencies(schema: JsonSchema): JsonSchema[] {
+  const { dependencies, dependentSchemas } = schema as Record<string, unknown>;
+
+  // The array form of draft-07 dependencies only requires existing keys.
+  return [dependencies, dependentSchemas].flatMap((dependencyMap) =>
+    isSchemaRecord(dependencyMap)
+      ? Object.values(dependencyMap).filter(isSchemaRecord)
+      : [],
+  );
+}
+
+function schemaDependencyAnalysis(root: JsonSchema) {
+  const resources = new WeakMap<JsonSchema, JsonSchema | null>();
+  let hasDependencies = false;
+  for (const schema of schemaNodes(root, true, { resources })) {
+    hasDependencies ||= schemaDependencies(schema).length > 0;
+  }
+  if (!hasDependencies) return undefined;
+
+  const cache = new WeakMap<JsonSchema, boolean>();
+  const reference = (schema: JsonSchema) => localReference(schema, resources);
+  const mayHaveDependency = (schema: JsonSchema) => {
+    const cached = cache.get(schema);
+    if (cached !== undefined) return cached;
+
+    for (const node of schemaNodes(schema, true, { reference })) {
+      if (schemaDependencies(node).length > 0 || reference(node) === null) {
+        cache.set(schema, true);
+        return true;
+      }
+    }
+    cache.set(schema, false);
+    return false;
+  };
+  return { mayHaveDependency, reference };
+}
+
+/** Walk either the same instance or the whole schema, including local definitions. */
+function* schemaNodes(
+  root: JsonSchema,
+  includeChildValues: boolean,
+  options: {
+    includeDependencies?: boolean;
+    reference?: (schema: JsonSchema) => JsonSchema | null | undefined;
+    resources?: WeakMap<JsonSchema, JsonSchema | null>;
+  },
+): Iterable<JsonSchema> {
+  const keywords = includeChildValues
+    ? [
+        ...sameInstanceKeywords,
+        ...arrayValueKeywords,
+        "additionalProperties",
+        "propertyNames",
+        "unevaluatedProperties",
+      ]
+    : sameInstanceKeywords;
+  const pending = [{ resource: root, schema: root }];
+  const seen = new Map<JsonSchema, Set<JsonSchema>>();
+  for (const { resource, schema } of pending) {
+    const fields = schema as Record<string, unknown>;
+    const resourceRoot =
+      typeof fields.$id === "string" && !fields.$id.startsWith("#")
+        ? schema
+        : resource;
+    const visitScope = options.resources ? resourceRoot : root;
+    const visited = seen.get(schema) ?? new Set<JsonSchema>();
+    if (visited.has(visitScope)) continue;
+    visited.add(visitScope);
+    seen.set(schema, visited);
+
+    if (options.resources) {
+      // One JavaScript object may occur under multiple resource IDs. A
+      // reference in that object cannot be tied to just one of those bases.
+      const previous = options.resources.get(schema);
+      options.resources.set(
+        schema,
+        previous === undefined || previous === resourceRoot
+          ? resourceRoot
+          : null,
+      );
+    }
+    yield schema;
+
+    const target = options.reference?.(schema);
+    if (target) pending.push({ resource: resourceRoot, schema: target });
+    if (options.includeDependencies) {
+      for (const dependency of schemaDependencies(schema)) {
+        pending.push({ resource: resourceRoot, schema: dependency });
+      }
+    }
+    for (const keyword of keywords) {
+      for (const child of schemaValues(fields[keyword])) {
+        pending.push({ resource: resourceRoot, schema: child });
+      }
+    }
+    if (includeChildValues) {
+      for (const keyword of [
+        "$defs",
+        "definitions",
+        "dependencies",
+        "dependentSchemas",
+        "patternProperties",
+        "properties",
+      ]) {
+        const children = fields[keyword];
+        if (isSchemaRecord(children)) {
+          for (const child of Object.values(children)) {
+            if (isSchemaRecord(child))
+              pending.push({ resource: resourceRoot, schema: child });
+          }
+        }
+      }
+    }
+  }
+}
+
+function schemaValues(value: unknown) {
+  return (Array.isArray(value) ? value : [value]).filter(isSchemaRecord);
+}
+
 function strictSchemaNode(
   schema: JsonSchema,
   nested: boolean,
   operand: boolean,
+  analysis: ReturnType<typeof schemaDependencyAnalysis>,
   preserve = false,
+  scope = analysis ? dependencyScope(schema, analysis) : undefined,
 ): JsonSchema {
   const { $ref, additionalProperties, allOf, anyOf, oneOf, properties } =
     schema;
   const hasConditional = "if" in schema && schema.if !== undefined;
   const hasComposition = Boolean(
-    $ref || allOf || anyOf || oneOf || hasConditional,
+    $ref || allOf || anyOf || oneOf || hasConditional || scope?.hasDependency,
   );
   const isObjectSchema = nested
     ? schema.type === "object"
@@ -387,11 +723,13 @@ function strictSchemaNode(
     ...(closesNode ? { additionalProperties: false } : {}),
   };
 
-  if (properties) {
+  if (properties && !scope?.mayConstrainOtherProperties) {
     next.properties = Object.fromEntries(
       Object.entries(properties).map(([key, value]) => [
         key,
-        isSchemaRecord(value) ? strictSchemaNode(value, true, false) : value,
+        !scope?.properties.has(key) && isSchemaRecord(value)
+          ? strictSchemaNode(value, true, false, analysis)
+          : value,
       ]),
     );
   }
@@ -404,13 +742,16 @@ function strictSchemaNode(
   // which must keep its own `additionalProperties` to accept keys declared by
   // sibling branches.
   for (const keyword of ["items", "additionalItems", "prefixItems"] as const) {
+    if (scope?.mayConstrainArrayValues) break;
     const child = (schema as Record<string, unknown>)[keyword];
     if (Array.isArray(child)) {
       next[keyword] = child.map((item) =>
-        isSchemaRecord(item) ? strictSchemaNode(item, true, false, true) : item,
+        isSchemaRecord(item)
+          ? strictSchemaNode(item, true, false, analysis, true)
+          : item,
       );
     } else if (isSchemaRecord(child)) {
-      next[keyword] = strictSchemaNode(child, true, false, true);
+      next[keyword] = strictSchemaNode(child, true, false, analysis, true);
     }
   }
 
@@ -420,18 +761,23 @@ function strictSchemaNode(
     next.patternProperties = Object.fromEntries(
       Object.entries(patternProperties).map(([key, value]) => [
         key,
-        isSchemaRecord(value)
-          ? strictSchemaNode(value, true, false, true)
+        isSchemaRecord(value) &&
+        !scope?.mappedValues.get(schema)?.has(`patternProperties:${key}`)
+          ? strictSchemaNode(value, true, false, analysis, true)
           : value,
       ]),
     );
   }
 
-  if (isSchemaRecord(next.additionalProperties)) {
+  if (
+    isSchemaRecord(next.additionalProperties) &&
+    !scope?.mappedValues.get(schema)?.has("additionalProperties")
+  ) {
     next.additionalProperties = strictSchemaNode(
       next.additionalProperties,
       true,
       false,
+      analysis,
       true,
     );
   }
@@ -440,7 +786,9 @@ function strictSchemaNode(
     const branches = (schema as Record<string, unknown>)[keyword];
     if (Array.isArray(branches)) {
       next[keyword] = branches.map((branch) =>
-        isSchemaRecord(branch) ? strictSchemaNode(branch, true, true) : branch,
+        isSchemaRecord(branch)
+          ? strictSchemaNode(branch, true, true, analysis, false, scope)
+          : branch,
       );
     }
   }
@@ -448,7 +796,14 @@ function strictSchemaNode(
   for (const keyword of ["else", "then"] as const) {
     const branch = (schema as Record<string, unknown>)[keyword];
     if (isSchemaRecord(branch)) {
-      next[keyword] = strictSchemaNode(branch, true, true);
+      next[keyword] = strictSchemaNode(
+        branch,
+        true,
+        true,
+        analysis,
+        false,
+        scope,
+      );
     }
   }
 

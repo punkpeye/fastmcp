@@ -752,6 +752,290 @@ describe("EdgeFastMCP", () => {
     },
   );
 
+  it.each([
+    {
+      $schema: "http://json-schema.org/draft-07/schema#",
+      keyword: "dependencies",
+      placement: "direct",
+      Validator: Ajv,
+    },
+    {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      keyword: "dependentSchemas",
+      placement: "direct",
+      Validator: Ajv2020,
+    },
+    {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      keyword: "dependentSchemas",
+      placement: "referenced dependency rules",
+      Validator: Ajv2020,
+    },
+    ...[
+      "dependency inside allOf",
+      "dependency outside allOf and then",
+      "dependency inside a referenced allOf branch",
+      "dependency in a property shared by two schemas",
+      "dependency in array items shared by two schemas",
+      "an independent reference beside the dependency",
+      "a pattern disjoint from a property with a dependency",
+      "the same schema object used at two pattern positions",
+      "the same reference object used in two resources",
+    ].map((placement) => ({
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      keyword: "dependentSchemas",
+      placement,
+      Validator: Ajv2020,
+    })),
+  ])(
+    "advertises fields declared in $keyword with $placement",
+    async ({ $schema, keyword, placement, Validator }) => {
+      const referencedRules = placement === "referenced dependency rules";
+      const referencedBranch =
+        placement === "dependency inside a referenced allOf branch";
+      const sharedProperty =
+        placement === "dependency in a property shared by two schemas";
+      const sharedItems =
+        placement === "dependency in array items shared by two schemas";
+      const independentReference =
+        placement === "an independent reference beside the dependency";
+      const disjointPattern =
+        placement === "a pattern disjoint from a property with a dependency";
+      const reusedPattern =
+        placement === "the same schema object used at two pattern positions";
+      const reusedReference =
+        placement === "the same reference object used in two resources";
+      const deliveryDetails = {
+        properties: {
+          address: { type: "string" },
+          delivery: {
+            properties: { street: { type: "string" } },
+          },
+          recipient: {
+            properties: { street: { type: "string" } },
+            required: ["street"],
+          },
+          rows: {
+            items: {
+              properties: { extra: { type: "string" } },
+              required: ["extra"],
+            },
+            type: "array",
+          },
+        },
+        required: ["address"],
+      };
+      const dependency = {
+        [keyword]: {
+          enabled: referencedRules
+            ? { $ref: "#/$defs/deliveryDetails" }
+            : deliveryDetails,
+        },
+      };
+      const enabled = { type: "boolean" };
+      const recipient = {
+        properties: { label: { type: "string" } },
+        type: "object",
+      };
+      const rows = {
+        items: {
+          properties: { tag: { type: "string" } },
+          type: "object",
+        },
+        type: "array",
+      };
+      const dependencyObject = {
+        ...(placement === "dependency outside allOf and then"
+          ? {
+              ...dependency,
+              allOf: [{ properties: { recipient } }],
+              if: { required: ["enabled"] },
+              properties: { enabled },
+              then: { properties: { rows } },
+            }
+          : {
+              ...(placement === "dependency inside allOf" || referencedBranch
+                ? {
+                    allOf: [
+                      referencedBranch
+                        ? { $ref: "#/$defs/deliveryDependency" }
+                        : dependency,
+                    ],
+                  }
+                : dependency),
+              properties: { enabled, recipient, rows },
+            }),
+        type: "object",
+      };
+      const plain = {
+        ...(independentReference
+          ? { allOf: [{ $ref: "#/$defs/plainConstraint" }] }
+          : {}),
+        properties: {
+          nested: {
+            properties: { label: { type: "string" } },
+            type: "object",
+          },
+        },
+        type: "object",
+      };
+      const wrap = (value: Record<string, unknown>) => {
+        if (sharedProperty || disjointPattern)
+          return { delivery: value, plain: { nested: { label: "ok" } } };
+        if (sharedItems)
+          return { deliveries: [value], plain: { nested: { label: "ok" } } };
+        if (reusedReference)
+          return { beta: value, plain: { nested: { label: "ok" } } };
+        return { ...value, plain: { nested: { label: "ok" } } };
+      };
+      const knownValue = {
+        properties: { enabled, recipient, rows },
+        type: "object",
+      };
+      const dependentValue = { ...dependency, type: "object" };
+      const reference = { $ref: "#/$defs/rules" };
+      const resource = (name: string, rules: object) => ({
+        $defs: { rules },
+        $id: "https://example.test/delivery/" + name,
+        ...knownValue,
+        allOf: [reference],
+      });
+      const schema = reusedReference
+        ? {
+            properties: {
+              alpha: resource("alpha", { required: ["recipient"] }),
+              beta: resource("beta", dependency),
+              plain,
+            },
+            type: "object",
+          }
+        : disjointPattern
+          ? {
+              patternProperties: { "^plain$": plain },
+              properties: { delivery: dependencyObject },
+              type: "object",
+            }
+          : sharedProperty
+            ? {
+                allOf: [{ properties: { delivery: dependentValue } }],
+                properties: { delivery: knownValue, plain },
+                type: "object",
+              }
+            : sharedItems
+              ? {
+                  properties: {
+                    deliveries: {
+                      allOf: [{ items: dependentValue }],
+                      items: knownValue,
+                      type: "array",
+                    },
+                    plain,
+                  },
+                  type: "object",
+                }
+              : {
+                  ...dependencyObject,
+                  ...(referencedRules ? { $defs: { deliveryDetails } } : {}),
+                  ...(referencedBranch
+                    ? { $defs: { deliveryDependency: dependency } }
+                    : {}),
+                  ...(independentReference
+                    ? { $defs: { plainConstraint: { required: ["nested"] } } }
+                    : {}),
+
+                  ...(reusedPattern
+                    ? {
+                        patternProperties: {
+                          "^delivery$": plain,
+                          "^plain$": plain,
+                        },
+                      }
+                    : {}),
+                  properties: {
+                    ...dependencyObject.properties,
+                    backup: dependencyObject,
+                    ...(reusedPattern ? {} : { plain }),
+                  },
+                };
+      const tool = {
+        description: "Set delivery options",
+        execute: async () => "ok",
+        name: "setDelivery",
+        parameters: jsonSchemaAdapter({ ...schema, $schema }),
+      };
+
+      const edge = new EdgeFastMCP({ name: "Delivery", version: "1.0.0" });
+      const core = new FastMCP({ name: "Delivery", version: "1.0.0" });
+      edge.addTool(tool);
+      core.addTool(tool);
+
+      const client = new Client({ name: "delivery-client", version: "1.0.0" });
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair();
+      try {
+        await Promise.all([
+          core.connect(serverTransport),
+          client.connect(clientTransport),
+        ]);
+        const valid = wrap({
+          address: "primary",
+          ...(sharedProperty ||
+          sharedItems ||
+          disjointPattern ||
+          reusedReference
+            ? {}
+            : { backup: { address: "backup", enabled: true } }),
+          ...(reusedPattern
+            ? { delivery: { nested: { label: "ok" }, street: "Main St" } }
+            : {}),
+          enabled: true,
+          recipient: { label: "home", street: "Main St" },
+          rows: [{ extra: "new", tag: "old" }],
+        });
+        const missing = wrap({ enabled: true });
+        const withExtra = {
+          ...valid,
+          plain: { nested: { extra: true, label: "ok" } },
+        };
+
+        for (const { args, expected } of [
+          {
+            args: valid,
+            expected: { content: [{ text: "ok", type: "text" }] },
+          },
+          { args: missing, expected: { isError: true } },
+        ]) {
+          const params = { arguments: args, name: tool.name };
+          expect(await client.callTool(params)).toMatchObject(expected);
+          expect(await postResult(edge, "tools/call", params)).toMatchObject(
+            expected,
+          );
+        }
+
+        const {
+          tools: [nodeTool],
+        } = await client.listTools();
+        const {
+          tools: [edgeTool],
+        } = await postResult(edge, "tools/list");
+        const validators = [nodeTool.inputSchema, edgeTool.inputSchema].map(
+          (schema) => new Validator({ strict: false }).compile(schema),
+        );
+        expect(validators.map((validate) => validate(valid))).toEqual([
+          true,
+          true,
+        ]);
+        for (const validate of validators) {
+          expect(validate(missing)).toBe(false);
+          expect(validate(withExtra)).toBe(false);
+        }
+      } finally {
+        await client.close();
+        await serverTransport.close();
+      }
+    },
+  );
+
   it("keeps the generic Standard Schema fallback in tools/list", async () => {
     const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
     server.addTool({
