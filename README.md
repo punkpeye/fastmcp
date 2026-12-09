@@ -637,6 +637,11 @@ server.addTool({
 });
 ```
 
+A schema without `$schema` is validated as JSON Schema 2020-12, the MCP
+default. Declare `$schema` to use another draft, such as
+`"http://json-schema.org/draft-07/schema#"` for draft-07's array form of
+`items`.
+
 Works for `outputSchema` too. Note that FastMCP advertises input schemas with
 `additionalProperties: false`, whatever your schema said — the same treatment
 Zod and Valibot schemas get. The exception is an object made only of

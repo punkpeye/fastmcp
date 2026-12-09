@@ -50,6 +50,9 @@ type AjvValidateFunction = {
  * (and `ajv-formats` if you use `format` keywords) to use this. It is imported
  * on first validation, so servers that never call this pay nothing for it.
  *
+ * A schema without `$schema` is validated as JSON Schema 2020-12, the MCP
+ * default.
+ *
  * FastMCP advertises tool input objects with `additionalProperties: false`.
  * Output schemas preserve the declared rules for additional properties.
  *
@@ -185,7 +188,9 @@ async function compileSchema(
         : undefined;
 
   return ajv.compile(
-    metaSchema ? { ...withUniqueTypes(schema), $schema: metaSchema } : schema,
+    metaSchema
+      ? { ...(withUniqueMembers(schema) as object), $schema: metaSchema }
+      : schema,
   );
 }
 
@@ -240,43 +245,35 @@ function unwrapDefault(value: unknown): unknown {
 }
 
 /**
- * Collapses repeated members of a `type` array.
+ * Folds repeated members of `type` and `required` arrays into one.
  *
- * Real-world OpenAPI documents do contain `type: ["boolean", "null", "null"]`,
- * and the 2020-12 meta-schema requires the members to be unique, so validating
- * a schema that carries no `$schema` as 2020-12 would reject a document that
- * draft-07 accepted before. A repeated member carries no extra meaning, so
- * folding it into one is lossless.
+ * Real-world OpenAPI documents do contain `type: ["boolean", "null", "null"]`.
+ * Draft-07 never checked a schema under `$defs`, where `fromOpenAPI` puts the
+ * shared ones, but the 2020-12 meta-schema checks it there and requires both
+ * arrays to be unique, so validating a schema that carries no `$schema` as
+ * 2020-12 would reject a document that draft-07 accepted before. A repeated
+ * member carries no extra meaning, so folding it into one is lossless.
+ * Instance values (`const`, `default`, `enum`, `examples`) are kept as
+ * declared.
  */
-function withUniqueTypes(schema: unknown): JsonSchemaObject {
+function withUniqueMembers(schema: unknown): unknown {
   if (Array.isArray(schema)) {
-    return schema.map(withUniqueTypes) as unknown as JsonSchemaObject;
+    return schema.map(withUniqueMembers);
   }
 
   if (typeof schema !== "object" || schema === null) {
-    return schema as JsonSchemaObject;
+    return schema;
   }
 
-  const source = schema as Record<string, unknown>;
-  const result: Record<string, unknown> = {};
-
-  for (const [key, value] of Object.entries(source)) {
-    result[key] = withUniqueTypes(value);
-  }
-
-  if (Array.isArray(source.type)) {
-    const seen = new Set<unknown>();
-
-    result.type = source.type.filter((member) => {
-      if (seen.has(member)) {
-        return false;
-      }
-
-      seen.add(member);
-
-      return true;
-    });
-  }
-
-  return result as JsonSchemaObject;
+  // `Object.fromEntries` keeps an own `__proto__` key; assigning it would not.
+  return Object.fromEntries(
+    Object.entries(schema).map(([key, value]) => [
+      key,
+      ["const", "default", "enum", "examples"].includes(key)
+        ? value
+        : (key === "required" || key === "type") && Array.isArray(value)
+          ? [...new Set(value)]
+          : withUniqueMembers(value),
+    ]),
+  );
 }

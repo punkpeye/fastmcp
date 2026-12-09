@@ -626,6 +626,42 @@ test("accepts a schema whose type array repeats a member", async () => {
   ).toEqual([expect.objectContaining({ path: ["available"] })]);
 });
 
+test("accepts a referenced schema whose required array repeats a name", async () => {
+  // Draft-07 never checked a schema under `$defs`, so a repeated name there
+  // worked before 2020-12 became the default.
+  const schema = jsonSchemaAdapter({
+    $defs: {
+      item: {
+        properties: { id: { type: "string" } },
+        required: ["id", "id"],
+        type: "object",
+      },
+    },
+    properties: { item: { $ref: "#/$defs/item" } },
+    required: ["item"],
+    type: "object",
+  });
+
+  expect(
+    (await schema["~standard"].validate({ item: { id: "a" } })).issues,
+  ).toBeUndefined();
+  expect((await schema["~standard"].validate({ item: {} })).issues).toEqual([
+    expect.objectContaining({ path: ["item", "id"] }),
+  ]);
+});
+
+test("keeps const and enum values as declared", async () => {
+  const value = { type: ["a", "a"] };
+  const schema = jsonSchemaAdapter({
+    properties: { one: { const: value }, some: { enum: [value] } },
+    type: "object",
+  });
+
+  expect(
+    (await schema["~standard"].validate({ one: value, some: value })).issues,
+  ).toBeUndefined();
+});
+
 test("explains what to install when ajv is missing", async () => {
   vi.doMock("ajv", () => {
     throw new Error("Cannot find module 'ajv'");
