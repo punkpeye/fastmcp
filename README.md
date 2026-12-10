@@ -1712,7 +1712,9 @@ A `{name}` expression matches within one path segment, as in RFC 6570, so `file:
 
 #### Resource template argument auto-completion
 
-Provide `complete` functions for resource template arguments to enable automatic completion:
+Provide `complete` functions for resource template arguments to enable automatic completion.
+
+An argument-level callback receives an optional third parameter, `context`. A callback on the resource template receives it as the fourth parameter. Use `context?.arguments` to look up values the client has already filled in.
 
 ```ts
 server.addResourceTemplate({
@@ -1918,7 +1920,9 @@ server.addPrompt({
 
 #### Prompt argument auto-completion
 
-Prompts can provide auto-completion for their arguments:
+Prompts can provide auto-completion for their arguments.
+
+An argument-level callback receives an optional third parameter, `context`. A callback on the prompt receives it as the fourth parameter. Use `context?.arguments` to look up values the client has already filled in.
 
 ```js
 server.addPrompt({
