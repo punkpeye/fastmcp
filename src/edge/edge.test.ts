@@ -1397,6 +1397,30 @@ describe("EdgeFastMCP", () => {
     });
   });
 
+  it("preserves metadata returned by a prompt loader", async () => {
+    const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
+    server.addPrompt({
+      description: "A test prompt",
+      load: async () => ({
+        _meta: { "example.com/render": { compact: true } },
+        messages: [
+          { content: { text: "Hello", type: "text" }, role: "assistant" },
+        ],
+      }),
+      name: "greeting",
+    });
+
+    expect(
+      await postResult(server, "prompts/get", { name: "greeting" }),
+    ).toEqual({
+      _meta: { "example.com/render": { compact: true } },
+      description: "A test prompt",
+      messages: [
+        { content: { text: "Hello", type: "text" }, role: "assistant" },
+      ],
+    });
+  });
+
   it("answers -32602 when prompts/get omits a required argument", async () => {
     const server = new EdgeFastMCP({
       name: "TestServer",

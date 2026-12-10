@@ -3,6 +3,7 @@ import type { IncomingMessage } from "node:http";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import type { OAuthProxy } from "../OAuthProxy.js";
 import type { UpstreamTokenSet } from "../types.js";
 import type { AuthProviderConfig } from "./AuthProvider.js";
 
@@ -199,6 +200,34 @@ describe("GoogleProvider", () => {
     ]);
   });
 
+  it("requests offline access so Google issues a refresh token", async () => {
+    const provider = new GoogleProvider({
+      ...baseConfig,
+      allowedRedirectUriPatterns: ["https://client.example.com/*"],
+      consentRequired: false,
+    });
+
+    const url = await upstreamAuthorizationUrl(provider);
+
+    expect(url.searchParams.get("access_type")).toBe("offline");
+    provider.getProxy().destroy();
+  });
+
+  it("lets extraAuthorizationParams override and extend the offline default", async () => {
+    const provider = new GoogleProvider({
+      ...baseConfig,
+      allowedRedirectUriPatterns: ["https://client.example.com/*"],
+      consentRequired: false,
+      extraAuthorizationParams: { access_type: "online", prompt: "consent" },
+    });
+
+    const url = await upstreamAuthorizationUrl(provider);
+
+    expect(url.searchParams.get("access_type")).toBe("online");
+    expect(url.searchParams.get("prompt")).toBe("consent");
+    provider.getProxy().destroy();
+  });
+
   it("should allow custom scopes", () => {
     const provider = new GoogleProvider({
       ...baseConfig,
@@ -368,6 +397,26 @@ describe("AuthProvider common behavior", () => {
   });
 });
 
+/**
+ * Register a client, start an authorization, and return the upstream
+ * authorization URL the proxy redirects to.
+ */
+async function upstreamAuthorizationUrl(provider: {
+  getProxy(): OAuthProxy;
+}): Promise<URL> {
+  const redirectUri = "https://client.example.com/callback";
+  const proxy = provider.getProxy();
+  const client = await proxy.registerClient({ redirect_uris: [redirectUri] });
+  const response = await proxy.authorize({
+    client_id: client.client_id,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    state: "client-state",
+  });
+  expect(response.status).toBe(302);
+  return new URL(response.headers.get("Location")!);
+}
+
 describe("forwarded proxy options", () => {
   const common = {
     baseUrl: "http://localhost:8000",
@@ -397,6 +446,18 @@ describe("forwarded proxy options", () => {
       expect(metadata).not.toHaveProperty(
         "authorizationResponseIssParameterSupported",
       );
+      provider.getProxy().destroy();
+    }
+  });
+
+  it("pass extraAuthorizationParams to the upstream authorization URL", async () => {
+    for (const provider of create({
+      allowedRedirectUriPatterns: ["https://client.example.com/*"],
+      consentRequired: false,
+      extraAuthorizationParams: { prompt: "consent" },
+    })) {
+      const url = await upstreamAuthorizationUrl(provider);
+      expect(url.searchParams.get("prompt")).toBe("consent");
       provider.getProxy().destroy();
     }
   });

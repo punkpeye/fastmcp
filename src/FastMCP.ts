@@ -9,6 +9,7 @@ import {
   AudioContentSchema,
   CallToolRequestSchema,
   ClientCapabilities,
+  CompleteRequest,
   CompleteRequestSchema,
   CreateMessageRequestSchema,
   ElicitRequestFormParams,
@@ -417,14 +418,15 @@ type Literal = boolean | null | number | string | undefined;
  *
  * This is a subset of the tool execution {@link Context}. `reportProgress`
  * and `streamContent` are tied to a tool call's progress token / streaming
- * notification and are not available outside of `tool.execute`. `signal` is
- * omitted too: its timeout leg comes from `tool.timeoutMs`, which `load` has
- * no equivalent of.
+ * notification and are not available outside of `tool.execute`.
  */
-type LoadContext<T extends FastMCPSessionAuth> = Omit<
-  Context<T>,
-  "reportProgress" | "signal" | "streamContent"
->;
+type LoadContext<T extends FastMCPSessionAuth> = {
+  /**
+   * Aborted when the client cancels the request or its connection closes.
+   * When a tool passes its context to `embedded()`, this is the tool's signal.
+   */
+  signal?: AbortSignal;
+} & Omit<Context<T>, "reportProgress" | "signal" | "streamContent">;
 
 type Progress = {
   /**
@@ -700,7 +702,9 @@ const capCompletionValues = (completion: Completion): Completion => {
 };
 
 type ArgumentValueCompleter<T extends FastMCPSessionAuth = FastMCPSessionAuth> =
-  (value: string, auth?: T) => Promise<Completion>;
+  (value: string, auth?: T, context?: CompletionContext) => Promise<Completion>;
+
+type CompletionContext = NonNullable<CompleteRequest["params"]["context"]>;
 
 type InputPrompt<
   T extends FastMCPSessionAuth = FastMCPSessionAuth,
@@ -708,7 +712,7 @@ type InputPrompt<
   Args = PromptArgumentsToObject<Arguments>,
 > = {
   arguments?: Arguments;
-  complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
+  complete?: ReferenceCompleter<T>;
   description?: string;
   load: (
     args: Args,
@@ -733,7 +737,7 @@ type InputResourceTemplate<
     InputResourceTemplateArgument<T>[],
 > = {
   arguments: Arguments;
-  complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
+  complete?: ReferenceCompleter<T>;
   description?: string;
   load: (
     args: ResourceTemplateArgumentsToObject<Arguments>,
@@ -763,6 +767,13 @@ type LoggingLevel =
   | "info"
   | "notice"
   | "warning";
+
+type ReferenceCompleter<T extends FastMCPSessionAuth> = (
+  name: string,
+  value: string,
+  auth?: T,
+  context?: CompletionContext,
+) => Promise<Completion>;
 
 /**
  * What `session.loggingLevel` reads before the client has sent
@@ -821,7 +832,7 @@ type Prompt<
   Args = PromptArgumentsToObject<Arguments>,
 > = {
   arguments?: Arguments;
-  complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
+  complete?: ReferenceCompleter<T>;
   description?: string;
   load: (
     args: Args,
@@ -850,7 +861,7 @@ type PromptArgumentsToObject<T extends { name: string; required?: boolean }[]> =
       : string | undefined;
   };
 
-type PromptResult = Pick<GetPromptResult, "messages"> | string;
+type PromptResult = Pick<GetPromptResult, "_meta" | "messages"> | string;
 
 type Resource<T extends FastMCPSessionAuth> = {
   complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
@@ -884,7 +895,7 @@ type ResourceTemplate<
     ResourceTemplateArgument<T>[],
 > = {
   arguments: Arguments;
-  complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
+  complete?: ReferenceCompleter<T>;
   description?: string;
   load: (
     args: ResourceTemplateArgumentsToObject<Arguments>,
@@ -1858,17 +1869,25 @@ export class FastMCPSession<
         await this.#setUpSession(false);
       }
     } catch (error) {
-      this.#connectionState = "error";
-      const errorEvent = {
-        error: error instanceof Error ? error : new Error(String(error)),
-      };
-      this.emit("error", errorEvent);
+      if (!this.#abortController.signal.aborted) {
+        this.#connectionState = "error";
+      }
+
+      // connect() reports the failure through its rejected promise even when
+      // there are no error listeners, such as after a readiness wait ends.
+      if (this.listenerCount("error") > 0) {
+        this.emit("error", {
+          error: error instanceof Error ? error : new Error(String(error)),
+        });
+      }
       throw error;
     }
 
     if (streamableHttp) {
       this.#setUpSession(true).catch((error) => {
-        this.#connectionState = "error";
+        if (!this.#abortController.signal.aborted) {
+          this.#connectionState = "error";
+        }
 
         // connect() has already resolved, so nobody may be listening, and an
         // "error" event without a listener throws.
@@ -2053,7 +2072,32 @@ export class FastMCPSession<
     }
 
     return new Promise((resolve, reject) => {
+      const signal = this.#abortController.signal;
+
+      const cleanup = () => {
+        clearTimeout(timeout);
+        this.off("ready", onReady);
+        this.off("error", onError);
+        signal.removeEventListener("abort", onClose);
+      };
+
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+
+      const onError = ({ error }: { error: Error }) => {
+        cleanup();
+        reject(error);
+      };
+
+      const onClose = () => {
+        cleanup();
+        reject(new Error("Connection is in closed state"));
+      };
+
       const timeout = setTimeout(() => {
+        cleanup();
         reject(
           new Error(
             "Connection timeout: Session failed to become ready within 5 seconds",
@@ -2061,15 +2105,9 @@ export class FastMCPSession<
         );
       }, 5000);
 
-      this.once("ready", () => {
-        clearTimeout(timeout);
-        resolve();
-      });
-
-      this.once("error", (event) => {
-        clearTimeout(timeout);
-        reject(event.error);
-      });
+      this.once("ready", onReady);
+      this.once("error", onError);
+      signal.addEventListener("abort", onClose, { once: true });
     });
   }
 
@@ -2149,6 +2187,7 @@ export class FastMCPSession<
     meta: Record<string, unknown> | undefined,
     sendNotification: SendNotification,
     requestId: RequestId,
+    signal?: AbortSignal,
   ): LoadContext<T> {
     return {
       client: {
@@ -2160,6 +2199,7 @@ export class FastMCPSession<
         typeof meta?.requestId === "string" ? meta.requestId : undefined,
       session: this.#auth,
       sessionId: this.sessionId,
+      ...(signal ? { signal } : {}),
     };
   }
 
@@ -2605,15 +2645,15 @@ export class FastMCPSession<
       }
     }
 
-    const prompt = {
+    const prompt: Prompt<T> = {
       ...inputPrompt,
-      complete: async (name: string, value: string, auth?: T) => {
+      complete: async (name, value, auth, ...contextArgs) => {
         if (completers[name]) {
-          return await completers[name](value, auth);
+          return await completers[name](value, auth, ...contextArgs);
         }
 
         if (inputPrompt.complete) {
-          return await inputPrompt.complete(name, value, auth);
+          return await inputPrompt.complete(name, value, auth, ...contextArgs);
         }
 
         if (fuseInstances[name]) {
@@ -2662,15 +2702,20 @@ export class FastMCPSession<
       }
     }
 
-    const resourceTemplate = {
+    const resourceTemplate: ResourceTemplate<T> = {
       ...inputResourceTemplate,
-      complete: async (name: string, value: string, auth?: T) => {
+      complete: async (name, value, auth, ...contextArgs) => {
         if (completers[name]) {
-          return await completers[name](value, auth);
+          return await completers[name](value, auth, ...contextArgs);
         }
 
         if (inputResourceTemplate.complete) {
-          return await inputResourceTemplate.complete(name, value, auth);
+          return await inputResourceTemplate.complete(
+            name,
+            value,
+            auth,
+            ...contextArgs,
+          );
         }
 
         return {
@@ -2684,6 +2729,10 @@ export class FastMCPSession<
 
   private setupCompleteHandlers() {
     this.#server.setRequestHandler(CompleteRequestSchema, async (request) => {
+      const { context } = request.params;
+      const contextArgs: [context?: CompletionContext] =
+        context === undefined ? [] : [context];
+
       if (request.params.ref.type === "ref/prompt") {
         const ref = request.params.ref;
 
@@ -2709,6 +2758,7 @@ export class FastMCPSession<
             request.params.argument.name,
             request.params.argument.value,
             this.#auth,
+            ...contextArgs,
           );
         } catch (error) {
           if (error instanceof McpError) {
@@ -2770,6 +2820,7 @@ export class FastMCPSession<
             request.params.argument.name,
             request.params.argument.value,
             this.#auth,
+            ...contextArgs,
           );
         } catch (error) {
           if (error instanceof McpError) {
@@ -2880,6 +2931,7 @@ export class FastMCPSession<
               request.params?._meta,
               extra.sendNotification,
               extra.requestId,
+              extra.signal,
             ),
           );
         } catch (error) {
@@ -2907,6 +2959,7 @@ export class FastMCPSession<
           };
         } else {
           return {
+            ...(result._meta !== undefined && { _meta: result._meta }),
             description: prompt.description,
             messages: result.messages,
           };
@@ -2967,6 +3020,7 @@ export class FastMCPSession<
                     request.params?._meta,
                     extra.sendNotification,
                     extra.requestId,
+                    extra.signal,
                   ),
                 );
               } catch (error) {
@@ -3024,6 +3078,7 @@ export class FastMCPSession<
                 request.params?._meta,
                 extra.sendNotification,
                 extra.requestId,
+                extra.signal,
               ),
             );
           } catch (error) {
@@ -6322,6 +6377,7 @@ export {
 
 export type {
   AudioContent,
+  CompletionContext,
   Content,
   ContentResult,
   Context,

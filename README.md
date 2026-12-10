@@ -1049,8 +1049,10 @@ Limits worth knowing:
   a session close. A caller that hangs up without terminating its session
   (`DELETE`) leaves the tool running until it finishes or times out. Set
   `timeoutMs` on anything expensive rather than relying on disconnect detection.
-- **`load` does not get one.** Resources, resource templates, and prompts
-  receive a smaller context without `signal`.
+- **`load` gets one without a timeout.** Resources, resource templates, and
+  prompts receive a `signal` that aborts when the client cancels the request or
+  the session ends. `embedded()` passes on the signal of the tool context it is
+  given.
 
 ### Health-check Endpoint
 
@@ -1710,7 +1712,9 @@ A `{name}` expression matches within one path segment, as in RFC 6570, so `file:
 
 #### Resource template argument auto-completion
 
-Provide `complete` functions for resource template arguments to enable automatic completion:
+Provide `complete` functions for resource template arguments to enable automatic completion.
+
+An argument-level callback receives an optional third parameter, `context`. A callback on the resource template receives it as the fourth parameter. Use `context?.arguments` to look up values the client has already filled in.
 
 ```ts
 server.addResourceTemplate({
@@ -1916,7 +1920,9 @@ server.addPrompt({
 
 #### Prompt argument auto-completion
 
-Prompts can provide auto-completion for their arguments:
+Prompts can provide auto-completion for their arguments.
+
+An argument-level callback receives an optional third parameter, `context`. A callback on the prompt receives it as the fourth parameter. Use `context?.arguments` to look up values the client has already filled in.
 
 ```js
 server.addPrompt({

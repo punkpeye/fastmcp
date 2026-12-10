@@ -96,6 +96,7 @@ export interface EdgePrompt {
   description?: string;
   load: (args: Record<string, string>) => Promise<
     | {
+        _meta?: Record<string, unknown>;
         messages: Array<{
           content: { text: string; type: string };
           role: string;
@@ -527,33 +528,81 @@ export class EdgeFastMCP {
     }
 
     const msg = message as {
-      id?: number | string;
-      jsonrpc?: string;
-      method?: string;
+      error?: unknown;
+      id?: unknown;
+      jsonrpc?: unknown;
+      method?: unknown;
       params?: unknown;
+      result?: unknown;
     };
+
+    const hasValidId = typeof msg.id === "string" || typeof msg.id === "number";
+    const responseId: null | number | string = hasValidId
+      ? (msg.id as number | string)
+      : null;
 
     if (msg.jsonrpc !== "2.0") {
       return this.#rpcError(
-        msg.id ?? null,
+        responseId,
         -32600,
         "Invalid Request: jsonrpc must be 2.0",
       );
     }
 
-    // A response to a server request carries result or error and no method.
-    // The transport accepts it with 202 and no body, as it does notifications.
+    // A response to a server request carries result or error (never both) and
+    // no method. A result needs a string or number id; an error may leave it
+    // out. The transport accepts valid client responses with 202 and no body,
+    // matching JSONRPCMessageSchema.
     if (!("method" in msg) && ("result" in msg || "error" in msg)) {
+      const hasResult = "result" in msg;
+      const hasError = "error" in msg;
+      const idAllowed = hasValidId || (!hasResult && msg.id === undefined);
+
+      if (!idAllowed || (hasResult && hasError)) {
+        return this.#rpcError(
+          responseId,
+          -32600,
+          "Invalid Request: invalid JSON-RPC response",
+        );
+      }
+
+      if (
+        hasResult &&
+        (msg.result === null ||
+          typeof msg.result !== "object" ||
+          Array.isArray(msg.result))
+      ) {
+        return this.#rpcError(
+          responseId,
+          -32600,
+          "Invalid Request: response result must be an object",
+        );
+      }
+
+      if (hasError) {
+        const err = msg.error as null | Record<string, unknown>;
+        if (
+          err === null ||
+          typeof err !== "object" ||
+          Array.isArray(err) ||
+          !Number.isInteger(err.code) ||
+          typeof err.message !== "string"
+        ) {
+          return this.#rpcError(
+            responseId,
+            -32600,
+            "Invalid Request: response error must be an object with integer code and string message",
+          );
+        }
+      }
+
       return null;
     }
 
-    // Handle notifications (no response expected)
-    if (!("id" in msg) || msg.id === undefined) {
-      return null;
-    }
+    const hasId = "id" in msg && msg.id !== undefined;
 
     // MCP request IDs are strings or numbers, never null.
-    if (typeof msg.id !== "string" && typeof msg.id !== "number") {
+    if (hasId && !hasValidId) {
       return this.#rpcError(
         null,
         -32600,
@@ -561,20 +610,20 @@ export class EdgeFastMCP {
       );
     }
 
-    // Every request names its method, and JSON-RPC makes that a string. A
-    // message without one is not a request, so answering Method not found for
-    // it would name a method the client never sent.
+    // Every request and notification names its method, and JSON-RPC makes that
+    // a string. Checking before returning for notifications rejects `{jsonrpc:
+    // "2.0"}` or non-string methods instead of answering 202.
     if (typeof msg.method !== "string") {
       return this.#rpcError(
-        msg.id,
+        responseId,
         -32600,
         "Invalid Request: method must be a string",
       );
     }
 
-    // MCP params, when present, are an object. A primitive, null or an array
-    // (JSON-RPC's positional params) is an invalid request, as the SDK's
-    // transport also decides when it parses the message.
+    // MCP params, when present on requests or notifications, are an object. A
+    // primitive, null or an array (JSON-RPC's positional params) is an invalid
+    // request, as the SDK's transport also decides when it parses the message.
     if (
       msg.params !== undefined &&
       (msg.params === null ||
@@ -582,14 +631,19 @@ export class EdgeFastMCP {
         Array.isArray(msg.params))
     ) {
       return this.#rpcError(
-        msg.id,
+        responseId,
         -32600,
         "Invalid Request: params must be an object",
       );
     }
 
+    // Handle valid notifications (no response expected)
+    if (!hasId) {
+      return null;
+    }
+
     const method = msg.method;
-    const id = msg.id;
+    const id = msg.id as number | string;
     const params = msg.params as Record<string, unknown> | undefined;
 
     try {
@@ -688,15 +742,19 @@ export class EdgeFastMCP {
 
     try {
       const result = await prompt.load(promptArgs ?? {});
-      const messages =
+      const promptResult =
         typeof result === "string"
-          ? [{ content: { text: result, type: "text" }, role: "user" }]
-          : result.messages;
+          ? {
+              messages: [
+                { content: { text: result, type: "text" }, role: "user" },
+              ],
+            }
+          : { _meta: result._meta, messages: result.messages };
 
       return {
         id,
         jsonrpc: "2.0",
-        result: { description: prompt.description, messages },
+        result: { ...promptResult, description: prompt.description },
       } as JSONRPCMessage;
     } catch (error) {
       if (error instanceof McpError) {

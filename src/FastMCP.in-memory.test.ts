@@ -18,6 +18,7 @@ import {
   type Content,
   type ContentResult,
   FastMCP,
+  FastMCPSession,
   jsonSchemaAdapter,
 } from "./FastMCP.js";
 
@@ -40,6 +41,98 @@ const connectInMemory = async (server: FastMCP) => {
 };
 
 describe("FastMCP in-memory transport", () => {
+  it("preserves metadata returned by a prompt loader", async () => {
+    const server = new FastMCP({ name: "Test", version: "1.0.0" });
+    server.addPrompt({
+      description: "A test prompt",
+      load: async () => ({
+        _meta: { "example.com/render": { compact: true } },
+        messages: [
+          { content: { text: "Hello", type: "text" }, role: "assistant" },
+        ],
+      }),
+      name: "greeting",
+    });
+    const { client, session } = await connectInMemory(server);
+    try {
+      expect(await client.getPrompt({ name: "greeting" })).toEqual({
+        _meta: { "example.com/render": { compact: true } },
+        description: "A test prompt",
+        messages: [
+          { content: { text: "Hello", type: "text" }, role: "assistant" },
+        ],
+      });
+    } finally {
+      await client.close();
+      await session.close();
+    }
+  });
+
+  it.each([
+    { argumentLevel: true, type: "ref/prompt" },
+    { argumentLevel: false, type: "ref/prompt" },
+    { argumentLevel: true, type: "ref/resource" },
+    { argumentLevel: false, type: "ref/resource" },
+  ] as const)(
+    "forwards previous completion arguments for $type (argument-level callback: $argumentLevel)",
+    async ({ argumentLevel, type }) => {
+      const server = new FastMCP({ name: "Test", version: "1.0.0" });
+      const complete = vi.fn(
+        async (
+          value: string,
+          _auth?: unknown,
+          context?: Parameters<Client["complete"]>[0]["context"],
+        ) => ({
+          values: [`${context?.arguments?.language ?? "all"}/${value}`],
+        }),
+      );
+      const completeReference = async (
+        _name: string,
+        ...args: Parameters<typeof complete>
+      ) => complete(...args);
+      const args = [
+        { name: "language" },
+        {
+          complete: argumentLevel ? complete : undefined,
+          name: "topic",
+        },
+      ];
+      server.addPrompt({
+        arguments: args,
+        complete: argumentLevel ? undefined : completeReference,
+        load: async () => "prompt",
+        name: "tutorial",
+      });
+      const uri = "test://tutorial/{language}/{topic}";
+      server.addResourceTemplate({
+        arguments: args,
+        complete: argumentLevel ? undefined : completeReference,
+        load: async () => ({ text: "resource" }),
+        name: "tutorial",
+        uriTemplate: uri,
+      });
+
+      const ref =
+        type === "ref/prompt" ? { name: "tutorial", type } : { type, uri };
+      const request = { argument: { name: "topic", value: "basics" }, ref };
+      const { client } = await connectInMemory(server);
+      try {
+        const result = await client.complete({
+          ...request,
+          context: { arguments: { language: "python" } },
+        });
+        expect(result.completion.values).toEqual(["python/basics"]);
+
+        const withoutContext = await client.complete(request);
+        expect(withoutContext.completion.values).toEqual(["all/basics"]);
+        expect(complete).toHaveBeenLastCalledWith("basics", undefined);
+      } finally {
+        await client.close();
+        await server.stop();
+      }
+    },
+  );
+
   it.each([undefined, "https://json-schema.org/draft/2019-09/schema"])(
     "names the unexpected field when unevaluatedProperties rejects it (%s)",
     async ($schema) => {
@@ -749,6 +842,64 @@ describe("FastMCP in-memory transport", () => {
     },
   );
 
+  it.each(["resource", "template", "prompt"])(
+    "aborts a %s load's signal when the client cancels",
+    async (kind) => {
+      const server = new FastMCP({ name: "Test", version: "1.0.0" });
+      const loading = Promise.withResolvers<AbortSignal | undefined>();
+      const load = (context?: { signal?: AbortSignal }) =>
+        new Promise<never>((_resolve, reject) => {
+          loading.resolve(context?.signal);
+          context?.signal?.addEventListener("abort", () =>
+            reject(new Error("aborted")),
+          );
+        });
+
+      if (kind === "resource") {
+        server.addResource({
+          load: (_auth, context) => load(context),
+          name: "Slow",
+          uri: "test://slow",
+        });
+      } else if (kind === "template") {
+        server.addResourceTemplate({
+          arguments: [{ name: "id", required: true }],
+          load: (_args, _auth, context) => load(context),
+          name: "Slow",
+          uriTemplate: "test://slow/{id}",
+        });
+      } else {
+        server.addPrompt({
+          load: (_args, _auth, context) => load(context),
+          name: "slow",
+        });
+      }
+
+      const { client, session } = await connectInMemory(server);
+      try {
+        const cancel = new AbortController();
+        const options = { signal: cancel.signal };
+        const request = (
+          kind === "prompt"
+            ? client.getPrompt({ name: "slow" }, options)
+            : client.readResource(
+                { uri: kind === "resource" ? "test://slow" : "test://slow/1" },
+                options,
+              )
+        ).catch(() => "cancelled");
+
+        const signal = await loading.promise;
+        expect(signal?.aborted).toBe(false);
+        cancel.abort();
+        await expect(request).resolves.toBe("cancelled");
+        await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+      } finally {
+        await client.close();
+        await session.close();
+      }
+    },
+  );
+
   it.each([false, true])(
     "uses the last resource in a batch for each URI (replacing existing: %s)",
     async (replaceExisting) => {
@@ -997,6 +1148,136 @@ describe("FastMCP in-memory transport", () => {
     expect(server.sessions).toEqual([]);
     expect(onConnect).not.toHaveBeenCalled();
     expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  describe("waitForReady", () => {
+    const createSession = () =>
+      new FastMCPSession({
+        logger: console,
+        name: "Test",
+        prompts: [],
+        resources: [],
+        resourcesTemplates: [],
+        tools: [],
+        version: "1.0.0",
+      });
+
+    it.each(["peer", "session"])(
+      "rejects pending waits when the %s closes the transport",
+      async (closedBy) => {
+        const session = createSession();
+        const [clientTransport, serverTransport] =
+          InMemoryTransport.createLinkedPair();
+        await clientTransport.start();
+
+        const connecting = session.connect(serverTransport);
+        const results = [session.waitForReady(), session.waitForReady()].map(
+          (wait) => wait.catch((error: unknown) => error),
+        );
+
+        try {
+          if (closedBy === "peer") {
+            await clientTransport.close();
+          } else {
+            await session.close();
+          }
+
+          for (const result of results) {
+            expect(
+              await Promise.race([result, Promise.resolve("still waiting")]),
+            ).toMatchObject({ message: "Connection is in closed state" });
+          }
+
+          await expect(session.waitForReady()).rejects.toThrow(
+            "Connection is in closed state",
+          );
+          expect(session.listenerCount("ready")).toBe(0);
+          expect(session.listenerCount("error")).toBe(0);
+        } finally {
+          await connecting;
+        }
+      },
+    );
+
+    it("resolves on a successful handshake and releases the error listener", async () => {
+      const session = createSession();
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "test-client", version: "0.0.0" });
+      const onError = vi.fn();
+      session.on("error", onError);
+
+      try {
+        const ready = session.waitForReady();
+        await Promise.all([
+          session.connect(serverTransport),
+          client.connect(clientTransport),
+          ready,
+        ]);
+
+        expect(session.isReady).toBe(true);
+        await expect(session.waitForReady()).resolves.toBeUndefined();
+        expect(session.listeners("error")).toEqual([onError]);
+      } finally {
+        await client.close();
+        await session.close();
+      }
+    });
+
+    it("rejects with the transport error and releases the ready listener", async () => {
+      const session = createSession();
+      const [, serverTransport] = InMemoryTransport.createLinkedPair();
+      const error = new Error("transport start failed");
+      vi.spyOn(serverTransport, "start").mockRejectedValue(error);
+
+      try {
+        const wait = expect(session.waitForReady()).rejects.toBe(error);
+        await expect(session.connect(serverTransport)).rejects.toBe(error);
+        await wait;
+        expect(session.listenerCount("ready")).toBe(0);
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("preserves the error and closed state when transport setup fails late", async () => {
+      const session = createSession();
+      const [, serverTransport] = InMemoryTransport.createLinkedPair();
+      const start = Promise.withResolvers<void>();
+      const error = new Error("transport start failed");
+      vi.spyOn(serverTransport, "start").mockReturnValue(start.promise);
+
+      const connecting = session.connect(serverTransport);
+      const wait = session.waitForReady().catch((reason: unknown) => reason);
+
+      await session.close();
+      start.reject(error);
+
+      await expect(connecting).rejects.toBe(error);
+      await expect(session.waitForReady()).rejects.toThrow(
+        "Connection is in closed state",
+      );
+      expect(await wait).toMatchObject({
+        message: "Connection is in closed state",
+      });
+    });
+
+    it("releases its listeners when readiness times out", async () => {
+      vi.useFakeTimers();
+      try {
+        const session = createSession();
+        const wait = expect(session.waitForReady()).rejects.toThrow(
+          "Connection timeout: Session failed to become ready within 5 seconds",
+        );
+
+        await vi.advanceTimersByTimeAsync(5000);
+        await wait;
+        expect(session.listenerCount("ready")).toBe(0);
+        expect(session.listenerCount("error")).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("passes auth through to the tool context and applies canAccess", async () => {
