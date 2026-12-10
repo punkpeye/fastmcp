@@ -14,7 +14,12 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { type Content, type ContentResult, FastMCP } from "./FastMCP.js";
+import {
+  type Content,
+  type ContentResult,
+  FastMCP,
+  jsonSchemaAdapter,
+} from "./FastMCP.js";
 
 /**
  * Connects a client to a server over a linked in-memory transport pair, the
@@ -35,6 +40,56 @@ const connectInMemory = async (server: FastMCP) => {
 };
 
 describe("FastMCP in-memory transport", () => {
+  it.each([undefined, "https://json-schema.org/draft/2019-09/schema"])(
+    "names the unexpected field when unevaluatedProperties rejects it (%s)",
+    async ($schema) => {
+      const server = new FastMCP({ name: "Test", version: "1.0.0" });
+      const execute = vi.fn(async () => "saved");
+      server.addTool({
+        execute,
+        name: "saveContacts",
+        parameters: jsonSchemaAdapter({
+          $schema,
+          properties: {
+            contacts: {
+              items: {
+                allOf: [{ properties: { label: { type: "string" } } }],
+                type: "object",
+                unevaluatedProperties: false,
+              },
+              type: "array",
+            },
+          },
+          type: "object",
+        }),
+      });
+      const { client, session } = await connectInMemory(server);
+
+      try {
+        const accepted = await client.callTool({
+          arguments: { contacts: [{ label: "home" }] },
+          name: "saveContacts",
+        });
+        expect(accepted).toMatchObject({ content: [{ text: "saved" }] });
+
+        const rejected = await client.callTool({
+          arguments: { contacts: [{ "extra/label": "office", label: "home" }] },
+          name: "saveContacts",
+        });
+        expect(rejected).toMatchObject({
+          content: [
+            { text: expect.stringContaining("contacts.0.extra/label:") },
+          ],
+          isError: true,
+        });
+        expect(execute).toHaveBeenCalledTimes(1);
+      } finally {
+        await client.close();
+        await session.close();
+      }
+    },
+  );
+
   it.each(["tools", "resources", "resource templates", "prompts"])(
     "updates remaining sessions' %s when another closes during notification",
     async (registry) => {
