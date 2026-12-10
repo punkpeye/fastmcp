@@ -35,6 +35,71 @@ const connectInMemory = async (server: FastMCP) => {
 };
 
 describe("FastMCP in-memory transport", () => {
+  it.each([
+    { argumentLevel: true, type: "ref/prompt" },
+    { argumentLevel: false, type: "ref/prompt" },
+    { argumentLevel: true, type: "ref/resource" },
+    { argumentLevel: false, type: "ref/resource" },
+  ] as const)(
+    "forwards previous completion arguments for $type (argument-level callback: $argumentLevel)",
+    async ({ argumentLevel, type }) => {
+      const server = new FastMCP({ name: "Test", version: "1.0.0" });
+      const complete = vi.fn(
+        async (
+          value: string,
+          _auth?: unknown,
+          context?: Parameters<Client["complete"]>[0]["context"],
+        ) => ({
+          values: [`${context?.arguments?.language ?? "all"}/${value}`],
+        }),
+      );
+      const completeReference = async (
+        _name: string,
+        ...args: Parameters<typeof complete>
+      ) => complete(...args);
+      const args = [
+        { name: "language" },
+        {
+          complete: argumentLevel ? complete : undefined,
+          name: "topic",
+        },
+      ];
+      server.addPrompt({
+        arguments: args,
+        complete: argumentLevel ? undefined : completeReference,
+        load: async () => "prompt",
+        name: "tutorial",
+      });
+      const uri = "test://tutorial/{language}/{topic}";
+      server.addResourceTemplate({
+        arguments: args,
+        complete: argumentLevel ? undefined : completeReference,
+        load: async () => ({ text: "resource" }),
+        name: "tutorial",
+        uriTemplate: uri,
+      });
+
+      const ref =
+        type === "ref/prompt" ? { name: "tutorial", type } : { type, uri };
+      const request = { argument: { name: "topic", value: "basics" }, ref };
+      const { client } = await connectInMemory(server);
+      try {
+        const result = await client.complete({
+          ...request,
+          context: { arguments: { language: "python" } },
+        });
+        expect(result.completion.values).toEqual(["python/basics"]);
+
+        const withoutContext = await client.complete(request);
+        expect(withoutContext.completion.values).toEqual(["all/basics"]);
+        expect(complete).toHaveBeenLastCalledWith("basics", undefined);
+      } finally {
+        await client.close();
+        await server.stop();
+      }
+    },
+  );
+
   it.each(["tools", "resources", "resource templates", "prompts"])(
     "updates remaining sessions' %s when another closes during notification",
     async (registry) => {

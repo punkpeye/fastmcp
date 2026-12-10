@@ -9,6 +9,7 @@ import {
   AudioContentSchema,
   CallToolRequestSchema,
   ClientCapabilities,
+  CompleteRequest,
   CompleteRequestSchema,
   CreateMessageRequestSchema,
   ElicitRequestFormParams,
@@ -700,7 +701,9 @@ const capCompletionValues = (completion: Completion): Completion => {
 };
 
 type ArgumentValueCompleter<T extends FastMCPSessionAuth = FastMCPSessionAuth> =
-  (value: string, auth?: T) => Promise<Completion>;
+  (value: string, auth?: T, context?: CompletionContext) => Promise<Completion>;
+
+type CompletionContext = NonNullable<CompleteRequest["params"]["context"]>;
 
 type InputPrompt<
   T extends FastMCPSessionAuth = FastMCPSessionAuth,
@@ -708,7 +711,7 @@ type InputPrompt<
   Args = PromptArgumentsToObject<Arguments>,
 > = {
   arguments?: Arguments;
-  complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
+  complete?: ReferenceCompleter<T>;
   description?: string;
   load: (
     args: Args,
@@ -733,7 +736,7 @@ type InputResourceTemplate<
     InputResourceTemplateArgument<T>[],
 > = {
   arguments: Arguments;
-  complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
+  complete?: ReferenceCompleter<T>;
   description?: string;
   load: (
     args: ResourceTemplateArgumentsToObject<Arguments>,
@@ -763,6 +766,13 @@ type LoggingLevel =
   | "info"
   | "notice"
   | "warning";
+
+type ReferenceCompleter<T extends FastMCPSessionAuth> = (
+  name: string,
+  value: string,
+  auth?: T,
+  context?: CompletionContext,
+) => Promise<Completion>;
 
 /**
  * What `session.loggingLevel` reads before the client has sent
@@ -821,7 +831,7 @@ type Prompt<
   Args = PromptArgumentsToObject<Arguments>,
 > = {
   arguments?: Arguments;
-  complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
+  complete?: ReferenceCompleter<T>;
   description?: string;
   load: (
     args: Args,
@@ -884,7 +894,7 @@ type ResourceTemplate<
     ResourceTemplateArgument<T>[],
 > = {
   arguments: Arguments;
-  complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
+  complete?: ReferenceCompleter<T>;
   description?: string;
   load: (
     args: ResourceTemplateArgumentsToObject<Arguments>,
@@ -2605,15 +2615,15 @@ export class FastMCPSession<
       }
     }
 
-    const prompt = {
+    const prompt: Prompt<T> = {
       ...inputPrompt,
-      complete: async (name: string, value: string, auth?: T) => {
+      complete: async (name, value, auth, ...contextArgs) => {
         if (completers[name]) {
-          return await completers[name](value, auth);
+          return await completers[name](value, auth, ...contextArgs);
         }
 
         if (inputPrompt.complete) {
-          return await inputPrompt.complete(name, value, auth);
+          return await inputPrompt.complete(name, value, auth, ...contextArgs);
         }
 
         if (fuseInstances[name]) {
@@ -2662,15 +2672,20 @@ export class FastMCPSession<
       }
     }
 
-    const resourceTemplate = {
+    const resourceTemplate: ResourceTemplate<T> = {
       ...inputResourceTemplate,
-      complete: async (name: string, value: string, auth?: T) => {
+      complete: async (name, value, auth, ...contextArgs) => {
         if (completers[name]) {
-          return await completers[name](value, auth);
+          return await completers[name](value, auth, ...contextArgs);
         }
 
         if (inputResourceTemplate.complete) {
-          return await inputResourceTemplate.complete(name, value, auth);
+          return await inputResourceTemplate.complete(
+            name,
+            value,
+            auth,
+            ...contextArgs,
+          );
         }
 
         return {
@@ -2684,6 +2699,10 @@ export class FastMCPSession<
 
   private setupCompleteHandlers() {
     this.#server.setRequestHandler(CompleteRequestSchema, async (request) => {
+      const { context } = request.params;
+      const contextArgs: [context?: CompletionContext] =
+        context === undefined ? [] : [context];
+
       if (request.params.ref.type === "ref/prompt") {
         const ref = request.params.ref;
 
@@ -2709,6 +2728,7 @@ export class FastMCPSession<
             request.params.argument.name,
             request.params.argument.value,
             this.#auth,
+            ...contextArgs,
           );
         } catch (error) {
           if (error instanceof McpError) {
@@ -2770,6 +2790,7 @@ export class FastMCPSession<
             request.params.argument.name,
             request.params.argument.value,
             this.#auth,
+            ...contextArgs,
           );
         } catch (error) {
           if (error instanceof McpError) {
@@ -6322,6 +6343,7 @@ export {
 
 export type {
   AudioContent,
+  CompletionContext,
   Content,
   ContentResult,
   Context,
