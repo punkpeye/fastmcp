@@ -850,7 +850,7 @@ type PromptArgumentsToObject<T extends { name: string; required?: boolean }[]> =
       : string | undefined;
   };
 
-type PromptResult = Pick<GetPromptResult, "messages"> | string;
+type PromptResult = Pick<GetPromptResult, "_meta" | "messages"> | string;
 
 type Resource<T extends FastMCPSessionAuth> = {
   complete?: (name: string, value: string, auth?: T) => Promise<Completion>;
@@ -2907,6 +2907,7 @@ export class FastMCPSession<
           };
         } else {
           return {
+            ...(result._meta !== undefined && { _meta: result._meta }),
             description: prompt.description,
             messages: result.messages,
           };
