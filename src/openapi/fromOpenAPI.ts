@@ -232,7 +232,12 @@ function registerResource(
     server.addResource({
       description,
       load: async (_auth, context) =>
-        executeResourceRequest({ ...execOptions, args: {}, context }),
+        executeResourceRequest({
+          ...execOptions,
+          args: {},
+          context,
+          signal: context?.signal,
+        }),
       name: finalName,
       uri: mapping.uri,
     });
@@ -255,6 +260,7 @@ function registerResource(
         ...execOptions,
         args: scalarArgs,
         context,
+        signal: context?.signal,
       });
     },
     name: finalName,

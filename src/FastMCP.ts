@@ -417,14 +417,15 @@ type Literal = boolean | null | number | string | undefined;
  *
  * This is a subset of the tool execution {@link Context}. `reportProgress`
  * and `streamContent` are tied to a tool call's progress token / streaming
- * notification and are not available outside of `tool.execute`. `signal` is
- * omitted too: its timeout leg comes from `tool.timeoutMs`, which `load` has
- * no equivalent of.
+ * notification and are not available outside of `tool.execute`.
  */
-type LoadContext<T extends FastMCPSessionAuth> = Omit<
-  Context<T>,
-  "reportProgress" | "signal" | "streamContent"
->;
+type LoadContext<T extends FastMCPSessionAuth> = {
+  /**
+   * Aborted when the resource read is cancelled or its connection closes.
+   * When a tool passes its context to `embedded()`, this is the tool's signal.
+   */
+  signal?: AbortSignal;
+} & Omit<Context<T>, "reportProgress" | "signal" | "streamContent">;
 
 type Progress = {
   /**
@@ -2149,6 +2150,7 @@ export class FastMCPSession<
     meta: Record<string, unknown> | undefined,
     sendNotification: SendNotification,
     requestId: RequestId,
+    signal?: AbortSignal,
   ): LoadContext<T> {
     return {
       client: {
@@ -2160,6 +2162,7 @@ export class FastMCPSession<
         typeof meta?.requestId === "string" ? meta.requestId : undefined,
       session: this.#auth,
       sessionId: this.sessionId,
+      ...(signal ? { signal } : {}),
     };
   }
 
@@ -2967,6 +2970,7 @@ export class FastMCPSession<
                     request.params?._meta,
                     extra.sendNotification,
                     extra.requestId,
+                    extra.signal,
                   ),
                 );
               } catch (error) {
@@ -3024,6 +3028,7 @@ export class FastMCPSession<
                 request.params?._meta,
                 extra.sendNotification,
                 extra.requestId,
+                extra.signal,
               ),
             );
           } catch (error) {

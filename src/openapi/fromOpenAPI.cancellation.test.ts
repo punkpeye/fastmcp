@@ -7,11 +7,21 @@ import { expect, test, vi } from "vitest";
 import { fromOpenAPI } from "./fromOpenAPI.js";
 
 test.each([
-  ["cancel", "headers"],
-  ["cancel", "body"],
-  ["close", "headers"],
-  ["close", "body"],
-])("%s stops an OpenAPI request waiting for %s", async (ending, stage) => {
+  ["tool", "cancel", "headers"],
+  ["tool", "cancel", "body"],
+  ["tool", "close", "headers"],
+  ["tool", "close", "body"],
+  ["resource", "cancel", "headers"],
+  ["resource", "close", "body"],
+  ["resource template", "cancel", "body"],
+  ["resource template", "close", "headers"],
+  ["embedded resource", "cancel", "body"],
+  ["embedded resource template", "close", "headers"],
+])("%s: %s aborts fetch awaiting %s", async (kind, ending, stage) => {
+  const isTemplate = kind.endsWith("template");
+  const resources = kind !== "tool";
+  const path = isTemplate ? "/slow/{id}" : "/slow";
+  const uri = isTemplate ? "openapi://slow/slow/42" : "openapi://slow/slow";
   const requestStarted = Promise.withResolvers<void>();
   const responseStarted = Promise.withResolvers<void>();
   let responseClosed = false;
@@ -43,6 +53,7 @@ test.each([
       responseStarted.resolve();
       return response;
     },
+    resources,
     spec: {
       info: { title: "Cancellation test", version: "1.0.0" },
       openapi: "3.0.3",
@@ -53,15 +64,39 @@ test.each([
             responses: { 200: { description: "Ready" } },
           },
         },
-        "/slow": {
+        [path]: {
           get: {
             operationId: "slow",
+            ...(isTemplate
+              ? {
+                  parameters: [
+                    {
+                      in: "path",
+                      name: "id",
+                      required: true,
+                      schema: { type: "string" },
+                    },
+                  ],
+                }
+              : {}),
             responses: { 200: { description: "Slow response" } },
           },
         },
       },
     },
   });
+  const embedded = kind.startsWith("embedded");
+  if (embedded) {
+    server.addTool({
+      execute: async (_args, context) => ({
+        content: [
+          { resource: await server.embedded(uri, context), type: "resource" },
+        ],
+      }),
+      name: "embedSlow",
+    });
+  }
+
   const [clientTransport, serverTransport] =
     InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test-client", version: "1.0.0" });
@@ -72,9 +107,16 @@ test.each([
       client.connect(clientTransport),
     ]);
     const cancel = new AbortController();
-    const call = client
-      .callTool({ name: "slow" }, undefined, { signal: cancel.signal })
-      .catch(() => "stopped");
+    const options = { signal: cancel.signal };
+    const request =
+      resources && !embedded
+        ? client.readResource({ uri }, options)
+        : client.callTool(
+            { name: embedded ? "embedSlow" : "slow" },
+            undefined,
+            options,
+          );
+    const call = request.catch(() => "stopped");
 
     await requestStarted.promise;
     if (stage === "body") {
@@ -91,7 +133,11 @@ test.each([
       timeout: 2000,
     });
 
-    if (ending === "cancel") {
+    if (ending === "cancel" && resources) {
+      await expect(
+        client.readResource({ uri: "openapi://ready/ready" }),
+      ).resolves.toMatchObject({ contents: [{ text: "ready" }] });
+    } else if (ending === "cancel") {
       await expect(client.callTool({ name: "ready" })).resolves.toEqual({
         content: [{ text: "ready", type: "text" }],
       });
