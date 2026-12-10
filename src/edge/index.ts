@@ -548,14 +548,16 @@ export class EdgeFastMCP {
       );
     }
 
-    // A response to a server request carries result or error (never both), a
-    // valid string/number id, and no method. The transport accepts valid
-    // client responses with 202 and no body, matching JSONRPCMessageSchema.
+    // A response to a server request carries result or error (never both) and
+    // no method. A result needs a string or number id; an error may leave it
+    // out. The transport accepts valid client responses with 202 and no body,
+    // matching JSONRPCMessageSchema.
     if (!("method" in msg) && ("result" in msg || "error" in msg)) {
       const hasResult = "result" in msg;
       const hasError = "error" in msg;
+      const idAllowed = hasValidId || (!hasResult && msg.id === undefined);
 
-      if (!hasValidId || (hasResult && hasError)) {
+      if (!idAllowed || (hasResult && hasError)) {
         return this.#rpcError(
           responseId,
           -32600,
@@ -582,13 +584,13 @@ export class EdgeFastMCP {
           err === null ||
           typeof err !== "object" ||
           Array.isArray(err) ||
-          typeof err.code !== "number" ||
+          !Number.isInteger(err.code) ||
           typeof err.message !== "string"
         ) {
           return this.#rpcError(
             responseId,
             -32600,
-            "Invalid Request: response error must be an object with numeric code and string message",
+            "Invalid Request: response error must be an object with integer code and string message",
           );
         }
       }

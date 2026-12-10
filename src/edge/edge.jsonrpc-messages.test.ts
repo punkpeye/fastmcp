@@ -34,16 +34,20 @@ describe("EdgeFastMCP JSON-RPC message kinds", () => {
     expect(await response.text()).toBe("");
   });
 
-  it("accepts a client error response with 202 and no body", async () => {
-    const response = await post(server, {
-      error: { code: -32601, message: "Method not found" },
-      id: 7,
-      jsonrpc: "2.0",
-    });
+  // JSONRPCMessageSchema lets an error response leave out its id.
+  it.each([{ id: 7 }, {}])(
+    "accepts a client error response with 202 and no body (%j)",
+    async (id) => {
+      const response = await post(server, {
+        error: { code: -32601, message: "Method not found" },
+        ...id,
+        jsonrpc: "2.0",
+      });
 
-    expect(response.status).toBe(202);
-    expect(await response.text()).toBe("");
-  });
+      expect(response.status).toBe(202);
+      expect(await response.text()).toBe("");
+    },
+  );
 
   it.each([{ id: null }, { id: true }, { id: {} }, { id: [] }])(
     "rejects a request whose id is $id",
@@ -137,8 +141,10 @@ describe("EdgeFastMCP JSON-RPC message kinds", () => {
       jsonrpc: "2.0",
       result: {},
     },
+    { error: { code: -32600, message: "Bad" }, id: null, jsonrpc: "2.0" },
     { error: "not-an-object", id: 7, jsonrpc: "2.0" },
     { error: { code: "bad", message: "Bad" }, id: 7, jsonrpc: "2.0" },
+    { error: { code: 1.5, message: "Bad" }, id: 7, jsonrpc: "2.0" },
     { error: { code: -32600 }, id: 7, jsonrpc: "2.0" },
   ])("rejects a malformed client response %j", async (payload) => {
     const response = await post(server, payload);
