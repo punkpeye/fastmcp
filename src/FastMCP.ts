@@ -421,7 +421,7 @@ type Literal = boolean | null | number | string | undefined;
  */
 type LoadContext<T extends FastMCPSessionAuth> = {
   /**
-   * Aborted when the resource read is cancelled or its connection closes.
+   * Aborted when the client cancels the request or its connection closes.
    * When a tool passes its context to `embedded()`, this is the tool's signal.
    */
   signal?: AbortSignal;
@@ -2883,6 +2883,7 @@ export class FastMCPSession<
               request.params?._meta,
               extra.sendNotification,
               extra.requestId,
+              extra.signal,
             ),
           );
         } catch (error) {
