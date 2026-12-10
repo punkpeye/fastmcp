@@ -1858,17 +1858,25 @@ export class FastMCPSession<
         await this.#setUpSession(false);
       }
     } catch (error) {
-      this.#connectionState = "error";
-      const errorEvent = {
-        error: error instanceof Error ? error : new Error(String(error)),
-      };
-      this.emit("error", errorEvent);
+      if (!this.#abortController.signal.aborted) {
+        this.#connectionState = "error";
+      }
+
+      // connect() reports the failure through its rejected promise even when
+      // there are no error listeners, such as after a readiness wait ends.
+      if (this.listenerCount("error") > 0) {
+        this.emit("error", {
+          error: error instanceof Error ? error : new Error(String(error)),
+        });
+      }
       throw error;
     }
 
     if (streamableHttp) {
       this.#setUpSession(true).catch((error) => {
-        this.#connectionState = "error";
+        if (!this.#abortController.signal.aborted) {
+          this.#connectionState = "error";
+        }
 
         // connect() has already resolved, so nobody may be listening, and an
         // "error" event without a listener throws.
@@ -2053,7 +2061,32 @@ export class FastMCPSession<
     }
 
     return new Promise((resolve, reject) => {
+      const signal = this.#abortController.signal;
+
+      const cleanup = () => {
+        clearTimeout(timeout);
+        this.off("ready", onReady);
+        this.off("error", onError);
+        signal.removeEventListener("abort", onClose);
+      };
+
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+
+      const onError = ({ error }: { error: Error }) => {
+        cleanup();
+        reject(error);
+      };
+
+      const onClose = () => {
+        cleanup();
+        reject(new Error("Connection is in closed state"));
+      };
+
       const timeout = setTimeout(() => {
+        cleanup();
         reject(
           new Error(
             "Connection timeout: Session failed to become ready within 5 seconds",
@@ -2061,15 +2094,9 @@ export class FastMCPSession<
         );
       }, 5000);
 
-      this.once("ready", () => {
-        clearTimeout(timeout);
-        resolve();
-      });
-
-      this.once("error", (event) => {
-        clearTimeout(timeout);
-        reject(event.error);
-      });
+      this.once("ready", onReady);
+      this.once("error", onError);
+      signal.addEventListener("abort", onClose, { once: true });
     });
   }
 
