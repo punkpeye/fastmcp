@@ -96,6 +96,7 @@ export interface EdgePrompt {
   description?: string;
   load: (args: Record<string, string>) => Promise<
     | {
+        _meta?: Record<string, unknown>;
         messages: Array<{
           content: { text: string; type: string };
           role: string;
@@ -688,15 +689,19 @@ export class EdgeFastMCP {
 
     try {
       const result = await prompt.load(promptArgs ?? {});
-      const messages =
+      const promptResult =
         typeof result === "string"
-          ? [{ content: { text: result, type: "text" }, role: "user" }]
-          : result.messages;
+          ? {
+              messages: [
+                { content: { text: result, type: "text" }, role: "user" },
+              ],
+            }
+          : { _meta: result._meta, messages: result.messages };
 
       return {
         id,
         jsonrpc: "2.0",
-        result: { description: prompt.description, messages },
+        result: { ...promptResult, description: prompt.description },
       } as JSONRPCMessage;
     } catch (error) {
       if (error instanceof McpError) {

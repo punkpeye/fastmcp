@@ -35,6 +35,33 @@ const connectInMemory = async (server: FastMCP) => {
 };
 
 describe("FastMCP in-memory transport", () => {
+  it("preserves metadata returned by a prompt loader", async () => {
+    const server = new FastMCP({ name: "Test", version: "1.0.0" });
+    server.addPrompt({
+      description: "A test prompt",
+      load: async () => ({
+        _meta: { "example.com/render": { compact: true } },
+        messages: [
+          { content: { text: "Hello", type: "text" }, role: "assistant" },
+        ],
+      }),
+      name: "greeting",
+    });
+    const { client, session } = await connectInMemory(server);
+    try {
+      expect(await client.getPrompt({ name: "greeting" })).toEqual({
+        _meta: { "example.com/render": { compact: true } },
+        description: "A test prompt",
+        messages: [
+          { content: { text: "Hello", type: "text" }, role: "assistant" },
+        ],
+      });
+    } finally {
+      await client.close();
+      await session.close();
+    }
+  });
+
   it.each(["tools", "resources", "resource templates", "prompts"])(
     "updates remaining sessions' %s when another closes during notification",
     async (registry) => {
