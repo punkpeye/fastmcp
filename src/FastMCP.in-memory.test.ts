@@ -14,7 +14,12 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { type Content, type ContentResult, FastMCP } from "./FastMCP.js";
+import {
+  type Content,
+  type ContentResult,
+  FastMCP,
+  FastMCPSession,
+} from "./FastMCP.js";
 
 /**
  * Connects a client to a server over a linked in-memory transport pair, the
@@ -969,6 +974,136 @@ describe("FastMCP in-memory transport", () => {
     expect(server.sessions).toEqual([]);
     expect(onConnect).not.toHaveBeenCalled();
     expect(onDisconnect).not.toHaveBeenCalled();
+  });
+
+  describe("waitForReady", () => {
+    const createSession = () =>
+      new FastMCPSession({
+        logger: console,
+        name: "Test",
+        prompts: [],
+        resources: [],
+        resourcesTemplates: [],
+        tools: [],
+        version: "1.0.0",
+      });
+
+    it.each(["peer", "session"])(
+      "rejects pending waits when the %s closes the transport",
+      async (closedBy) => {
+        const session = createSession();
+        const [clientTransport, serverTransport] =
+          InMemoryTransport.createLinkedPair();
+        await clientTransport.start();
+
+        const connecting = session.connect(serverTransport);
+        const results = [session.waitForReady(), session.waitForReady()].map(
+          (wait) => wait.catch((error: unknown) => error),
+        );
+
+        try {
+          if (closedBy === "peer") {
+            await clientTransport.close();
+          } else {
+            await session.close();
+          }
+
+          for (const result of results) {
+            expect(
+              await Promise.race([result, Promise.resolve("still waiting")]),
+            ).toMatchObject({ message: "Connection is in closed state" });
+          }
+
+          await expect(session.waitForReady()).rejects.toThrow(
+            "Connection is in closed state",
+          );
+          expect(session.listenerCount("ready")).toBe(0);
+          expect(session.listenerCount("error")).toBe(0);
+        } finally {
+          await connecting;
+        }
+      },
+    );
+
+    it("resolves on a successful handshake and releases the error listener", async () => {
+      const session = createSession();
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair();
+      const client = new Client({ name: "test-client", version: "0.0.0" });
+      const onError = vi.fn();
+      session.on("error", onError);
+
+      try {
+        const ready = session.waitForReady();
+        await Promise.all([
+          session.connect(serverTransport),
+          client.connect(clientTransport),
+          ready,
+        ]);
+
+        expect(session.isReady).toBe(true);
+        await expect(session.waitForReady()).resolves.toBeUndefined();
+        expect(session.listeners("error")).toEqual([onError]);
+      } finally {
+        await client.close();
+        await session.close();
+      }
+    });
+
+    it("rejects with the transport error and releases the ready listener", async () => {
+      const session = createSession();
+      const [, serverTransport] = InMemoryTransport.createLinkedPair();
+      const error = new Error("transport start failed");
+      vi.spyOn(serverTransport, "start").mockRejectedValue(error);
+
+      try {
+        const wait = expect(session.waitForReady()).rejects.toBe(error);
+        await expect(session.connect(serverTransport)).rejects.toBe(error);
+        await wait;
+        expect(session.listenerCount("ready")).toBe(0);
+      } finally {
+        await session.close();
+      }
+    });
+
+    it("preserves the error and closed state when transport setup fails late", async () => {
+      const session = createSession();
+      const [, serverTransport] = InMemoryTransport.createLinkedPair();
+      const start = Promise.withResolvers<void>();
+      const error = new Error("transport start failed");
+      vi.spyOn(serverTransport, "start").mockReturnValue(start.promise);
+
+      const connecting = session.connect(serverTransport);
+      const wait = session.waitForReady().catch((reason: unknown) => reason);
+
+      await session.close();
+      start.reject(error);
+
+      await expect(connecting).rejects.toBe(error);
+      await expect(session.waitForReady()).rejects.toThrow(
+        "Connection is in closed state",
+      );
+      expect(await wait).toMatchObject({
+        message: "Connection is in closed state",
+      });
+    });
+
+    it("releases its listeners when readiness times out", async () => {
+      vi.useFakeTimers();
+      try {
+        const session = createSession();
+        const wait = expect(session.waitForReady()).rejects.toThrow(
+          "Connection timeout: Session failed to become ready within 5 seconds",
+        );
+
+        await vi.advanceTimersByTimeAsync(5000);
+        await wait;
+        expect(session.listenerCount("ready")).toBe(0);
+        expect(session.listenerCount("error")).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("passes auth through to the tool context and applies canAccess", async () => {
