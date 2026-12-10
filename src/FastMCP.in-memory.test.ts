@@ -726,6 +726,64 @@ describe("FastMCP in-memory transport", () => {
     },
   );
 
+  it.each(["resource", "template", "prompt"])(
+    "aborts a %s load's signal when the client cancels",
+    async (kind) => {
+      const server = new FastMCP({ name: "Test", version: "1.0.0" });
+      const loading = Promise.withResolvers<AbortSignal | undefined>();
+      const load = (context?: { signal?: AbortSignal }) =>
+        new Promise<never>((_resolve, reject) => {
+          loading.resolve(context?.signal);
+          context?.signal?.addEventListener("abort", () =>
+            reject(new Error("aborted")),
+          );
+        });
+
+      if (kind === "resource") {
+        server.addResource({
+          load: (_auth, context) => load(context),
+          name: "Slow",
+          uri: "test://slow",
+        });
+      } else if (kind === "template") {
+        server.addResourceTemplate({
+          arguments: [{ name: "id", required: true }],
+          load: (_args, _auth, context) => load(context),
+          name: "Slow",
+          uriTemplate: "test://slow/{id}",
+        });
+      } else {
+        server.addPrompt({
+          load: (_args, _auth, context) => load(context),
+          name: "slow",
+        });
+      }
+
+      const { client, session } = await connectInMemory(server);
+      try {
+        const cancel = new AbortController();
+        const options = { signal: cancel.signal };
+        const request = (
+          kind === "prompt"
+            ? client.getPrompt({ name: "slow" }, options)
+            : client.readResource(
+                { uri: kind === "resource" ? "test://slow" : "test://slow/1" },
+                options,
+              )
+        ).catch(() => "cancelled");
+
+        const signal = await loading.promise;
+        expect(signal?.aborted).toBe(false);
+        cancel.abort();
+        await expect(request).resolves.toBe("cancelled");
+        await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+      } finally {
+        await client.close();
+        await session.close();
+      }
+    },
+  );
+
   it.each([false, true])(
     "uses the last resource in a batch for each URI (replacing existing: %s)",
     async (replaceExisting) => {

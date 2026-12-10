@@ -1049,8 +1049,10 @@ Limits worth knowing:
   a session close. A caller that hangs up without terminating its session
   (`DELETE`) leaves the tool running until it finishes or times out. Set
   `timeoutMs` on anything expensive rather than relying on disconnect detection.
-- **`load` does not get one.** Resources, resource templates, and prompts
-  receive a smaller context without `signal`.
+- **`load` gets one without a timeout.** Resources, resource templates, and
+  prompts receive a `signal` that aborts when the client cancels the request or
+  the session ends. `embedded()` passes on the signal of the tool context it is
+  given.
 
 ### Health-check Endpoint
 

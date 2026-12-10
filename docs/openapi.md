@@ -92,6 +92,8 @@ Eligibility checks the request shape, not the response's content type. Resource 
 
 `text/*`, JSON, XML, YAML (including `+json`, `+xml` and `+yaml` media types), JavaScript, ECMAScript and form-urlencoded responses retain their existing text handling. JSON detection continues to accept any media type containing `json`, including `application/x-json` and `application/x-ndjson`; common `x-` XML/YAML/JavaScript/ECMAScript aliases also stay textual. Responses without a `Content-Type` keep the existing text/JSON detection; binary endpoints must send a suitable `Content-Type`. Tool responses retain their existing text/structured-output handling.
 
+Cancelling a resource read or closing its MCP connection aborts the upstream HTTP request. When a tool passes its context to `embedded()`, the HTTP request follows that tool's cancellation signal.
+
 ## Structured output
 
 When every declared `2xx` response has a usable `application/json` object schema, its tool is given an `outputSchema`, and a successful call returns `structuredContent` (the parsed response object) instead of just a text blob — so an agent can consume typed fields directly rather than parsing JSON out of a string. `allOf` and `anyOf` count when every branch is an object, including a branch reached through a component `$ref`. A branch that is not an object, a schema that only lists `properties` without `type: object`, and `oneOf` keep the tool on plain text: a response that matches more than one `oneOf` branch, as overlapping discriminated branches often do, fails validation.
