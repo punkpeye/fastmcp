@@ -170,6 +170,11 @@ const server = new FastMCP({
 - `https://www.googleapis.com/auth/userinfo.profile` - Full profile
 - `https://www.googleapis.com/auth/gmail.readonly` - Gmail read access
 
+`GoogleProvider` sends `access_type=offline` so that Google issues a refresh
+token. Google sends that token only on the first consent; pass
+`extraAuthorizationParams: { prompt: "consent" }` to get a new one every time a
+user signs in, or `{ access_type: "online" }` to turn offline access off.
+
 ### GitHub OAuth
 
 **1. Create OAuth App**
@@ -286,8 +291,8 @@ interface OAuthProxyConfig {
 ```
 
 The built-in providers (`OAuthProvider`, `GoogleProvider`, `GitHubProvider`,
-`AzureProvider`) also accept `allowPlainPkce`, `authorizationResponseIss` and
-`enableCimd`, and pass them to their proxy.
+`AzureProvider`) also accept `allowPlainPkce`, `authorizationResponseIss`,
+`enableCimd` and `extraAuthorizationParams`, and pass them to their proxy.
 
 ### Extra Authorization Parameters
 

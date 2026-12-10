@@ -81,7 +81,10 @@ export interface OAuthSession {
 /** OAuthProxy options that providers pass through unchanged. */
 type ForwardedProxyOptions = Pick<
   OAuthProxyConfig,
-  "allowPlainPkce" | "authorizationResponseIss" | "enableCimd"
+  | "allowPlainPkce"
+  | "authorizationResponseIss"
+  | "enableCimd"
+  | "extraAuthorizationParams"
 >;
 
 /**
@@ -99,13 +102,18 @@ export abstract class AuthProvider<
    * proxy's own defaults apply.
    */
   protected get forwardedProxyOptions(): ForwardedProxyOptions {
-    const { allowPlainPkce, authorizationResponseIss, enableCimd } =
-      this.config;
+    const {
+      allowPlainPkce,
+      authorizationResponseIss,
+      enableCimd,
+      extraAuthorizationParams,
+    } = this.config;
     return Object.fromEntries(
       Object.entries({
         allowPlainPkce,
         authorizationResponseIss,
         enableCimd,
+        extraAuthorizationParams,
       }).filter(([, value]) => value !== undefined),
     );
   }
