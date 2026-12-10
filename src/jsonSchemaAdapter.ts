@@ -223,13 +223,17 @@ function toIssue(error: AjvErrorObject): StandardSchemaV1.Issue {
   }
 
   // An extra property is reported the same way, against its parent object.
-  const additionalProperty = error.params?.additionalProperty;
-
   if (
-    error.keyword === "additionalProperties" &&
-    typeof additionalProperty === "string"
+    error.keyword === "additionalProperties" ||
+    error.keyword === "unevaluatedProperties"
   ) {
-    path.push(additionalProperty);
+    const property =
+      error.keyword === "additionalProperties"
+        ? error.params?.additionalProperty
+        : error.params?.unevaluatedProperty;
+    if (typeof property === "string") {
+      path.push(property);
+    }
   }
 
   return {
