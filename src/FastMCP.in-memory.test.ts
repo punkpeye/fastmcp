@@ -183,6 +183,63 @@ describe("FastMCP in-memory transport", () => {
     },
   );
 
+  it("names the invalid field when propertyNames rejects it", async () => {
+    const server = new FastMCP({ name: "Test", version: "1.0.0" });
+    const execute = vi.fn(async () => "saved");
+    server.addTool({
+      execute,
+      name: "saveContacts",
+      parameters: jsonSchemaAdapter({
+        properties: {
+          contacts: {
+            items: {
+              propertyNames: { pattern: "^[a-z]+$" },
+              type: "object",
+            },
+            type: "array",
+          },
+        },
+        type: "object",
+      }),
+    });
+    const { client, session } = await connectInMemory(server);
+    try {
+      const accepted = await client.callTool({
+        arguments: { contacts: [{ label: "home" }] },
+        name: "saveContacts",
+      });
+      expect(accepted).toMatchObject({ content: [{ text: "saved" }] });
+
+      const rejected = await client.callTool({
+        arguments: { contacts: [{ "Label/primary~": "home" }] },
+        name: "saveContacts",
+      });
+      expect(rejected).toMatchObject({
+        content: [
+          {
+            text: expect.stringContaining(
+              "contacts.0.Label/primary~: must match pattern",
+            ),
+          },
+        ],
+        isError: true,
+      });
+      expect(rejected).toMatchObject({
+        content: [
+          {
+            text: expect.stringContaining(
+              "contacts.0.Label/primary~: property name must be valid",
+            ),
+          },
+        ],
+      });
+      expect(execute).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+      await session.close();
+    }
+  });
+
   it.each(["tools", "resources", "resource templates", "prompts"])(
     "updates remaining sessions' %s when another closes during notification",
     async (registry) => {

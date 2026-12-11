@@ -34,6 +34,7 @@ interface AjvErrorObject {
   keyword: string;
   message?: string;
   params?: Record<string, unknown>;
+  propertyName?: string;
 }
 
 type AjvValidateFunction = {
@@ -234,6 +235,17 @@ function toIssue(error: AjvErrorObject): StandardSchemaV1.Issue {
     if (typeof property === "string") {
       path.push(property);
     }
+  }
+
+  // AJV includes the rejected key in the propertyNames summary and in
+  // the errors explaining which rule that name failed.
+  const invalidName =
+    error.propertyName ??
+    (error.keyword === "propertyNames"
+      ? error.params?.propertyName
+      : undefined);
+  if (typeof invalidName === "string") {
+    path.push(invalidName);
   }
 
   return {
