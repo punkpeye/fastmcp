@@ -70,6 +70,7 @@ describe("EdgeFastMCP tools/call arguments", () => {
   it("identifies a rejected empty property name", async () => {
     const validator = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
     validator.addTool({
+      description: "Save a label with a valid key",
       execute: async () => "saved",
       name: "saveLabel",
       parameters: jsonSchemaAdapter({
