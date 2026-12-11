@@ -12,6 +12,7 @@ import {
   buildFlatSchema,
   buildOutputSchema,
   buildSharedDefs,
+  resolveComponentRef,
   rewriteComponentRefs,
 } from "./schemas.js";
 
@@ -331,6 +332,77 @@ test.each(["allOf", "anyOf", "oneOf"])(
     expect(flatSchema.properties).toEqual({ name: field });
     expect(flatSchema.required).toEqual(["name"]);
     expect(parameterMap).toEqual({ name: { in: "body", name: "name" } });
+  },
+);
+
+test.each([true, { type: "string" }])(
+  "a JSON body with named and additional properties keeps the whole body: %j",
+  (additionalProperties) => {
+    const schema = {
+      additionalProperties,
+      properties: { namespace: { type: "string" } },
+      required: ["namespace"],
+      type: "object",
+    };
+    const { bodyEncoding, flatSchema, parameterMap, wholeBodyKey } =
+      buildFlatSchema(
+        route({
+          requestBody: {
+            content: { "application/json": { schema } },
+            required: true,
+          },
+        }),
+        undefined,
+      );
+    expect(bodyEncoding).toBe("json");
+    expect(wholeBodyKey).toBe("body");
+    expect(
+      resolveComponentRef(
+        flatSchema.properties!.body as OpenApiSchema,
+        flatSchema.$defs as Record<string, OpenApiSchema>,
+      ),
+    ).toEqual(schema);
+    expect(flatSchema.required).toEqual(["body"]);
+    expect(parameterMap).toEqual({ body: { in: "body", name: "body" } });
+  },
+);
+
+test.each([
+  { additionalProperties: undefined, contentType: "application/json" },
+  { additionalProperties: false, contentType: "application/json" },
+  {
+    additionalProperties: { type: "string" },
+    contentType: "application/x-www-form-urlencoded",
+  },
+])(
+  "$contentType named properties keep their existing mapping with additionalProperties=$additionalProperties",
+  ({ additionalProperties, contentType }) => {
+    const { flatSchema, parameterMap, wholeBodyKey } = buildFlatSchema(
+      route({
+        requestBody: {
+          content: {
+            [contentType]: {
+              schema: {
+                ...(additionalProperties === undefined
+                  ? {}
+                  : { additionalProperties }),
+                properties: { namespace: { type: "string" } },
+                required: ["namespace"],
+                type: "object",
+              },
+            },
+          },
+          required: true,
+        },
+      }),
+      undefined,
+    );
+    expect(wholeBodyKey).toBeUndefined();
+    expect(flatSchema.properties).toEqual({ namespace: { type: "string" } });
+    expect(flatSchema.required).toEqual(["namespace"]);
+    expect(parameterMap).toEqual({
+      namespace: { in: "body", name: "namespace" },
+    });
   },
 );
 

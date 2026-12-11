@@ -340,6 +340,127 @@ test.each(
   },
 );
 
+test.each(
+  [false, true].flatMap((required) =>
+    [false, true].map((typed) => ({ required, typed })),
+  ),
+)(
+  "JSON named and additional properties (required=$required, typed=$typed) reach the HTTP body",
+  async ({ required, typed }) => {
+    const requests: { body: string; contentType?: string; url?: string }[] = [];
+    const upstream = createServer(async (request, response) => {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      requests.push({
+        body,
+        contentType: request.headers["content-type"],
+        url: request.url,
+      });
+      response.end("accepted");
+    });
+    const client = new Client({ name: "test-client", version: "1.0.0" });
+    let server: FastMCP | undefined;
+    try {
+      upstream.listen(0, "127.0.0.1");
+      await once(upstream, "listening");
+      const address = upstream.address();
+      if (!address || typeof address === "string") {
+        throw new Error("Expected a TCP listener");
+      }
+      server = await fromOpenAPI({
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        spec: {
+          components: { schemas: { RequestBody: { type: "string" } } },
+          info: { title: "Settings API", version: "1.0.0" },
+          openapi: "3.0.3",
+          paths: {
+            "/settings": {
+              post: {
+                operationId: "saveSettings",
+                parameters: [
+                  {
+                    in: "query",
+                    name: "body",
+                    required: true,
+                    schema: { type: "string" },
+                  },
+                ],
+                requestBody: {
+                  content: {
+                    "application/json": {
+                      schema: {
+                        additionalProperties: typed
+                          ? { $ref: "#/components/schemas/RequestBody" }
+                          : true,
+                        properties: { namespace: { type: "string" } },
+                        required: ["namespace"],
+                        type: "object",
+                      },
+                    },
+                  },
+                  required,
+                },
+                responses: { "200": { description: "Accepted" } },
+              },
+            },
+          },
+        },
+      });
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair();
+      await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      const { tools } = await client.listTools();
+      const advertised = jsonSchemaAdapter(tools[0].inputSchema)["~standard"];
+      const samples = [
+        { body: undefined, valid: !required },
+        { body: {}, valid: false },
+        { body: { region: "west" }, valid: false },
+        { body: { namespace: 42 }, valid: false },
+        { body: { namespace: "team-a" }, valid: true },
+        {
+          body: { body: "inner value", namespace: "team-a", region: "west" },
+          valid: true,
+        },
+        { body: { namespace: "team-a", region: 42 }, valid: !typed },
+      ];
+      for (const { body, valid } of samples) {
+        const args = {
+          body__query: "dry run",
+          ...(body === undefined ? {} : { body }),
+        };
+        const requestCount = requests.length;
+        const validation = await advertised.validate(args);
+        const result = await client.callTool({
+          arguments: args,
+          name: "saveSettings",
+        });
+        if (valid) {
+          expect(validation.issues).toBeUndefined();
+          expect(result.isError).not.toBe(true);
+          expect(requests).toHaveLength(requestCount + 1);
+          expect(requests.at(-1)).toEqual({
+            body: body === undefined ? "" : JSON.stringify(body),
+            contentType: body === undefined ? undefined : "application/json",
+            url: "/settings?body=dry+run",
+          });
+        } else {
+          expect(validation.issues).toBeDefined();
+          expect(result.isError).toBe(true);
+          expect(requests).toHaveLength(requestCount);
+        }
+      }
+    } finally {
+      await client.close();
+      await server?.stop();
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  },
+);
+
 test("optional body requirements follow aliased property names", async () => {
   const { flatSchema } = buildFlatSchema(
     {
