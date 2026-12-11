@@ -2022,7 +2022,12 @@ export class OAuthProxy {
         access_token: z.string().min(1, "access_token cannot be empty"),
         expires_in: z.coerce.number().int().positive().optional(),
         id_token: z.string().optional(),
-        refresh_expires_in: z.coerce.number().int().positive().optional(),
+        // Keycloak sends 0 for an offline token, which has no fixed lifetime.
+        // Read it as absent, so the configured lifetime applies.
+        refresh_expires_in: z.preprocess(
+          (value) => (Object.is(value, 0) || value === "0" ? undefined : value),
+          z.coerce.number().int().positive().optional(),
+        ),
         refresh_token: z.string().optional(),
         // GitHub names the refresh token lifetime `refresh_token_expires_in`
         // instead of the `refresh_expires_in` Keycloak and Azure use. Reading
