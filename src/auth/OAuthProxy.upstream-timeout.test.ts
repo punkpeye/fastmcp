@@ -123,6 +123,37 @@ describe("OAuthProxy - Upstream Request Timeout", () => {
     fetchSpy.mockRestore();
   });
 
+  it.each([Infinity, 2 ** 31])(
+    "waits for a slow upstream with upstreamRequestTimeoutMs %s",
+    async (upstreamRequestTimeoutMs) => {
+      const proxy = new OAuthProxy({ ...baseConfig, upstreamRequestTimeoutMs });
+      // The upstream answers after 50 ms unless the fetch is aborted first.
+      const fetchSpy = vi.spyOn(global, "fetch").mockImplementation(
+        (_input, init) =>
+          new Promise<Response>((resolve, reject) => {
+            const timer = setTimeout(
+              () => resolve(Response.json({ access_token: "t" })),
+              50,
+            );
+
+            init?.signal?.addEventListener("abort", () => {
+              clearTimeout(timer);
+              reject(init?.signal?.reason);
+            });
+          }),
+      );
+
+      try {
+        await expect(
+          (proxy as any).refreshUpstreamTokens("upstream-refresh-token"),
+        ).resolves.toMatchObject({ accessToken: "t" });
+      } finally {
+        proxy.destroy();
+        fetchSpy.mockRestore();
+      }
+    },
+  );
+
   it("passes an AbortSignal to every upstream fetch", async () => {
     const proxy = new OAuthProxy(baseConfig);
     const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
