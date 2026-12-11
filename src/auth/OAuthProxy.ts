@@ -45,6 +45,12 @@ import {
   MemoryTokenStorage,
 } from "./utils/tokenStore.js";
 
+/**
+ * The longest delay a Node.js timer accepts. Node fires a longer one after
+ * 1 ms, and `AbortSignal.timeout` throws for `Infinity`.
+ */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 /** The ports a URL leaves out, by scheme. */
 const DEFAULT_PORTS: Record<string, string | undefined> = {
   "ftp:": "21",
@@ -1335,8 +1341,11 @@ export class OAuthProxy {
         headers,
         method: "POST",
         signal: AbortSignal.timeout(
-          this.config.upstreamRequestTimeoutMs ??
-            DEFAULT_UPSTREAM_REQUEST_TIMEOUT_MS,
+          Math.min(
+            this.config.upstreamRequestTimeoutMs ??
+              DEFAULT_UPSTREAM_REQUEST_TIMEOUT_MS,
+            MAX_TIMER_DELAY_MS,
+          ),
         ),
       });
     } catch (error) {
