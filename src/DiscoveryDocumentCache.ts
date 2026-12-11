@@ -1,5 +1,11 @@
 import { cancelResponseBody } from "./cancelResponseBody.js";
 
+/**
+ * The longest delay a Node.js timer accepts. Node fires a longer one after
+ * 1 ms, and `AbortSignal.timeout` throws for `Infinity`.
+ */
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 export class DiscoveryDocumentCache {
   public get size(): number {
     return this.#cache.size;
@@ -126,7 +132,9 @@ export class DiscoveryDocumentCache {
     let res: Response;
     try {
       res = await fetch(url, {
-        signal: AbortSignal.timeout(this.#timeoutMs),
+        signal: AbortSignal.timeout(
+          Math.min(this.#timeoutMs, MAX_TIMER_DELAY_MS),
+        ),
       });
     } catch (error) {
       if (
