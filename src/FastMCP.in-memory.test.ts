@@ -183,6 +183,71 @@ describe("FastMCP in-memory transport", () => {
     },
   );
 
+  it.each([
+    {
+      arguments: { contacts: [{ "Label/primary~": "home" }] },
+      path: "contacts.0.Label/primary~",
+    },
+    { arguments: { "": "home" }, path: '""' },
+  ])(
+    "names the invalid field $path when propertyNames rejects it",
+    async ({ arguments: invalid, path }) => {
+      const server = new FastMCP({ name: "Test", version: "1.0.0" });
+      const execute = vi.fn(async () => "saved");
+      server.addTool({
+        execute,
+        name: "saveContacts",
+        parameters: jsonSchemaAdapter({
+          properties: {
+            contacts: {
+              items: {
+                propertyNames: { pattern: "^[a-z]+$" },
+                type: "object",
+              },
+              type: "array",
+            },
+          },
+          propertyNames: { pattern: "^[a-z]+$" },
+          type: "object",
+        }),
+      });
+      const { client, session } = await connectInMemory(server);
+      try {
+        const accepted = await client.callTool({
+          arguments: { contacts: [{ label: "home" }] },
+          name: "saveContacts",
+        });
+        expect(accepted).toMatchObject({ content: [{ text: "saved" }] });
+
+        const rejected = await client.callTool({
+          arguments: invalid,
+          name: "saveContacts",
+        });
+        expect(rejected).toMatchObject({
+          content: [
+            {
+              text: expect.stringContaining(`${path}: must match pattern`),
+            },
+          ],
+          isError: true,
+        });
+        expect(rejected).toMatchObject({
+          content: [
+            {
+              text: expect.stringContaining(
+                `${path}: property name must be valid`,
+              ),
+            },
+          ],
+        });
+        expect(execute).toHaveBeenCalledTimes(1);
+      } finally {
+        await client.close();
+        await session.close();
+      }
+    },
+  );
+
   it.each(["tools", "resources", "resource templates", "prompts"])(
     "updates remaining sessions' %s when another closes during notification",
     async (registry) => {

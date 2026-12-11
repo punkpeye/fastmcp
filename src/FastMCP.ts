@@ -2227,13 +2227,13 @@ export class FastMCPSession<
           .map((issue) => {
             const path =
               issue.path
-                ?.map((segment) =>
-                  String(
+                ?.map((segment) => {
+                  const key =
                     typeof segment === "object" && segment !== null
                       ? segment.key
-                      : segment,
-                  ),
-                )
+                      : segment;
+                  return key === "" ? '""' : String(key);
+                })
                 .join(".") || "root";
             return `${path}: ${issue.message}`;
           })

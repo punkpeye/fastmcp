@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { jsonSchemaAdapter } from "../jsonSchemaAdapter.js";
 import { EdgeFastMCP } from "./index.js";
 
 const post = (server: EdgeFastMCP, rawBody: string) =>
@@ -64,5 +65,35 @@ describe("EdgeFastMCP tools/call arguments", () => {
     };
 
     expect(body.result.content[0].text).toBe("{}");
+  });
+
+  it("identifies a rejected empty property name", async () => {
+    const validator = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
+    validator.addTool({
+      description: "Save a label with a valid key",
+      execute: async () => "saved",
+      name: "saveLabel",
+      parameters: jsonSchemaAdapter({
+        propertyNames: { minLength: 1 },
+        type: "object",
+      }),
+    });
+    const response = await post(
+      validator,
+      JSON.stringify({
+        id: 10,
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { arguments: { "": "home" }, name: "saveLabel" },
+      }),
+    );
+    expect(await response.json()).toMatchObject({
+      result: {
+        content: [
+          { text: expect.stringContaining('"": property name must be valid') },
+        ],
+        isError: true,
+      },
+    });
   });
 });
