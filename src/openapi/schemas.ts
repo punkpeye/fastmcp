@@ -145,6 +145,26 @@ export function buildFlatSchema(
     sharedDefs,
   );
 
+  const wholeBody = wholeBodyKey && bodyProperties.get(wholeBodyKey);
+  if (
+    wholeBody &&
+    wholeBody.schema.type === "object" &&
+    Object.keys(wholeBody.schema.properties ?? {}).length > 0 &&
+    wholeBody.schema.additionalProperties
+  ) {
+    // Named tool-input objects are closed when advertised. Keep this HTTP
+    // body's explicit catchall in a definition, as for a referenced body.
+    let name = "RequestBody";
+    let suffix = 1;
+    while (Object.hasOwn(sharedDefs ?? {}, name))
+      name = `RequestBody_${++suffix}`;
+    sharedDefs = {
+      ...sharedDefs,
+      [name]: rewriteComponentRefs(wholeBody.schema),
+    };
+    wholeBody.schema = { $ref: `#/$defs/${name}` };
+  }
+
   const properties: Record<string, OpenApiSchema> = Object.create(null);
   const required: string[] = [];
   const parameterMap: Record<string, ParameterMapping> = Object.create(null);
@@ -595,16 +615,19 @@ function extractBodyProperties(
   const schemaProperties = schema.properties as
     | Record<string, OpenApiSchema>
     | undefined;
-  // Flattening only properties/required would discard the composition's
-  // fields and constraints. Keep the existing whole-body JSON path instead.
-  const composedJsonBody =
+  // Flattening only properties/required would discard a composition's
+  // constraints or explicitly allowed extra fields. Keep the whole JSON body.
+  const wholeJsonBody =
     bodyEncoding === "json" &&
-    ["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key]));
+    (["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key])) ||
+      schema.additionalProperties === true ||
+      (schema.additionalProperties !== null &&
+        typeof schema.additionalProperties === "object"));
 
   // An empty properties map doesn't close a JSON object: dictionary entries
   // still need the whole-body path when additional properties are allowed.
   if (
-    !composedJsonBody &&
+    !wholeJsonBody &&
     schema.type === "object" &&
     schemaProperties &&
     (bodyEncoding === "form" ||
