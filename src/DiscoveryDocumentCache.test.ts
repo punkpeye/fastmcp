@@ -454,6 +454,39 @@ test("times out when the upstream discovery endpoint hangs", async () => {
   fetchSpy.mockRestore();
 });
 
+test.each([Infinity, 2 ** 31])(
+  "waits for a slow discovery endpoint with timeoutMs %s",
+  async (timeoutMs) => {
+    const cache = new DiscoveryDocumentCache({ timeoutMs });
+    const testUrl = "https://auth.example.com/.well-known/openid-configuration";
+    // the endpoint answers after 50 ms unless the fetch is aborted first
+    const fetchSpy = vi.spyOn(global, "fetch").mockImplementation(
+      (_input, init) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(
+            () =>
+              resolve({
+                json: async () => ({ issuer: "https://auth.example.com" }),
+                ok: true,
+              } as Response),
+            50,
+          );
+
+          init?.signal?.addEventListener("abort", () => {
+            clearTimeout(timer);
+            reject(init?.signal?.reason);
+          });
+        }),
+    );
+
+    await expect(cache.get(testUrl)).resolves.toEqual({
+      issuer: "https://auth.example.com",
+    });
+
+    fetchSpy.mockRestore();
+  },
+);
+
 test("passes an AbortSignal to the discovery fetch", async () => {
   const cache = new DiscoveryDocumentCache();
   const testUrl = "https://auth.example.com/.well-known/openid-configuration";
