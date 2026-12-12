@@ -183,6 +183,67 @@ test.each([
   },
 );
 
+test("advertises parameter descriptions in tools/list", async () => {
+  const server = await fromOpenAPI({
+    spec: {
+      ...WIDGETS_SPEC,
+      paths: {
+        "/widgets/{id}": {
+          get: {
+            operationId: "getWidget",
+            parameters: [
+              {
+                description: "Catalog identifier of the widget.",
+                in: "path",
+                name: "id",
+                required: true,
+                schema: { type: "string" },
+              },
+              {
+                description: "Fields to include.",
+                in: "query",
+                name: "fields",
+                schema: {
+                  description: "Comma-separated field names.",
+                  type: "string",
+                },
+              },
+              {
+                content: {
+                  "application/json": { schema: { type: "object" } },
+                },
+                description: "Filter as one JSON value.",
+                in: "query",
+                name: "filter",
+              },
+              {
+                description: "  ",
+                in: "header",
+                name: "trace",
+                schema: { type: "string" },
+              },
+            ],
+            responses: { 200: { description: "OK" } },
+          },
+        },
+      },
+    },
+  });
+  const client = await connect(server);
+  try {
+    const [tool] = (await client.listTools()).tools;
+    expect(tool.inputSchema.properties).toEqual({
+      fields: { description: "Comma-separated field names.", type: "string" },
+      filter: { description: "Filter as one JSON value.", type: "object" },
+      id: { description: "Catalog identifier of the widget.", type: "string" },
+      trace: { type: "string" },
+    });
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
 const JOB_SCHEMA = {
   properties: { label: { type: "string" } },
   type: "object",
