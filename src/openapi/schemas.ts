@@ -148,9 +148,9 @@ export function buildFlatSchema(
   const wholeBody = wholeBodyKey && bodyProperties.get(wholeBodyKey);
   if (
     wholeBody &&
-    wholeBody.schema.type === "object" &&
     (hasPatternProperties(wholeBody.schema) ||
-      (Object.keys(wholeBody.schema.properties ?? {}).length > 0 &&
+      (wholeBody.schema.type === "object" &&
+        Object.keys(wholeBody.schema.properties ?? {}).length > 0 &&
         wholeBody.schema.additionalProperties))
   ) {
     // Named tool-input objects are closed when advertised. Keep the HTTP

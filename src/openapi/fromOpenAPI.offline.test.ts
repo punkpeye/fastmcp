@@ -942,18 +942,27 @@ test.each([
   },
 );
 
-test.each([false, undefined])(
-  "preserves patternProperties in a JSON request body with additionalProperties=%s",
-  async (additionalProperties) => {
+test.each([
+  { additionalProperties: false, type: "object" },
+  { additionalProperties: undefined, type: "object" },
+  { additionalProperties: false, type: ["object", "null"] },
+  { additionalProperties: undefined, type: undefined },
+])(
+  "preserves patternProperties in a JSON request body with type=$type and additionalProperties=$additionalProperties",
+  async ({ additionalProperties, type }) => {
     const spec = structuredClone(WIDGETS_SPEC);
     spec.openapi = "3.1.0";
-    const bodySchema =
-      spec.paths["/widgets"].post.requestBody.content["application/json"]
-        .schema;
-    Object.assign(bodySchema, {
+    const media: { schema: Record<string, unknown> } =
+      spec.paths["/widgets"].post.requestBody.content["application/json"];
+    media.schema = {
+      ...(type === undefined ? {} : { type }),
       ...(additionalProperties === false ? { additionalProperties } : {}),
-      patternProperties: { "^x-": { type: "integer" } },
-    });
+      patternProperties: {
+        "^x-": { properties: { stock: { type: "integer" } }, type: "object" },
+      },
+      properties: { name: { type: "string" } },
+      required: ["name"],
+    };
 
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
     const server = await fromOpenAPI({ fetch: fetchImpl, spec });
@@ -962,9 +971,13 @@ test.each([false, undefined])(
       const { tools } = await client.listTools();
       const advertised = jsonSchemaAdapter(tools[0].inputSchema)["~standard"];
       for (const { body, valid } of [
-        { body: { name: "lamp", "x-stock": 5 }, valid: true },
-        { body: { name: "lamp", "x-stock": "five" }, valid: false },
-        { body: { "x-stock": 5 }, valid: false },
+        {
+          body: { name: "lamp", "x-depot": { stock: 5, unit: "box" } },
+          valid: true,
+        },
+        { body: { name: "lamp", "x-depot": { stock: "five" } }, valid: false },
+        { body: { "x-depot": { stock: 5 } }, valid: false },
+        { body: null, valid: type !== "object" },
         {
           body: { name: "lamp", other: 5 },
           valid: additionalProperties !== false,
