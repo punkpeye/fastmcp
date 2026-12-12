@@ -48,6 +48,7 @@ export function extractRoutes(document: BundledOpenApiDocument): HttpRoute[] {
 
       routes.push({
         deprecated: operation.deprecated ?? false,
+        description: operation.description,
         method,
         operationId: operation.operationId,
         parameters: mergeParameters(pathLevelParams, operationParams),
