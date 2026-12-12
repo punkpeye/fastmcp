@@ -114,6 +114,7 @@ export type HttpMethod = "delete" | "get" | "head" | "patch" | "post" | "put";
 
 export interface HttpRoute {
   deprecated: boolean;
+  description?: string;
   method: HttpMethod;
   operationId?: string;
   parameters: OpenApiParameter[];
@@ -217,6 +218,7 @@ export type ParameterLocation = "cookie" | "header" | "path" | "query";
 
 export interface RawOperation {
   deprecated?: boolean;
+  description?: string;
   operationId?: string;
   parameters?: (OpenApiParameter | OpenApiParameterRef)[];
   requestBody?: OpenApiParameterRef | OpenApiRequestBody;
