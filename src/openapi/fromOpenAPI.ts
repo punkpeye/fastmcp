@@ -141,8 +141,7 @@ export async function fromOpenAPI(
     }
 
     server.addTool({
-      description:
-        route.summary ?? `${route.method.toUpperCase()} ${route.path}`,
+      description: describeRoute(route),
       execute: async (args, context) => {
         const result = await executeRequest({
           ...execOptions,
@@ -191,6 +190,14 @@ export async function fromOpenAPI(
   return server;
 }
 
+function describeRoute(route: HttpRoute): string {
+  return (
+    [route.summary, route.description].find(
+      (text) => typeof text === "string" && text.trim(),
+    ) ?? `${route.method.toUpperCase()} ${route.path}`
+  );
+}
+
 function registerResource(
   server: FastMCP,
   route: HttpRoute,
@@ -226,7 +233,7 @@ function registerResource(
     parameterMap,
     requiredKeys,
   );
-  const description = route.summary ?? `GET ${route.path}`;
+  const description = describeRoute(route);
 
   if (mapping.kind === "resource") {
     server.addResource({

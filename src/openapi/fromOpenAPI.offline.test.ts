@@ -91,12 +91,14 @@ const WIDGETS_READ_SPEC = {
   paths: {
     "/widgets": {
       get: {
+        description: "List the widgets in the current catalog.",
         operationId: "listWidgets",
         responses: { 200: { description: "OK" } },
       },
     },
     "/widgets/{widgetId}": {
       get: {
+        description: "Look up a widget by its catalog identifier.",
         operationId: "getWidget",
         parameters: [
           {
@@ -137,6 +139,48 @@ async function connect(server: FastMCP) {
 
   return client;
 }
+
+const widgetDescription = "Create a widget in the **current catalog**.";
+
+test.each([
+  [{ description: widgetDescription }, widgetDescription, "post_widgets"],
+  [
+    { description: widgetDescription, summary: "Create widget" },
+    "Create widget",
+    "Create_widget",
+  ],
+  [
+    { description: widgetDescription, summary: "" },
+    widgetDescription,
+    "post_widgets",
+  ],
+  [{ description: "  " }, "POST /widgets", "post_widgets"],
+  [{ description: 42 }, "POST /widgets", "post_widgets"],
+  [{}, "POST /widgets", "post_widgets"],
+] as const)(
+  "advertises operation text in tools/list: %j",
+  async (metadata, expected, name) => {
+    const server = await fromOpenAPI({
+      spec: {
+        ...WIDGETS_SPEC,
+        paths: {
+          "/widgets": {
+            post: { ...metadata, responses: { 200: { description: "OK" } } },
+          },
+        },
+      },
+    });
+    const client = await connect(server);
+    try {
+      expect((await client.listTools()).tools).toMatchObject([
+        { description: expected, name },
+      ]);
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
 
 const JOB_SCHEMA = {
   properties: { label: { type: "string" } },
@@ -1824,8 +1868,11 @@ test("resources: true — a parameterless GET becomes a static resource, readabl
   const client = await connect(server);
 
   const { resources } = await client.listResources();
-  expect(resources.map((r) => r.uri)).toContain(
-    "openapi://listWidgets/widgets",
+  expect(resources).toContainEqual(
+    expect.objectContaining({
+      description: "List the widgets in the current catalog.",
+      uri: "openapi://listWidgets/widgets",
+    }),
   );
   // The spec has exactly one operation, and it became a resource — no tools
   // capability is declared at all (not just an empty tools/list).
@@ -1947,7 +1994,10 @@ test("resources: true — a GET with a path parameter becomes a resource templat
 
   const { resourceTemplates } = await client.listResourceTemplates();
   const template = resourceTemplates.find((t) => t.name === "getWidget");
-  expect(template?.uriTemplate).toBe("openapi://getWidget/widgets/{widgetId}");
+  expect(template).toMatchObject({
+    description: "Look up a widget by its catalog identifier.",
+    uriTemplate: "openapi://getWidget/widgets/{widgetId}",
+  });
 
   const result = await client.readResource({
     uri: "openapi://getWidget/widgets/w1",
