@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 
 import { FastMCP } from "../FastMCP.js";
+import { jsonSchemaAdapter } from "../jsonSchemaAdapter.js";
 import { fromOpenAPI } from "./fromOpenAPI.js";
 
 const WIDGETS_SPEC = {
@@ -935,6 +936,63 @@ test.each([
       );
     } finally {
       await server.sessions[0]?.close();
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
+test.each([false, undefined])(
+  "preserves patternProperties in a JSON request body with additionalProperties=%s",
+  async (additionalProperties) => {
+    const spec = structuredClone(WIDGETS_SPEC);
+    spec.openapi = "3.1.0";
+    const bodySchema =
+      spec.paths["/widgets"].post.requestBody.content["application/json"]
+        .schema;
+    Object.assign(bodySchema, {
+      ...(additionalProperties === false ? { additionalProperties } : {}),
+      patternProperties: { "^x-": { type: "integer" } },
+    });
+
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+    try {
+      const { tools } = await client.listTools();
+      const advertised = jsonSchemaAdapter(tools[0].inputSchema)["~standard"];
+      for (const { body, valid } of [
+        { body: { name: "lamp", "x-stock": 5 }, valid: true },
+        { body: { name: "lamp", "x-stock": "five" }, valid: false },
+        { body: { "x-stock": 5 }, valid: false },
+        {
+          body: { name: "lamp", other: 5 },
+          valid: additionalProperties !== false,
+        },
+      ]) {
+        fetchImpl.mockClear();
+        const validation = await advertised.validate({ body });
+        const result = await client.callTool({
+          arguments: { body },
+          name: "createWidget",
+        });
+        if (valid) {
+          expect(validation.issues).toBeUndefined();
+          expect(result.isError).toBeFalsy();
+          expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+            "https://api.example.com/widgets",
+            expect.objectContaining({
+              body: JSON.stringify(body),
+              method: "POST",
+            }),
+          );
+        } else {
+          expect(validation.issues).toBeDefined();
+          expect(result.isError).toBe(true);
+          expect(fetchImpl).not.toHaveBeenCalled();
+        }
+      }
+    } finally {
       await client.close();
       await server.stop();
     }

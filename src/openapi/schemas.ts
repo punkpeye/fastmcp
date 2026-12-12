@@ -149,11 +149,12 @@ export function buildFlatSchema(
   if (
     wholeBody &&
     wholeBody.schema.type === "object" &&
-    Object.keys(wholeBody.schema.properties ?? {}).length > 0 &&
-    wholeBody.schema.additionalProperties
+    (hasPatternProperties(wholeBody.schema) ||
+      (Object.keys(wholeBody.schema.properties ?? {}).length > 0 &&
+        wholeBody.schema.additionalProperties))
   ) {
-    // Named tool-input objects are closed when advertised. Keep this HTTP
-    // body's explicit catchall in a definition, as for a referenced body.
+    // Named tool-input objects are closed when advertised. Keep the HTTP
+    // body's dynamic property rules in a definition, as for a referenced body.
     let name = "RequestBody";
     let suffix = 1;
     while (Object.hasOwn(sharedDefs ?? {}, name))
@@ -620,6 +621,7 @@ function extractBodyProperties(
   const wholeJsonBody =
     bodyEncoding === "json" &&
     (["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key])) ||
+      hasPatternProperties(schema) ||
       schema.additionalProperties === true ||
       (schema.additionalProperties !== null &&
         typeof schema.additionalProperties === "object"));
@@ -747,6 +749,10 @@ function findMediaType<TMediaType>(
       );
 
   return key === undefined ? undefined : content[key];
+}
+
+function hasPatternProperties(schema: OpenApiSchema): boolean {
+  return Object.keys(schema.patternProperties ?? {}).length > 0;
 }
 
 /**
