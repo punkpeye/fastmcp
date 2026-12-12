@@ -192,8 +192,9 @@ export async function fromOpenAPI(
 
 function describeRoute(route: HttpRoute): string {
   return (
-    [route.summary, route.description].find((text) => text?.trim()) ??
-    `${route.method.toUpperCase()} ${route.path}`
+    [route.summary, route.description].find(
+      (text) => typeof text === "string" && text.trim(),
+    ) ?? `${route.method.toUpperCase()} ${route.path}`
   );
 }
 
