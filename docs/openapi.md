@@ -132,7 +132,7 @@ Required flattened JSON request bodies are sent as `{}` when no body properties 
 
 JSON request bodies with top-level `allOf`, `anyOf`, or `oneOf` are exposed as a single `body` argument, even when they also declare their own `properties`. Call these tools with `{ body: { ... } }`, as for a referenced JSON body: this preserves the composition's fields and validation rules instead of flattening only the directly declared fields. Ordinary flat JSON objects and form-urlencoded bodies keep their existing mapping.
 
-JSON bodies that explicitly allow extra fields with `additionalProperties: true` or an `additionalProperties` schema also use `{ body: { ... } }`, including bodies with named `properties`. This preserves both named and dynamic fields and validates extra values against their declared schema. JSON bodies with named properties that omit `additionalProperties` or set it to `false`, and form-urlencoded bodies, keep their existing mapping.
+JSON bodies with nonempty `patternProperties`, `additionalProperties: true`, or an `additionalProperties` schema also use `{ body: { ... } }`, including bodies with named `properties`. For example, a body with a required `name` and integer values for keys matching `^x-` accepts `{ body: { name: "lamp", "x-stock": 5 } }`. The body schema determines whether keys outside those patterns and named properties are allowed. JSON bodies with only named properties and no explicit catchall use flat arguments.
 
 For optional JSON and form-urlencoded bodies, required body properties are enforced only when at least one body field is supplied. Omitting all body fields leaves the body absent; supplying only some required fields is rejected. Path, query, header, and cookie requirements still apply independently.
 
