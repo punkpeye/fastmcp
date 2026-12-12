@@ -1309,7 +1309,7 @@ server.addTool({
   parameters: z.object({
     url: z.string(),
   }),
-  execute: async (args, { log }) => {
+  execute: async ({ url }, { log }) => {
     log.info("Downloading file...", {
       url,
     });
