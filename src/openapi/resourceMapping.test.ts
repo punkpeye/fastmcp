@@ -82,6 +82,27 @@ test.each(["path", "query"] as const)(
 );
 
 test.each(["path", "query"] as const)(
+  "an untyped array or object %s parameter makes a route ineligible",
+  (location) => {
+    for (const schema of [
+      { items: { type: "string" } },
+      { prefixItems: [{ type: "string" }] },
+      { properties: { status: { type: "string" } } },
+      { patternProperties: { "^x-": { type: "string" } } },
+      { additionalProperties: { type: "string" } },
+    ]) {
+      expect(
+        isEligibleForResource(
+          route({
+            parameters: [{ in: location, name: "filter", schema }],
+          }),
+        ),
+      ).toBe(false);
+    }
+  },
+);
+
+test.each(["path", "query"] as const)(
   "a referenced array %s parameter makes a route ineligible",
   (location) => {
     expect(
