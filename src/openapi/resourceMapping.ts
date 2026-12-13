@@ -124,6 +124,17 @@ function hasStructuredType(
   const types = Array.isArray(resolved.type) ? resolved.type : [resolved.type];
   if (types.includes("array") || types.includes("object")) return true;
 
+  // A schema may leave out `type` and still describe an array or an object
+  // through its keywords, as `{ items: { type: "string" } }` does.
+  if (
+    resolved.type === undefined &&
+    ["items", "prefixItems", "properties", "patternProperties"].some(
+      (key) => resolved[key] !== undefined,
+    )
+  ) {
+    return true;
+  }
+
   // Compositions describe the parameter itself, unlike properties/items.
   return ["allOf", "anyOf", "oneOf"].some((key) => {
     const branches = resolved[key];
