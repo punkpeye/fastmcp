@@ -128,9 +128,13 @@ function hasStructuredType(
   // through its keywords, as `{ items: { type: "string" } }` does.
   if (
     resolved.type === undefined &&
-    ["items", "prefixItems", "properties", "patternProperties"].some(
-      (key) => resolved[key] !== undefined,
-    )
+    [
+      "items",
+      "prefixItems",
+      "properties",
+      "patternProperties",
+      "additionalProperties",
+    ].some((key) => resolved[key] !== undefined)
   ) {
     return true;
   }

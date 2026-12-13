@@ -89,6 +89,7 @@ test.each(["path", "query"] as const)(
       { prefixItems: [{ type: "string" }] },
       { properties: { status: { type: "string" } } },
       { patternProperties: { "^x-": { type: "string" } } },
+      { additionalProperties: { type: "string" } },
     ]) {
       expect(
         isEligibleForResource(
