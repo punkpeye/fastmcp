@@ -128,8 +128,22 @@ export class ClaimsExtractor {
       }
 
       // Decode the payload (middle part)
-      const payload = Buffer.from(parts[1], "base64url").toString("utf-8");
-      return JSON.parse(payload) as Record<string, unknown>;
+      const payload: unknown = JSON.parse(
+        Buffer.from(parts[1], "base64url").toString("utf-8"),
+      );
+
+      // A JWT payload is a JSON object (RFC 7519 §7.2). Anything else, such
+      // as an array or a string, has no claims to read, and Object.entries
+      // would turn its indexes into claim names.
+      if (
+        typeof payload !== "object" ||
+        payload === null ||
+        Array.isArray(payload)
+      ) {
+        return null;
+      }
+
+      return payload as Record<string, unknown>;
     } catch (error) {
       // Invalid JWT format or JSON
       console.warn(`Failed to decode JWT payload: ${error}`);

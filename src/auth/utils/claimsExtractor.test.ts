@@ -50,4 +50,19 @@ describe("ClaimsExtractor custom-claims passthrough", () => {
     });
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
+
+  it("returns null for a JWT-shaped token whose payload is not a JSON object", async () => {
+    // Three dot-separated parts make a token look like a JWT, but nothing
+    // guarantees that its payload decodes to a claims object. An array or a
+    // string was read as one claim per index ("0", "1", ...).
+    const extractor = new ClaimsExtractor(true);
+    const header = Buffer.from(
+      JSON.stringify({ alg: "none", typ: "JWT" }),
+    ).toString("base64url");
+
+    for (const payload of ["null", '["a","b"]', '"text"', "42", "true"]) {
+      const token = `${header}.${Buffer.from(payload).toString("base64url")}.sig`;
+      await expect(extractor.extract(token, "access")).resolves.toBeNull();
+    }
+  });
 });
