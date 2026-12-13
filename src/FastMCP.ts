@@ -3320,7 +3320,12 @@ export class FastMCPSession<
           );
         }
 
-        let args: unknown = undefined;
+        // An MCP tool always receives the request's arguments object. A call
+        // may omit `arguments` (it is optional in the schema), and a tool
+        // that declares no parameters has no schema to fill it from, so hand
+        // it the empty object instead of `undefined`. EdgeFastMCP and the
+        // `onToolCall` hook already normalize it this way.
+        let args: unknown = {};
 
         if (tool.parameters) {
           // `arguments` is optional in the request schema, so a conformant
