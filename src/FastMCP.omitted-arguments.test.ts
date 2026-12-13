@@ -24,6 +24,36 @@ const connect = async (server: FastMCP) => {
   return client;
 };
 
+it.each([
+  { arguments: undefined, text: "ok:{}" },
+  { arguments: { text: "ping" }, text: 'ok:{"text":"ping"}' },
+])(
+  "passes a tool that declares no parameters its arguments: $text",
+  async ({ arguments: toolArguments, text }) => {
+    const server = new FastMCP({ name: "Test", version: "1.0.0" });
+
+    server.addTool({
+      execute: async (args) => `ok:${JSON.stringify(args)}`,
+      name: "no_parameters",
+    });
+
+    const client = await connect(server);
+
+    try {
+      const result = await client.callTool({
+        arguments: toolArguments,
+        name: "no_parameters",
+      });
+
+      // Omitted arguments are the empty object, and sent ones reach the tool
+      // as they are, the same as on EdgeFastMCP.
+      expect(result.content).toEqual([{ text, type: "text" }]);
+    } finally {
+      await client.close();
+    }
+  },
+);
+
 it("accepts a tools/call that omits params.arguments", async () => {
   const server = new FastMCP({ name: "Test", version: "1.0.0" });
 
