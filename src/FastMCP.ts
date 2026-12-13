@@ -3560,7 +3560,10 @@ export class FastMCPSession<
             "content" in maybeStringResult &&
             Array.isArray(maybeStringResult.content) &&
             (!tool.outputSchema ||
-              ContentResultZodSchema.safeParse(maybeStringResult).success)
+              (ContentResultZodSchema.safeParse(maybeStringResult).success &&
+                (maybeStringResult.content.length > 0 ||
+                  maybeStringResult.structuredContent !== undefined ||
+                  maybeStringResult.isError === true)))
           ) {
             // Explicit ContentResult: the tool returned MCP content directly
             // (`{ content: [...], structuredContent? }`), so it takes precedence
@@ -3569,6 +3572,9 @@ export class FastMCPSession<
             // declared, only claim the value if it really parses as a
             // ContentResult — otherwise an array-valued `content` field in the
             // structured payload itself would be misread as content blocks.
+            // An empty `content` parses as one too, but with neither
+            // structuredContent nor isError it could only fail below: it is
+            // the payload's own list, empty.
             result = ContentResultZodSchema.parse(maybeStringResult);
             if (result.structuredContent !== undefined && tool.outputSchema) {
               result.structuredContent = await this.#validateStructuredContent(
