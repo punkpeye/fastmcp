@@ -24,27 +24,35 @@ const connect = async (server: FastMCP) => {
   return client;
 };
 
-it("passes an empty arguments object to a tool that declares no parameters", async () => {
-  const server = new FastMCP({ name: "Test", version: "1.0.0" });
+it.each([
+  { arguments: undefined, text: "ok:{}" },
+  { arguments: { text: "ping" }, text: 'ok:{"text":"ping"}' },
+])(
+  "passes a tool that declares no parameters its arguments: $text",
+  async ({ arguments: toolArguments, text }) => {
+    const server = new FastMCP({ name: "Test", version: "1.0.0" });
 
-  server.addTool({
-    execute: async (args) => `ok:${JSON.stringify(args)}`,
-    name: "no_parameters",
-  });
+    server.addTool({
+      execute: async (args) => `ok:${JSON.stringify(args)}`,
+      name: "no_parameters",
+    });
 
-  const client = await connect(server);
+    const client = await connect(server);
 
-  try {
-    const result = await client.callTool({ name: "no_parameters" });
+    try {
+      const result = await client.callTool({
+        arguments: toolArguments,
+        name: "no_parameters",
+      });
 
-    // An MCP tool always receives its request's arguments object; when the
-    // client omits `arguments` and the tool declares no parameters, that is
-    // the empty object. EdgeFastMCP already behaves this way.
-    expect(result.content).toEqual([{ text: "ok:{}", type: "text" }]);
-  } finally {
-    await client.close();
-  }
-});
+      // Omitted arguments are the empty object, and sent ones reach the tool
+      // as they are, the same as on EdgeFastMCP.
+      expect(result.content).toEqual([{ text, type: "text" }]);
+    } finally {
+      await client.close();
+    }
+  },
+);
 
 it("accepts a tools/call that omits params.arguments", async () => {
   const server = new FastMCP({ name: "Test", version: "1.0.0" });
