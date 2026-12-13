@@ -202,8 +202,16 @@ export function buildFlatSchema(
       const key = collides ? allocateAlias(base) : name;
 
       const input = parameterInput(param);
+      const schema = rewriteComponentRefs(input.schema);
 
-      properties[key] = rewriteComponentRefs(input.schema);
+      // Specs usually describe a parameter on the parameter itself, not on its
+      // schema; a description the schema states stays.
+      properties[key] =
+        typeof param.description === "string" &&
+        param.description.trim() &&
+        schema.description === undefined
+          ? { ...schema, description: param.description }
+          : schema;
       parameterMap[key] = {
         allowReserved: param.allowReserved,
         ...(input.encoding ? { encoding: input.encoding } : {}),
