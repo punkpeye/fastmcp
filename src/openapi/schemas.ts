@@ -625,11 +625,14 @@ function extractBodyProperties(
     | Record<string, OpenApiSchema>
     | undefined;
   // Flattening only properties/required would discard a composition's
-  // constraints or explicitly allowed extra fields. Keep the whole JSON body.
+  // constraints, explicitly allowed extra fields, or the keys a condition or
+  // dependent schema declares. Keep the whole JSON body.
   const wholeJsonBody =
     bodyEncoding === "json" &&
     (["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key])) ||
       hasPatternProperties(schema) ||
+      schema.if !== undefined ||
+      Object.keys(schema.dependentSchemas ?? {}).length > 0 ||
       schema.additionalProperties === true ||
       (schema.additionalProperties !== null &&
         typeof schema.additionalProperties === "object"));
