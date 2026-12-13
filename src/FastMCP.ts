@@ -957,7 +957,7 @@ type ServerOptions<T extends FastMCPSessionAuth> = {
    * Configuration for the health-check endpoint that can be exposed when the
    * server is running using the HTTP Stream transport. When enabled, the
    * server will respond to an HTTP GET request with the configured path (by
-   * default "/health") rendering a plain-text response (by default "ok") and
+   * default "/health") rendering a plain-text response (by default "✓ Ok") and
    * the configured status code (by default 200).
    *
    * The endpoint is only added when the server is started with
@@ -972,7 +972,7 @@ type ServerOptions<T extends FastMCPSessionAuth> = {
 
     /**
      * Plain-text body returned by the endpoint.
-     * @default "ok"
+     * @default "✓ Ok"
      */
     message?: string;
 

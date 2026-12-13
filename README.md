@@ -1069,7 +1069,7 @@ const server = new FastMCP({
   health: {
     // Enable / disable (default: true)
     enabled: true,
-    // Body returned by the endpoint (default: 'ok')
+    // Body returned by the endpoint (default: '✓ Ok')
     message: "healthy",
     // Path that should respond (default: '/health')
     path: "/healthz",
