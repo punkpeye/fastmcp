@@ -235,6 +235,35 @@ test.each(serverUrlCases)(
   },
 );
 
+test.each([
+  {
+    expected: "https://api.box.com/2.0/files/12?fields=shared_link",
+    server: "https://api.box.com/2.0",
+  },
+  {
+    expected: "https://api.box.com/2.0/files/12?x=1&fields=shared_link",
+    server: "https://api.box.com/2.0?x=1",
+  },
+])(
+  "keeps the operation path when it carries a fragment, on $server",
+  async ({ expected, server }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("ok"));
+
+    await executeRequest({
+      args: { fields: "shared_link", file_id: "12" },
+      fetchImpl,
+      parameterMap: {
+        fields: { in: "query", name: "fields" },
+        file_id: { in: "path", name: "file_id" },
+      },
+      route: route({ path: "/files/{file_id}#get_shared_link" }),
+      servers: [{ url: server }],
+    });
+
+    expect(fetchImpl.mock.calls[0][0]).toBe(expected);
+  },
+);
+
 function route(overrides: Partial<HttpRoute>): HttpRoute {
   return {
     deprecated: false,

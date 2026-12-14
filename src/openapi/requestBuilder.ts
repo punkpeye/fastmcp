@@ -678,15 +678,15 @@ async function readTextResponse(
  * operation query. A fragment is not part of the request.
  */
 function requestUrl(baseUrl: string, path: string, query: string): URL {
-  const url = new URL(baseUrl);
+  const server = new URL(baseUrl);
+  const serverQuery = server.search.slice(1);
+  server.search = "";
+  server.hash = "";
+  // Parse the path rather than assign it to `pathname`, which would encode a
+  // `#` in it: Box's spec has paths like `/files/{file_id}#get_shared_link`.
+  const url = new URL(server.href.replace(/\/$/, "") + path);
+  url.search = [serverQuery, query].filter(Boolean).join("&");
   url.hash = "";
-  const pathname = url.pathname.replace(/\/$/, "");
-  url.pathname = `${pathname}${path}`;
-
-  if (query) {
-    const existing = url.search.replace(/^\?/, "");
-    url.search = existing ? `${existing}&${query}` : query;
-  }
 
   return url;
 }
