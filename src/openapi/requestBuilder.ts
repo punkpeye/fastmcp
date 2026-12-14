@@ -13,6 +13,8 @@ export interface ExecuteRequestOptions {
   baseUrlOverride?: string;
   /** Selected body encoding, including an empty required body. */
   bodyEncoding?: "form" | "json";
+  /** JSON `Content-Type` as the OpenAPI document declared it. */
+  bodyMediaType?: string;
   /** The MCP call's context, passed to a `headers` function. */
   context?: LoadContext<FastMCPSessionAuth>;
   fetchImpl: typeof fetch;
@@ -607,7 +609,10 @@ async function fetchResponse(
       body = encodeFormBody(payload);
     } else {
       if (!headers.has("content-type")) {
-        headers.set("content-type", "application/json");
+        headers.set(
+          "content-type",
+          options.bodyMediaType ?? "application/json",
+        );
       }
 
       body = JSON.stringify(payload);

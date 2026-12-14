@@ -52,8 +52,9 @@ export const DATA_KEYS = new Set([
 const STRIP_KEYS = new Set(["example", "examples"]);
 
 /**
- * Request body content types this module knows how to flatten and encode.
- * `application/json` wins when a route declares both.
+ * Canonical request body content types this module flattens and encodes.
+ * `application/json` wins when a route declares both. A media type with a
+ * `+json` structured suffix is JSON too — see `isJsonMediaType`.
  */
 export const SUPPORTED_BODY_CONTENT_TYPES = [
   "application/json",
@@ -63,13 +64,18 @@ export const SUPPORTED_BODY_CONTENT_TYPES = [
 export interface FlatSchemaResult {
   /** How the request body (if any properties were extracted) must be serialized. */
   bodyEncoding?: "form" | "json";
+  /**
+   * The JSON `Content-Type` to send, as the document declared it, including a
+   * `+json` suffix or parameters. Absent for a form body.
+   */
+  bodyMediaType?: string;
   flatSchema: JsonSchemaObject;
   parameterMap: Record<string, ParameterMapping>;
   /**
    * Set when `route.requestBody` declares a body this module can't carry:
    * either only in content type(s) it doesn't support (e.g.
-   * `multipart/form-data`, `application/json-patch+json`,
-   * `application/octet-stream`), or as `application/x-www-form-urlencoded`
+   * `multipart/form-data`, `application/octet-stream`,
+   * `application/x-ndjson`), or as `application/x-www-form-urlencoded`
    * with a schema that isn't a flat object, which form encoding can't
    * represent. Holds the content type the body was declared in. The caller
    * should not turn this route into a tool with a payload it can never
@@ -135,6 +141,7 @@ export function buildFlatSchema(
 
   const {
     bodyEncoding,
+    bodyMediaType,
     properties: bodyProperties,
     unsupportedBodyContentType,
     wholeBodyKey,
@@ -281,6 +288,7 @@ export function buildFlatSchema(
 
   return {
     bodyEncoding,
+    bodyMediaType,
     flatSchema,
     parameterMap,
     unsupportedBodyContentType,
@@ -383,10 +391,7 @@ export function buildOutputSchema(
 
   const schemas: OpenApiSchema[] = [];
   for (const [, response] of successEntries) {
-    const declaredSchema = findMediaType(
-      response.content,
-      "application/json",
-    )?.schema;
+    const declaredSchema = findJsonContent(response.content)?.mediaType.schema;
 
     if (!declaredSchema) {
       return undefined;
@@ -430,6 +435,24 @@ export function buildOutputSchema(
     "writeOnly",
     sharedDefs,
   ) as JsonSchemaObject;
+}
+
+/**
+ * Looks `mediaType` up in an OpenAPI `content` map. Media types are
+ * case-insensitive and may carry parameters (RFC 9110, section 8.3.1), so a
+ * spec can declare `application/json` as `Application/JSON` or
+ * `application/json; charset=utf-8`. An exact key wins.
+ */
+/**
+ * Whether `value` is one JSON document: `application/json`, or a media type
+ * whose subtype ends in the `+json` structured suffix (RFC 6838), such as
+ * `application/vnd.api+json`. Parameters are ignored. `application/x-ndjson`
+ * is not one document, so it does not match.
+ */
+export function isJsonMediaType(value: string): boolean {
+  const essence = mediaTypeEssence(value);
+
+  return essence === "application/json" || essence.endsWith("+json");
 }
 
 /**
@@ -587,9 +610,11 @@ function declaresAnnotation(
  *
  * `application/json` wins if a route declares both it and
  * `application/x-www-form-urlencoded` (a fixed preference, not declaration
- * order — the latter isn't a reliable signal). A route whose body is only
- * declared under a content type this module doesn't handle at all (e.g.
- * `multipart/form-data`) reports `unsupportedBodyContentType` instead of
+ * order — the latter isn't a reliable signal). A `+json` media type, such as
+ * `application/vnd.github+json` or `application/json-patch+json`, is JSON too.
+ * A route whose body is only declared under a content type this module
+ * doesn't handle at all (e.g. `multipart/form-data`, `application/x-ndjson`)
+ * reports `unsupportedBodyContentType` instead of
  * silently returning an empty property map — that emptiness is exactly what
  * a real Stripe/Twilio operation (both form-urlencoded-only) looked like
  * before this function read anything but JSON, and it produced a tool with
@@ -620,6 +645,7 @@ function extractBodyProperties(
   sharedDefs: Record<string, OpenApiSchema> | undefined,
 ): {
   bodyEncoding?: "form" | "json";
+  bodyMediaType?: string;
   properties: Map<string, { required: boolean; schema: OpenApiSchema }>;
   unsupportedBodyContentType?: string;
   wholeBodyKey?: string;
@@ -635,7 +661,7 @@ function extractBodyProperties(
     return { properties };
   }
 
-  const json = findMediaType(content, "application/json");
+  const json = findJsonContent(content);
   const form = findMediaType(content, "application/x-www-form-urlencoded");
 
   if (json === undefined && form === undefined) {
@@ -647,12 +673,14 @@ function extractBodyProperties(
   }
 
   const bodyEncoding: "form" | "json" = json === undefined ? "form" : "json";
-  const declaredSchema = bodyEncoding === "json" ? json?.schema : form?.schema;
+  const bodyMediaType = json?.key;
+  const declaredSchema =
+    bodyEncoding === "json" ? json?.mediaType.schema : form?.schema;
 
   if (!declaredSchema) {
     // The content type is declared and supported; it just has no schema
     // (an unconstrained body) — nothing to flatten, but not unsupported.
-    return { bodyEncoding, properties };
+    return { bodyEncoding, bodyMediaType, properties };
   }
 
   const schema =
@@ -702,7 +730,7 @@ function extractBodyProperties(
       });
     }
 
-    return { bodyEncoding, properties };
+    return { bodyEncoding, bodyMediaType, properties };
   }
 
   if (bodyEncoding === "form") {
@@ -719,7 +747,7 @@ function extractBodyProperties(
     schema,
   });
 
-  return { bodyEncoding, properties, wholeBodyKey: "body" };
+  return { bodyEncoding, bodyMediaType, properties, wholeBodyKey: "body" };
 }
 
 /**
@@ -783,11 +811,38 @@ function filterReferencedDefs(
 }
 
 /**
- * Looks `mediaType` up in an OpenAPI `content` map. Media types are
- * case-insensitive and may carry parameters (RFC 9110, section 8.3.1), so a
- * spec can declare `application/json` as `Application/JSON` or
- * `application/json; charset=utf-8`. An exact key wins.
+ * The JSON entry in an OpenAPI `content` map. An exact `application/json`
+ * key wins, then any other spelling of that type, then the first `+json`
+ * type. The key is kept as declared so the request can send it.
  */
+function findJsonContent<TMediaType>(
+  content: Record<string, TMediaType> | undefined,
+): { key: string; mediaType: TMediaType } | undefined {
+  if (!content) {
+    return undefined;
+  }
+
+  if (Object.hasOwn(content, "application/json")) {
+    return { key: "application/json", mediaType: content["application/json"] };
+  }
+
+  const jsonKey = Object.keys(content).find(
+    (candidate) => mediaTypeEssence(candidate) === "application/json",
+  );
+
+  if (jsonKey !== undefined) {
+    return { key: jsonKey, mediaType: content[jsonKey] };
+  }
+
+  const suffixKey = Object.keys(content).find((candidate) =>
+    mediaTypeEssence(candidate).endsWith("+json"),
+  );
+
+  return suffixKey === undefined
+    ? undefined
+    : { key: suffixKey, mediaType: content[suffixKey] };
+}
+
 function findMediaType<TMediaType>(
   content: Record<string, TMediaType> | undefined,
   mediaType: string,
@@ -799,8 +854,7 @@ function findMediaType<TMediaType>(
   const key = Object.hasOwn(content, mediaType)
     ? mediaType
     : Object.keys(content).find(
-        (candidate) =>
-          candidate.split(";")[0].trim().toLowerCase() === mediaType,
+        (candidate) => mediaTypeEssence(candidate) === mediaType,
       );
 
   return key === undefined ? undefined : content[key];
@@ -893,6 +947,10 @@ function isAdvertisedObject(
   }
 
   return sawComposition;
+}
+
+function mediaTypeEssence(value: string): string {
+  return value.split(";")[0].trim().toLowerCase();
 }
 
 function normalizeExclusiveBound(
