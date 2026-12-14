@@ -23,6 +23,13 @@ import {
 } from "./schemas.js";
 import { selectRoutes } from "./selection.js";
 
+// A name that URI template syntax would read cannot be a template variable:
+// `{`, `}`, `,`, `*` and `:` end, split or modify a variable, `=`, `&` and
+// `#` break up the expanded query, a leading operator changes how a path
+// variable expands, and the MCP SDK trims whitespace from names. Other
+// names, such as `api-version` or `page[size]`, expand and match as is.
+const TEMPLATE_SYNTAX = /[\s{},*:=&#]|^[+./;?!@|]/;
+
 /**
  * Converts an OpenAPI 3.x document into an MCP server, one tool (or, with
  * `resources: true`, resource/resource template for an eligible `GET`) per
@@ -91,7 +98,8 @@ export async function fromOpenAPI(
     if (
       options.resources &&
       route.method === "get" &&
-      isEligibleForResource(route, sharedDefs)
+      isEligibleForResource(route, sharedDefs) &&
+      Object.keys(parameterMap).every((key) => !TEMPLATE_SYNTAX.test(key))
     ) {
       const finalName = registerResource(
         server,

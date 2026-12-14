@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { UriTemplate } from "@modelcontextprotocol/sdk/shared/uriTemplate.js";
 import { fileURLToPath } from "node:url";
 import { expect, test, vi } from "vitest";
 
@@ -2167,6 +2168,134 @@ test("resources: true — a generated resource template colliding with an existi
     await returned.stop();
   }
 });
+
+test.each([
+  {
+    expected: "/search?sort%2Corder=red",
+    location: "query",
+    name: "sort,order",
+  },
+  { expected: "/search/red", location: "path", name: "item:id" },
+  { expected: "/search?page+=red", location: "query", name: "page " },
+  { expected: "/search/red", location: "path", name: ".format" },
+])(
+  "keeps $location parameter $name callable with resources enabled",
+  async ({ expected, location, name }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("ok"));
+    const path = location === "path" ? `/search/{${name}}` : "/search";
+    const server = await fromOpenAPI({
+      fetch: fetchImpl,
+      resources: true,
+      spec: {
+        ...WIDGETS_READ_SPEC,
+        paths: {
+          ...WIDGETS_READ_SPEC.paths,
+          [path]: {
+            get: {
+              operationId: "search",
+              parameters: [
+                {
+                  in: location,
+                  name,
+                  required: true,
+                  schema: { type: "string" },
+                },
+              ],
+              responses: { 200: { description: "OK" } },
+            },
+          },
+        },
+      },
+    });
+    const client = await connect(server);
+    try {
+      const { resourceTemplates } = await client.listResourceTemplates();
+      expect(resourceTemplates.map((template) => template.name)).toEqual([
+        "getWidget",
+      ]);
+      const result = await client.callTool({
+        arguments: { [name]: "red" },
+        name: "search",
+      });
+      expect(result.isError).toBeFalsy();
+      expect(fetchImpl).toHaveBeenCalledWith(
+        `https://api.example.com${expected}`,
+        expect.objectContaining({ method: "GET" }),
+      );
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
+test.each([
+  {
+    expected: "/search?api-version=red",
+    location: "query",
+    name: "api-version",
+  },
+  { expected: "/search?%24filter=red", location: "query", name: "$filter" },
+  {
+    expected: "/search?page%5Bsize%5D=red",
+    location: "query",
+    name: "page[size]",
+  },
+  {
+    expected: "/search?StartTime%3C=red",
+    location: "query",
+    name: "StartTime<",
+  },
+  { expected: "/search/red", location: "path", name: "item-id" },
+])(
+  "keeps $location parameter $name in a readable resource template",
+  async ({ expected, location, name }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("ok"));
+    const path = location === "path" ? `/search/{${name}}` : "/search";
+    const server = await fromOpenAPI({
+      fetch: fetchImpl,
+      resources: true,
+      spec: {
+        ...WIDGETS_READ_SPEC,
+        paths: {
+          [path]: {
+            get: {
+              operationId: "search",
+              parameters: [
+                {
+                  in: location,
+                  name,
+                  required: true,
+                  schema: { type: "string" },
+                },
+              ],
+              responses: { 200: { description: "OK" } },
+            },
+          },
+        },
+      },
+    });
+    const client = await connect(server);
+    try {
+      const { resourceTemplates } = await client.listResourceTemplates();
+      expect(resourceTemplates.map((template) => template.name)).toEqual([
+        "search",
+      ]);
+      await client.readResource({
+        uri: new UriTemplate(resourceTemplates[0].uriTemplate).expand({
+          [name]: "red",
+        }),
+      });
+      expect(fetchImpl).toHaveBeenCalledWith(
+        `https://api.example.com${expected}`,
+        expect.objectContaining({ method: "GET" }),
+      );
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
 
 test("resources: true — a GET with a path parameter becomes a resource template, readable end-to-end", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
