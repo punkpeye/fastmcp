@@ -1332,6 +1332,28 @@ test("a spaceDelimited query parameter tolerates a caller passing a scalar inste
   expect(new URL(calledUrl).searchParams.get("ids")).toBe("1");
 });
 
+test.each(["spaceDelimited", "pipeDelimited"] as const)(
+  "an empty %s query array or object is left out, like the form style",
+  async (style) => {
+    for (const value of [[], {}]) {
+      const fetchImpl = vi.fn<typeof fetch>(
+        async () => new Response("{}", { status: 200 }),
+      );
+
+      await executeRequest({
+        args: { ids: value },
+        fetchImpl,
+        parameterMap: { ids: { in: "query", name: "ids", style } },
+        route: route({ method: "get" }),
+        servers: [{ url: "https://api.example.com" }],
+      });
+
+      const [calledUrl] = fetchImpl.mock.calls[0]!;
+      expect(new URL(calledUrl).search).toBe("");
+    }
+  },
+);
+
 test("a nested object form-body property (e.g. Stripe's metadata) bracket-expands instead of JSON-stringifying", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
     async () => new Response("{}", { status: 200 }),
