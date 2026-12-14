@@ -90,4 +90,41 @@ describe("EdgeFastMCP honours the Accept header", () => {
       result: {},
     });
   });
+
+  it("streams the reply when the client weights application/json q=0", async () => {
+    const response = await post(
+      server,
+      { id: 1, jsonrpc: "2.0", method: "ping" },
+      "text/event-stream, application/json;q=0",
+    );
+
+    // RFC 9110 reads q=0 as "not acceptable", so this client asked for the
+    // stream only.
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    expect(frames(await response.text())).toEqual([
+      { id: 1, jsonrpc: "2.0", result: {} },
+    ]);
+  });
+
+  it("refuses a request that weights both media types q=0", async () => {
+    const response = await post(
+      server,
+      { id: 1, jsonrpc: "2.0", method: "ping" },
+      "application/json; q=0.0, text/event-stream; q=0",
+    );
+
+    expect(response.status).toBe(406);
+  });
+
+  it("keeps a media type with a non-zero weight", async () => {
+    const response = await post(
+      server,
+      { id: 1, jsonrpc: "2.0", method: "ping" },
+      "application/json;q=0.5, text/event-stream",
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("application/json");
+  });
 });
