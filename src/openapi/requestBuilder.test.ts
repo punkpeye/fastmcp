@@ -215,6 +215,31 @@ const serverUrlCases: {
       },
     ],
   },
+  {
+    args: {},
+    expected: "https://example.com/v1/pets?q=foo/",
+    label: "a query value that ends in a slash",
+    parameterMap: {},
+    path: "/pets",
+    servers: [{ url: "https://example.com/v1?q=foo/" }],
+  },
+  {
+    args: { limit: "2" },
+    expected: "https://example.com/api/pets?prefix=teams/&limit=2",
+    label: "a trailing path slash and a query value that ends in a slash",
+    parameterMap: { limit: { in: "query", name: "limit" } },
+    path: "/pets",
+    servers: [{ url: "https://example.com/api/?prefix=teams/" }],
+  },
+  {
+    args: {},
+    baseUrlOverride: "https://staging.example.com/search?q=foo/",
+    expected: "https://staging.example.com/search/pets?q=foo/",
+    label: "a baseUrl query value that ends in a slash",
+    parameterMap: {},
+    path: "/pets",
+    servers: [{ url: "https://api.example.com" }],
+  },
 ];
 
 test.each(serverUrlCases)(
