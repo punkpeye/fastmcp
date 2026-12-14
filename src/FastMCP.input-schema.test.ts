@@ -425,6 +425,69 @@ test("closes objects under patternProperties", async () => {
   ).toBe(false);
 });
 
+test("does not close an object that allows unevaluated properties", async () => {
+  const parameters = jsonSchemaAdapter({
+    properties: {
+      meta: {
+        properties: { id: { type: "string" } },
+        type: "object",
+        unevaluatedProperties: { type: "string" },
+      },
+      name: { type: "string" },
+    },
+    required: ["name"],
+    type: "object",
+  });
+  const server = new FastMCP({ name: "Unevaluated", version: "1.0.0" });
+  server.addTool({
+    execute: async (args) => JSON.stringify(args),
+    name: "create",
+    parameters,
+  });
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "unevaluated-client", version: "1.0.0" });
+
+  try {
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+    const advertised = (await client.listTools()).tools[0].inputSchema;
+    const validate = jsonSchemaAdapter(advertised)["~standard"].validate;
+    const stringExtra = { meta: { id: "1", sku: "a" }, name: "lamp" };
+    const numberExtra = { meta: { id: "1", sku: 1 }, name: "lamp" };
+
+    expect((await validate(stringExtra)).issues).toBeUndefined();
+    expect((await validate(numberExtra)).issues).toBeDefined();
+    expect(
+      await client.callTool({ arguments: stringExtra, name: "create" }),
+    ).toMatchObject({
+      content: [{ text: JSON.stringify(stringExtra), type: "text" }],
+    });
+    expect(
+      await client.callTool({ arguments: numberExtra, name: "create" }),
+    ).toMatchObject({ isError: true });
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
+test("unevaluatedProperties false still rejects extra keys", async () => {
+  const schema = await listInputSchema(
+    jsonSchemaAdapter({
+      properties: { name: { type: "string" } },
+      required: ["name"],
+      type: "object",
+      unevaluatedProperties: false,
+    }),
+  );
+
+  expect(acceptsArguments(schema, { name: "lamp" })).toBe(true);
+  expect(acceptsArguments(schema, { extra: "no", name: "lamp" })).toBe(false);
+});
+
 test.each([
   {
     name: "an object inside array items",

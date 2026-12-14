@@ -206,6 +206,27 @@ export function zodOutputSchema(
   return flattenClosedIntersections(jsonSchema);
 }
 
+/**
+ * Whether a schema applies another schema to the same object when one of its
+ * properties is present: `dependentSchemas`, or the schema form of draft-07
+ * `dependencies` (its array form only requires keys).
+ */
+/**
+ * `unevaluatedProperties: false` closes the object. `true` or a schema is the
+ * rule for every other key, and must not be overridden by
+ * `additionalProperties: false`.
+ */
+function allowsUnevaluatedProperties(schema: JsonSchema): boolean {
+  const unevaluated = (schema as Record<string, unknown>).unevaluatedProperties;
+
+  return (
+    unevaluated === true ||
+    (unevaluated !== null &&
+      typeof unevaluated === "object" &&
+      !Array.isArray(unevaluated))
+  );
+}
+
 /** Merges the closed object operands of `allOf` into the object they describe. */
 function flattenClosedIntersections(node: Record<string, unknown>): JsonSchema {
   const next: Record<string, unknown> = { ...node };
@@ -269,11 +290,6 @@ function flattenClosedIntersections(node: Record<string, unknown>): JsonSchema {
   return mergeClosedOperands(next);
 }
 
-/**
- * Whether a schema applies another schema to the same object when one of its
- * properties is present: `dependentSchemas`, or the schema form of draft-07
- * `dependencies` (its array form only requires keys).
- */
 function hasDependentSchema(schema: JsonSchema): boolean {
   return ["dependencies", "dependentSchemas"].some((keyword) => {
     const dependencies = (schema as Record<string, unknown>)[keyword];
@@ -384,6 +400,9 @@ function strictSchemaNode(
     hasConditional ||
     hasDependentSchema(schema),
   );
+  // `additionalProperties: false` is checked before `unevaluatedProperties`,
+  // so adding it would reject keys that keyword is there to accept.
+  const keepsUnevaluatedProperties = allowsUnevaluatedProperties(schema);
   const isObjectSchema = nested
     ? schema.type === "object"
     : schema.type === undefined || schema.type === "object";
@@ -402,6 +421,7 @@ function strictSchemaNode(
     !hasComposition &&
     isObjectSchema &&
     !keepsAdditionalProperties &&
+    !keepsUnevaluatedProperties &&
     (!preserve || additionalProperties === undefined);
 
   const next: Record<string, unknown> = {
@@ -420,8 +440,10 @@ function strictSchemaNode(
 
   // Value positions hold ordinary object occurrences, so their nested objects
   // are closed like any property. Matching positions (`if`, `not`, `contains`,
-  // `propertyNames`, `unevaluated*`) stay as declared: closing them would
-  // change what the constraint matches. `$defs` and `definitions` are also
+  // `propertyNames`) stay as declared: closing them would change what the
+  // constraint matches. A schema-valued `unevaluatedProperties` is a value
+  // schema, like `additionalProperties`: ordinary objects inside it are
+  // closed, and the keyword itself is left in place. `$defs` and `definitions` are also
   // left alone: a definition may be referenced from a composition operand,
   // which must keep its own `additionalProperties` to accept keys declared by
   // sibling branches.
@@ -452,6 +474,17 @@ function strictSchemaNode(
   if (isSchemaRecord(next.additionalProperties)) {
     next.additionalProperties = strictSchemaNode(
       next.additionalProperties,
+      true,
+      false,
+      true,
+    );
+  }
+
+  const unevaluatedProperties = (schema as Record<string, unknown>)
+    .unevaluatedProperties;
+  if (isSchemaRecord(unevaluatedProperties)) {
+    next.unevaluatedProperties = strictSchemaNode(
+      unevaluatedProperties,
       true,
       false,
       true,
