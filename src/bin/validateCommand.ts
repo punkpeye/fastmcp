@@ -213,6 +213,8 @@ export const buildStructureCheckCommand = (
  * every `Error` having them.
  */
 type CommandOutputStreams = {
+  originalMessage?: unknown;
+  signal?: unknown;
   stderr?: unknown;
   stdout?: unknown;
 };
@@ -233,6 +235,11 @@ const hasOutputStreams = (
  *
  * An error that did not come from a command at all — the throwaway tsconfig
  * could not be written, say — is reported by its message.
+ *
+ * A command that printed nothing either never started (`npx` itself is not on
+ * PATH, so spawning it fails with ENOENT and both streams are empty) or was
+ * killed by a signal. Both are reported by their cause, so the caller does not
+ * print a bare "failed" line with no reason.
  */
 export const formatCommandFailure = (error: unknown): string => {
   if (!(error instanceof Error)) {
@@ -246,7 +253,21 @@ export const formatCommandFailure = (error: unknown): string => {
   const collect = (value: unknown): string =>
     typeof value === "string" ? value.trim() : "";
 
-  return [collect(error.stderr), collect(error.stdout)]
+  const output = [collect(error.stderr), collect(error.stdout)]
     .filter(Boolean)
     .join("\n");
+
+  if (output) {
+    return output;
+  }
+
+  if (typeof error.originalMessage === "string" && error.originalMessage) {
+    return error.originalMessage;
+  }
+
+  if (typeof error.signal === "string") {
+    return `Command was killed with ${error.signal}`;
+  }
+
+  return "";
 };
