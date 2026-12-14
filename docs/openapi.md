@@ -78,7 +78,7 @@ const server = await fromOpenAPI({
 A `GET` stays a tool instead — even with `resources: true` — when:
 
 - it has any `header` or `cookie` parameter (these can't be expressed in a resource URI, and resource reads have no per-call side channel for them), or
-- a path or query parameter's MCP input name (after any collision suffix) cannot be used verbatim as an [RFC 6570 variable name](https://www.rfc-editor.org/rfc/rfc6570#section-2.3), for example `page[size]` or `sort,order`, or
+- a path or query parameter's MCP input name (after any collision suffix) contains URI template syntax: whitespace, `{`, `}`, `,`, `*`, `:`, `=`, `&` or `#`, or a leading `+`, `.`, `/`, `;`, `?`, `!`, `@` or `|` (for example `sort,order` or `item:id`; names such as `api-version` or `page[size]` stay in the template), or
 - any of its path/query parameters is array-typed, including component schema references and nullable arrays (OpenAPI's array query serialization and RFC 6570's don't match), or
 - any of its path/query parameters is object-typed, including component schema references and nullable objects (the URI template parser does not preserve the object shape needed for OpenAPI serialization), or
 - any of its path/query parameters is declared with `content` instead of `schema` (the URI template parser cannot rebuild the JSON value such a parameter is sent as).

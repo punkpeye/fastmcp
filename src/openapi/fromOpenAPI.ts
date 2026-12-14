@@ -23,10 +23,12 @@ import {
 } from "./schemas.js";
 import { selectRoutes } from "./selection.js";
 
-// RFC 6570 §2.3: a variable name is made of dot-separated groups of
-// letters, digits, underscores or percent-encoded octets.
-const TEMPLATE_VARIABLE_NAME =
-  /^(?:[a-z0-9_]|%[a-f0-9]{2})+(?:\.(?:[a-z0-9_]|%[a-f0-9]{2})+)*$/i;
+// A name that URI template syntax would read cannot be a template variable:
+// `{`, `}`, `,`, `*` and `:` end, split or modify a variable, `=`, `&` and
+// `#` break up the expanded query, a leading operator changes how a path
+// variable expands, and the MCP SDK trims whitespace from names. Other
+// names, such as `api-version` or `page[size]`, expand and match as is.
+const TEMPLATE_SYNTAX = /[\s{},*:=&#]|^[+./;?!@|]/;
 
 /**
  * Converts an OpenAPI 3.x document into an MCP server, one tool (or, with
@@ -97,7 +99,7 @@ export async function fromOpenAPI(
       options.resources &&
       route.method === "get" &&
       isEligibleForResource(route, sharedDefs) &&
-      Object.keys(parameterMap).every((key) => TEMPLATE_VARIABLE_NAME.test(key))
+      Object.keys(parameterMap).every((key) => !TEMPLATE_SYNTAX.test(key))
     ) {
       const finalName = registerResource(
         server,
