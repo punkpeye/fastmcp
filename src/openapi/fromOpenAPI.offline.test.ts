@@ -1118,6 +1118,55 @@ test.each([
   },
 );
 
+test("a JSON request body with not rejects the forbidden combination before the request", async () => {
+  const spec = structuredClone(WIDGETS_SPEC);
+  const media: { schema: Record<string, unknown> } =
+    spec.paths["/widgets"].post.requestBody.content["application/json"];
+  media.schema = {
+    not: { required: ["email", "username"] },
+    properties: {
+      email: { type: "string" },
+      username: { type: "string" },
+    },
+    type: "object",
+  };
+
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+  const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+  const client = await connect(server);
+  try {
+    const { tools } = await client.listTools();
+    expect(tools[0].inputSchema.properties).toEqual({
+      body: expect.objectContaining({
+        not: { required: ["email", "username"] },
+      }),
+    });
+
+    const rejected = await client.callTool({
+      arguments: { body: { email: "a@b.c", username: "a" } },
+      name: "createWidget",
+    });
+    expect(rejected.isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const result = await client.callTool({
+      arguments: { body: { username: "a" } },
+      name: "createWidget",
+    });
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://api.example.com/widgets",
+      expect.objectContaining({
+        body: JSON.stringify({ username: "a" }),
+        method: "POST",
+      }),
+    );
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
 test.each([
   {
     dependentSchemas: {
