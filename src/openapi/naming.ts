@@ -63,7 +63,9 @@ export function uniqueName(
     return base;
   }
 
-  const stem = base.slice(0, MAX_BASE_LENGTH);
+  // Truncation can land right after an underscore; drop it so the suffix
+  // does not produce a doubled one ("foo__2").
+  const stem = base.slice(0, MAX_BASE_LENGTH).replace(/_+$/, "");
   let suffix = 1;
   let candidate = base;
 
@@ -95,7 +97,10 @@ function slugify(value: string): string {
     .replace(/[^a-zA-Z0-9_]+/g, "_")
     .replace(/_+/g, "_")
     .replace(/^_|_$/g, "")
-    .slice(0, MAX_BASE_LENGTH);
+    .slice(0, MAX_BASE_LENGTH)
+    // The cap can cut right after a separator, leaving a trailing
+    // underscore the strip above already ran too early to catch.
+    .replace(/_+$/, "");
 
   return slug || "operation";
 }
