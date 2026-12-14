@@ -1342,6 +1342,62 @@ test("unevaluatedProperties false still flattens a JSON object", async () => {
   }
 });
 
+test("a flattened JSON body keeps unevaluatedProperties on a nested object", async () => {
+  const spec = structuredClone(WIDGETS_SPEC);
+  spec.openapi = "3.1.0";
+  const media: { schema: Record<string, unknown> } =
+    spec.paths["/widgets"].post.requestBody.content["application/json"];
+  media.schema = {
+    properties: {
+      meta: {
+        properties: { id: { type: "string" } },
+        type: "object",
+        unevaluatedProperties: { type: "string" },
+      },
+      name: { type: "string" },
+    },
+    required: ["name"],
+    type: "object",
+  };
+
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+  const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+  const client = await connect(server);
+  try {
+    const { tools } = await client.listTools();
+    const advertised = jsonSchemaAdapter(tools[0].inputSchema)["~standard"];
+    const valid = { meta: { id: "1", sku: "a" }, name: "lamp" };
+    const invalid = { meta: { id: "1", sku: 1 }, name: "lamp" };
+
+    expect((await advertised.validate(valid)).issues).toBeUndefined();
+    expect((await advertised.validate(invalid)).issues).toBeDefined();
+
+    const result = await client.callTool({
+      arguments: valid,
+      name: "createWidget",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://api.example.com/widgets",
+      expect.objectContaining({
+        body: JSON.stringify(valid),
+        method: "POST",
+      }),
+    );
+
+    fetchImpl.mockClear();
+    const rejected = await client.callTool({
+      arguments: invalid,
+      name: "createWidget",
+    });
+    expect(rejected.isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
 test.each([
   { emptyProperties: false, required: false },
   { emptyProperties: false, required: true },
