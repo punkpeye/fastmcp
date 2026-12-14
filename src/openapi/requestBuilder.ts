@@ -585,8 +585,7 @@ async function fetchResponse(
 
   assertNoSubstitutedDotSegments(options.route, path);
 
-  const url = new URL(baseUrl.replace(/\/$/, "") + path);
-  url.search = queryParts.join("&");
+  const url = requestUrl(baseUrl, path, queryParts.join("&"));
 
   let body: string | undefined;
 
@@ -670,6 +669,26 @@ async function readTextResponse(
   }
 
   return { text };
+}
+
+/**
+ * Appends an OpenAPI path to a resolved server URL. The path joins the URL's
+ * path: concatenating it onto the whole string lets a query or fragment
+ * swallow the operation. The server's query is kept and combined with the
+ * operation query. A fragment is not part of the request.
+ */
+function requestUrl(baseUrl: string, path: string, query: string): URL {
+  const url = new URL(baseUrl);
+  url.hash = "";
+  const pathname = url.pathname.replace(/\/$/, "");
+  url.pathname = `${pathname}${path}`;
+
+  if (query) {
+    const existing = url.search.replace(/^\?/, "");
+    url.search = existing ? `${existing}&${query}` : query;
+  }
+
+  return url;
 }
 
 async function resolveHeaders(

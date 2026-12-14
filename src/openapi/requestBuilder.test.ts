@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 
-import type { HttpRoute } from "./types.js";
+import type { ParameterMapping } from "./schemas.js";
+import type { HttpRoute, OpenApiServer } from "./types.js";
 
 import { executeRequest, resolveBaseUrl } from "./requestBuilder.js";
 
@@ -134,6 +135,105 @@ test("no servers entry, origin, or baseUrl throws", () => {
     /has no `servers` entry/,
   );
 });
+
+const serverUrlCases: {
+  args: Record<string, unknown>;
+  baseUrlOverride?: string;
+  expected: string;
+  label: string;
+  parameterMap: Record<string, ParameterMapping>;
+  path: string;
+  servers: OpenApiServer[];
+}[] = [
+  {
+    args: { name: "prod", top: 5 },
+    expected:
+      "https://management.azure.com/subscriptions/abc/resourceGroups/prod?api-version=2021-04-01&top=5",
+    label: "a server query",
+    parameterMap: {
+      name: { in: "path", name: "name" },
+      top: { in: "query", name: "top" },
+    },
+    path: "/resourceGroups/{name}",
+    servers: [
+      {
+        url: "https://management.azure.com/subscriptions/abc?api-version=2021-04-01",
+      },
+    ],
+  },
+  {
+    args: {},
+    expected: "https://api.example.com/v1/pets?x=1",
+    label: "a server query and no operation query",
+    parameterMap: {},
+    path: "/pets",
+    servers: [{ url: "https://api.example.com/v1?x=1" }],
+  },
+  {
+    args: { q: "1" },
+    expected: "https://api.example.com/v1/pets?q=1",
+    label: "a fragment",
+    parameterMap: { q: { in: "query", name: "q" } },
+    path: "/pets",
+    servers: [{ url: "https://api.example.com/v1#frag" }],
+  },
+  {
+    args: {},
+    baseUrlOverride: "https://staging.example.com/v2?api-version=1",
+    expected: "https://staging.example.com/v2/pets?api-version=1",
+    label: "a baseUrl query",
+    parameterMap: {},
+    path: "/pets",
+    servers: [{ url: "https://api.example.com" }],
+  },
+  {
+    args: { id: "{id}" },
+    expected: "https://example.com/v1/files/%7Bid%7D?x=1",
+    label: "an encoded path parameter",
+    parameterMap: { id: { in: "path", name: "id" } },
+    path: "/files/{id}",
+    servers: [{ url: "https://example.com/v1?x=1" }],
+  },
+  {
+    args: {},
+    expected: "https://user:p%40ss@example.com/v1/pets?x=1",
+    label: "userinfo",
+    parameterMap: {},
+    path: "/pets",
+    servers: [{ url: "https://user:p%40ss@example.com/v1?x=1" }],
+  },
+  {
+    args: {},
+    expected: "https://example.com/v1/pets?api-version=1",
+    label: "a server variable that supplies the query",
+    parameterMap: {},
+    path: "/pets",
+    servers: [
+      {
+        url: "https://example.com/{root}",
+        variables: { root: { default: "v1?api-version=1" } },
+      },
+    ],
+  },
+];
+
+test.each(serverUrlCases)(
+  "appends the operation path when the server URL has $label",
+  async ({ args, baseUrlOverride, expected, parameterMap, path, servers }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("ok"));
+
+    await executeRequest({
+      args,
+      baseUrlOverride,
+      fetchImpl,
+      parameterMap,
+      route: route({ path }),
+      servers,
+    });
+
+    expect(fetchImpl.mock.calls[0][0]).toBe(expected);
+  },
+);
 
 function route(overrides: Partial<HttpRoute>): HttpRoute {
   return {

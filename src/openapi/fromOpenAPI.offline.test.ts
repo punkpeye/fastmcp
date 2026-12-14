@@ -3181,6 +3181,48 @@ test("does not rescan a server variable default for other placeholders when call
   }
 });
 
+test("keeps a server URL query when calling a tool", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      ...WIDGETS_SPEC,
+      paths: {
+        "/widgets": {
+          get: {
+            operationId: "listWidgets",
+            parameters: [
+              { in: "query", name: "top", schema: { type: "integer" } },
+            ],
+            responses: { 200: { description: "OK" } },
+          },
+        },
+      },
+      servers: [
+        {
+          url: "https://management.azure.com/subscriptions/abc?api-version=2021-04-01",
+        },
+      ],
+    },
+  });
+  const client = await connect(server);
+  try {
+    const result = await client.callTool({
+      arguments: { top: 5 },
+      name: "listWidgets",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://management.azure.com/subscriptions/abc/widgets?api-version=2021-04-01&top=5",
+      expect.objectContaining({ method: "GET" }),
+    );
+  } finally {
+    await server.sessions[0]?.close();
+    await client.close();
+    await server.stop();
+  }
+});
+
 test.each(["3.0.3", "3.1.0"])(
   "a $ref to a component name that needs a JSON Pointer escape keeps the component in OpenAPI %s",
   async (openapi) => {
