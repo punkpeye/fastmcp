@@ -207,11 +207,6 @@ export function zodOutputSchema(
 }
 
 /**
- * Whether a schema applies another schema to the same object when one of its
- * properties is present: `dependentSchemas`, or the schema form of draft-07
- * `dependencies` (its array form only requires keys).
- */
-/**
  * `unevaluatedProperties: false` closes the object. `true` or a schema is the
  * rule for every other key, and must not be overridden by
  * `additionalProperties: false`.
@@ -290,6 +285,11 @@ function flattenClosedIntersections(node: Record<string, unknown>): JsonSchema {
   return mergeClosedOperands(next);
 }
 
+/**
+ * Whether a schema applies another schema to the same object when one of its
+ * properties is present: `dependentSchemas`, or the schema form of draft-07
+ * `dependencies` (its array form only requires keys).
+ */
 function hasDependentSchema(schema: JsonSchema): boolean {
   return ["dependencies", "dependentSchemas"].some((keyword) => {
     const dependencies = (schema as Record<string, unknown>)[keyword];
@@ -439,13 +439,12 @@ function strictSchemaNode(
   }
 
   // Value positions hold ordinary object occurrences, so their nested objects
-  // are closed like any property. Matching positions (`if`, `not`, `contains`,
-  // `propertyNames`) stay as declared: closing them would change what the
-  // constraint matches. A schema-valued `unevaluatedProperties` is a value
-  // schema, like `additionalProperties`: ordinary objects inside it are
-  // closed, and the keyword itself is left in place. `$defs` and `definitions` are also
-  // left alone: a definition may be referenced from a composition operand,
-  // which must keep its own `additionalProperties` to accept keys declared by
+  // are closed like any property. A schema-valued `unevaluatedProperties` is
+  // one, like `additionalProperties`. Matching positions (`if`, `not`,
+  // `contains`, `propertyNames`) stay as declared: closing them would change
+  // what the constraint matches. `$defs` and `definitions` are also left
+  // alone: a definition may be referenced from a composition operand, which
+  // must keep its own `additionalProperties` to accept keys declared by
   // sibling branches.
   for (const keyword of ["items", "additionalItems", "prefixItems"] as const) {
     const child = (schema as Record<string, unknown>)[keyword];
