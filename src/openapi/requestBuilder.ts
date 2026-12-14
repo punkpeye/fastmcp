@@ -85,14 +85,14 @@ export function resolveBaseUrl(
   overrideUrl: string | undefined,
 ): string {
   if (overrideUrl) {
-    return overrideUrl.replace(/\/$/, "");
+    return stripTrailingPathSlash(overrideUrl);
   }
 
   const server = servers?.[0];
 
   if (!server) {
     if (origin) {
-      return new URL("/", origin).toString().replace(/\/$/, "");
+      return stripTrailingPathSlash(new URL("/", origin).toString());
     }
 
     throw new Error(
@@ -112,7 +112,7 @@ export function resolveBaseUrl(
   );
 
   try {
-    return new URL(url).toString().replace(/\/$/, "");
+    return stripTrailingPathSlash(new URL(url).toString());
   } catch {
     if (!origin) {
       throw new Error(
@@ -120,7 +120,7 @@ export function resolveBaseUrl(
       );
     }
 
-    return new URL(url, origin).toString().replace(/\/$/, "");
+    return stripTrailingPathSlash(new URL(url, origin).toString());
   }
 }
 
@@ -785,6 +785,34 @@ function serializeQuery(
       return `${name}=${expanded}`;
     })
     .join("&");
+}
+
+/**
+ * Drops one trailing slash from the URL path so an operation path can be
+ * appended. A slash at the end of the query is part of that value: stripping
+ * the whole string would turn `?q=foo/` into `?q=foo`. A root URL
+ * (`https://host/`) still loses its slash; one with a query does not.
+ */
+function stripTrailingPathSlash(value: string): string {
+  let url: URL;
+
+  try {
+    url = new URL(value);
+  } catch {
+    return value.endsWith("/") ? value.slice(0, -1) : value;
+  }
+
+  if (url.pathname.length > 1 && url.pathname.endsWith("/")) {
+    url.pathname = url.pathname.slice(0, -1);
+  }
+
+  const serialized = url.toString();
+
+  if (url.pathname === "/" && url.search === "" && url.hash === "") {
+    return serialized.replace(/\/$/, "");
+  }
+
+  return serialized;
 }
 
 /**
