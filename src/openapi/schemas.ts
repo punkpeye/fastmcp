@@ -51,16 +51,6 @@ export const DATA_KEYS = new Set([
  */
 const STRIP_KEYS = new Set(["example", "examples"]);
 
-/**
- * Canonical request body content types this module flattens and encodes.
- * `application/json` wins when a route declares both. A media type with a
- * `+json` structured suffix is JSON too — see `isJsonMediaType`.
- */
-export const SUPPORTED_BODY_CONTENT_TYPES = [
-  "application/json",
-  "application/x-www-form-urlencoded",
-] as const;
-
 export interface FlatSchemaResult {
   /** How the request body (if any properties were extracted) must be serialized. */
   bodyEncoding?: "form" | "json";
@@ -438,21 +428,19 @@ export function buildOutputSchema(
 }
 
 /**
- * Looks `mediaType` up in an OpenAPI `content` map. Media types are
- * case-insensitive and may carry parameters (RFC 9110, section 8.3.1), so a
- * spec can declare `application/json` as `Application/JSON` or
- * `application/json; charset=utf-8`. An exact key wins.
- */
-/**
  * Whether `value` is one JSON document: `application/json`, or a media type
  * whose subtype ends in the `+json` structured suffix (RFC 6838), such as
  * `application/vnd.api+json`. Parameters are ignored. `application/x-ndjson`
- * is not one document, so it does not match.
+ * is not one document, and a range such as `application/*+json` is not a type
+ * a request can send, so neither matches.
  */
 export function isJsonMediaType(value: string): boolean {
   const essence = mediaTypeEssence(value);
 
-  return essence === "application/json" || essence.endsWith("+json");
+  return (
+    essence === "application/json" ||
+    (essence.endsWith("+json") && !essence.includes("*"))
+  );
 }
 
 /**
@@ -834,15 +822,19 @@ function findJsonContent<TMediaType>(
     return { key: jsonKey, mediaType: content[jsonKey] };
   }
 
-  const suffixKey = Object.keys(content).find((candidate) =>
-    mediaTypeEssence(candidate).endsWith("+json"),
-  );
+  const suffixKey = Object.keys(content).find(isJsonMediaType);
 
   return suffixKey === undefined
     ? undefined
     : { key: suffixKey, mediaType: content[suffixKey] };
 }
 
+/**
+ * Looks `mediaType` up in an OpenAPI `content` map. Media types are
+ * case-insensitive and may carry parameters (RFC 9110, section 8.3.1), so a
+ * spec can declare `application/json` as `Application/JSON` or
+ * `application/json; charset=utf-8`. An exact key wins.
+ */
 function findMediaType<TMediaType>(
   content: Record<string, TMediaType> | undefined,
   mediaType: string,

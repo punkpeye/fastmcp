@@ -930,21 +930,22 @@ test("a JSON Patch array body stays one JSON value instead of being skipped", ()
   expect(flatSchema.required).toEqual(["body"]);
 });
 
-test.each(["application/octet-stream", "application/x-ndjson"])(
-  "%s is still skipped",
-  (contentType) => {
-    const { unsupportedBodyContentType } = buildFlatSchema(
-      route({
-        requestBody: {
-          content: { [contentType]: { schema: { type: "string" } } },
-        },
-      }),
-      undefined,
-    );
+test.each([
+  "application/octet-stream",
+  "application/x-ndjson",
+  "application/*+json",
+])("%s is still skipped", (contentType) => {
+  const { unsupportedBodyContentType } = buildFlatSchema(
+    route({
+      requestBody: {
+        content: { [contentType]: { schema: { type: "string" } } },
+      },
+    }),
+    undefined,
+  );
 
-    expect(unsupportedBodyContentType).toBe(contentType);
-  },
-);
+  expect(unsupportedBodyContentType).toBe(contentType);
+});
 
 test("a success response declared only as a +json media type is an object output schema", () => {
   const schema = buildOutputSchema(
