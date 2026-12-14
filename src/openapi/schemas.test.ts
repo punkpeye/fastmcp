@@ -335,6 +335,55 @@ test.each(["allOf", "anyOf", "oneOf"])(
   },
 );
 
+test("a JSON body with not keeps that constraint on the whole body", () => {
+  const schema = {
+    not: { required: ["email", "username"] },
+    properties: {
+      email: { type: "string" },
+      username: { type: "string" },
+    },
+    type: "object",
+  };
+  const { flatSchema, parameterMap, wholeBodyKey } = buildFlatSchema(
+    route({
+      requestBody: {
+        content: { "application/json": { schema } },
+        required: true,
+      },
+    }),
+    undefined,
+  );
+
+  expect(wholeBodyKey).toBe("body");
+  expect(flatSchema.properties).toEqual({ body: schema });
+  expect(flatSchema.required).toEqual(["body"]);
+  expect(parameterMap).toEqual({ body: { in: "body", name: "body" } });
+});
+
+test("not inside a JSON body property does not change flattening", () => {
+  const field = { not: { const: "admin" }, type: "string" };
+  const { flatSchema, wholeBodyKey } = buildFlatSchema(
+    route({
+      requestBody: {
+        content: {
+          "application/json": {
+            schema: {
+              properties: { role: field },
+              required: ["role"],
+              type: "object",
+            },
+          },
+        },
+        required: true,
+      },
+    }),
+    undefined,
+  );
+
+  expect(wholeBodyKey).toBeUndefined();
+  expect(flatSchema.properties).toEqual({ role: field });
+});
+
 test.each([true, { type: "string" }])(
   "a JSON body with named and additional properties keeps the whole body: %j",
   (additionalProperties) => {

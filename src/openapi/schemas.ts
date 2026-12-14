@@ -667,7 +667,7 @@ function extractBodyProperties(
   // constraints, explicitly allowed extra fields, or the keys a condition or
   // dependent schema declares. Keep the whole JSON body. OpenAPI 3.0 writes
   // those dependencies as `dependencies`; 3.1 also uses `dependentRequired`
-  // and `unevaluatedProperties`.
+  // and `unevaluatedProperties`. A `not` schema applies to the same object.
   const wholeJsonBody =
     bodyEncoding === "json" &&
     (["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key])) ||
@@ -677,6 +677,7 @@ function extractBodyProperties(
       hasSchemaMap(schema.dependentSchemas) ||
       allowsUnevaluatedProperties(schema) ||
       schema.if !== undefined ||
+      schema.not !== undefined ||
       schema.additionalProperties === true ||
       (schema.additionalProperties !== null &&
         typeof schema.additionalProperties === "object"));
