@@ -1295,6 +1295,52 @@ test.each([true, false, undefined])(
   },
 );
 
+test("annotations inside allOf count, and a oneOf branch does not", () => {
+  const document: BundledOpenApiDocument = {
+    components: {
+      schemas: {
+        Id: { readOnly: true, type: "integer" },
+        Secret: { allOf: [{ $ref: "#/components/schemas/SecretText" }] },
+        SecretText: { type: "string", writeOnly: true },
+      },
+    },
+    openapi: "3.0.3",
+  };
+  const sharedDefs = buildSharedDefs(document);
+  const body = {
+    properties: {
+      id: { allOf: [{ $ref: "#/components/schemas/Id" }] },
+      name: { type: "string" },
+      password: { allOf: [{ $ref: "#/components/schemas/Secret" }] },
+      token: {
+        oneOf: [{ type: "string", writeOnly: true }, { type: "string" }],
+      },
+    },
+    required: ["id", "name", "password", "token"],
+    type: "object",
+  };
+  const { flatSchema } = buildFlatSchema(
+    route({
+      requestBody: {
+        content: { "application/json": { schema: body } },
+        required: true,
+      },
+    }),
+    sharedDefs,
+  );
+  const outputSchema = buildOutputSchema(
+    route({
+      responses: {
+        "200": { content: { "application/json": { schema: body } } },
+      },
+    }),
+    sharedDefs,
+  );
+
+  expect(flatSchema.required).toEqual(["name", "password", "token"]);
+  expect(outputSchema?.required).toEqual(["id", "name", "token"]);
+});
+
 test("buildOutputSchema omits required when every required property is write-only", () => {
   const schema = buildOutputSchema(
     route({

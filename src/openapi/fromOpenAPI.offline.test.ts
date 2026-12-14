@@ -3918,6 +3918,102 @@ test("a property that references a component keeps its readOnly and writeOnly an
   }
 });
 
+test("readOnly and writeOnly annotations inside allOf are not required on the wrong side", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () =>
+      new Response(JSON.stringify({ id: 7, name: "ada" }), {
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      components: {
+        schemas: {
+          Id: { readOnly: true, type: "integer" },
+          Secret: { type: "string", writeOnly: true },
+        },
+      },
+      info: { title: "Accounts API", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/accounts": {
+          post: {
+            operationId: "createAccount",
+            requestBody: {
+              content: {
+                "application/json": {
+                  schema: {
+                    properties: {
+                      id: { allOf: [{ $ref: "#/components/schemas/Id" }] },
+                      name: { type: "string" },
+                      password: {
+                        allOf: [{ $ref: "#/components/schemas/Secret" }],
+                      },
+                    },
+                    required: ["id", "name", "password"],
+                    type: "object",
+                  },
+                },
+              },
+              required: true,
+            },
+            responses: {
+              201: {
+                content: {
+                  "application/json": {
+                    schema: {
+                      properties: {
+                        id: { allOf: [{ $ref: "#/components/schemas/Id" }] },
+                        name: { type: "string" },
+                        password: {
+                          allOf: [{ $ref: "#/components/schemas/Secret" }],
+                        },
+                      },
+                      required: ["id", "name", "password"],
+                      type: "object",
+                    },
+                  },
+                },
+                description: "Created",
+              },
+            },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    const { tools } = await client.listTools();
+    const tool = tools.find((candidate) => candidate.name === "createAccount");
+    expect(tool?.inputSchema.required).toEqual(["name", "password"]);
+    expect(tool?.outputSchema?.required).toEqual(["id", "name"]);
+
+    const missingPassword = await client.callTool({
+      arguments: { name: "ada" },
+      name: "createAccount",
+    });
+    expect(missingPassword.isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const result = await client.callTool({
+      arguments: { name: "ada", password: "secret" },
+      name: "createAccount",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({ id: 7, name: "ada" });
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ name: "ada", password: "secret" }),
+    );
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
 test("a query parameter declared with application/json content is advertised as that object and sent as one JSON value", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
     async () =>

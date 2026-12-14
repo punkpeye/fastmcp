@@ -507,40 +507,62 @@ function componentSchemaName(ref: string): string | undefined {
  * Whether a property schema is marked `readOnly`/`writeOnly: true`. The
  * annotation can sit on a `$ref`'d component rather than on the property
  * itself: a spec that shares a field like `id` or `createdAt` writes it once,
- * on the definition, and every request and response schema points at it. Such
- * a property is left out of a `required` list it does not belong in only if
- * the reference is followed, which is what this does.
+ * on the definition, and every request and response schema points at it.
+ * Generated specs also wrap that reference in `allOf`. A branch that carries
+ * the annotation makes the composed schema carry it too, because every
+ * `allOf` branch applies. `oneOf` and `anyOf` do not: another branch can
+ * still be readable or writable. Such a property is left out of a `required`
+ * list it does not belong in only if the reference and those branches are
+ * followed, which is what this does.
  */
 function declaresAnnotation(
   schema: OpenApiSchema | undefined,
   annotation: "readOnly" | "writeOnly",
   sharedDefs: Record<string, OpenApiSchema> | undefined,
+  seen = new Set<string>(),
 ): boolean {
-  const seen = new Set<string>();
-  let current = schema;
-
-  while (current) {
-    if (current[annotation] === true) {
-      return true;
-    }
-
-    const ref = current.$ref;
-
-    if (typeof ref !== "string") {
-      return false;
-    }
-
-    const name = componentSchemaName(ref);
-
-    if (name === undefined || seen.has(name)) {
-      return false;
-    }
-
-    seen.add(name);
-    current = sharedDefs?.[name];
+  if (!schema) {
+    return false;
   }
 
-  return false;
+  if (schema[annotation] === true) {
+    return true;
+  }
+
+  if (typeof schema.$ref === "string") {
+    const name = componentSchemaName(schema.$ref);
+    const target = name === undefined ? undefined : sharedDefs?.[name];
+
+    if (name !== undefined && target !== undefined && !seen.has(name)) {
+      seen.add(name);
+
+      try {
+        if (declaresAnnotation(target, annotation, sharedDefs, seen)) {
+          return true;
+        }
+      } finally {
+        seen.delete(name);
+      }
+    }
+  }
+
+  const branches = schema.allOf;
+
+  return (
+    Array.isArray(branches) &&
+    branches.some(
+      (branch) =>
+        branch !== null &&
+        typeof branch === "object" &&
+        !Array.isArray(branch) &&
+        declaresAnnotation(
+          branch as OpenApiSchema,
+          annotation,
+          sharedDefs,
+          seen,
+        ),
+    )
+  );
 }
 
 /**
