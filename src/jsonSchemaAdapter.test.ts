@@ -653,13 +653,121 @@ test("accepts a referenced schema whose required array repeats a name", async ()
 test("keeps const and enum values as declared", async () => {
   const value = { type: ["a", "a"] };
   const schema = jsonSchemaAdapter({
-    properties: { one: { const: value }, some: { enum: [value] } },
+    properties: {
+      default: { const: value },
+      one: { const: value },
+      some: { enum: [value] },
+    },
     type: "object",
   });
 
   expect(
-    (await schema["~standard"].validate({ one: value, some: value })).issues,
+    (
+      await schema["~standard"].validate({
+        default: value,
+        one: value,
+        some: value,
+      })
+    ).issues,
   ).toBeUndefined();
+});
+
+test("folds repeated type and required members inside properties and $defs named after data keywords", async () => {
+  const schema = jsonSchemaAdapter({
+    $defs: {
+      default: {
+        properties: { id: { type: "string" } },
+        required: ["id", "id"],
+        type: "object",
+      },
+    },
+    properties: {
+      const: { type: ["string", "null", "null"] },
+      default: { type: ["boolean", "null", "null"] },
+      enum: {
+        properties: { name: { type: "string" } },
+        required: ["name", "name"],
+        type: "object",
+      },
+      examples: { $ref: "#/$defs/default" },
+    },
+    type: "object",
+  });
+
+  expect(
+    (
+      await schema["~standard"].validate({
+        const: null,
+        default: true,
+        enum: { name: "x" },
+        examples: { id: "1" },
+      })
+    ).issues,
+  ).toBeUndefined();
+  expect(
+    (await schema["~standard"].validate({ default: "yes" })).issues,
+  ).toEqual([expect.objectContaining({ path: ["default"] })]);
+  expect((await schema["~standard"].validate({ enum: {} })).issues).toEqual([
+    expect.objectContaining({ path: ["enum", "name"] }),
+  ]);
+  expect((await schema["~standard"].validate({ examples: {} })).issues).toEqual(
+    [expect.objectContaining({ path: ["examples", "id"] })],
+  );
+});
+
+test("folds repeated members in dependentRequired and draft-07 dependencies", async () => {
+  const draft2020 = jsonSchemaAdapter({
+    dependentRequired: {
+      card: ["cvc", "cvc"],
+      default: ["label", "label"],
+    },
+    properties: {
+      card: { type: "string" },
+      cvc: { type: "string" },
+      default: { type: "boolean" },
+      label: { type: "string" },
+    },
+    type: "object",
+  });
+
+  expect(
+    (await draft2020["~standard"].validate({ card: "4242", cvc: "123" }))
+      .issues,
+  ).toBeUndefined();
+  expect(
+    (await draft2020["~standard"].validate({ card: "4242" })).issues,
+  ).toEqual([expect.objectContaining({ path: ["cvc"] })]);
+
+  const draft07 = jsonSchemaAdapter({
+    $schema: "http://json-schema.org/draft-07/schema#",
+    dependencies: {
+      card: ["cvc", "cvc"],
+      default: {
+        properties: { label: { type: ["string", "null", "null"] } },
+        required: ["label", "label"],
+      },
+    },
+    properties: {
+      card: { type: "string" },
+      cvc: { type: "string" },
+      default: { type: "boolean" },
+    },
+    type: "object",
+  });
+
+  expect(
+    (
+      await draft07["~standard"].validate({
+        card: "4242",
+        cvc: "123",
+        default: true,
+        label: null,
+      })
+    ).issues,
+  ).toBeUndefined();
+  expect(
+    (await draft07["~standard"].validate({ default: true })).issues,
+  ).toEqual([expect.objectContaining({ path: ["label"] })]);
 });
 
 test("explains what to install when ajv is missing", async () => {

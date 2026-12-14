@@ -260,21 +260,48 @@ function unwrapDefault(value: unknown): unknown {
     : value;
 }
 
+/** Keys whose values are name-to-schema maps rather than schema keywords. */
+const SCHEMA_MAP_KEYS = new Set([
+  "$defs",
+  "definitions",
+  "dependentSchemas",
+  "patternProperties",
+  "properties",
+]);
+
+/** Keys whose values are instance data rather than schemas. */
+const DATA_KEYS = new Set(["const", "default", "enum", "example", "examples"]);
+
+type UniqueMembersWalkMode =
+  | "dependencies"
+  | "dependentRequired"
+  | "schema"
+  | "schemaMap";
+
 /**
- * Folds repeated members of `type` and `required` arrays into one.
+ * Folds repeated members of `type`, `required`, `dependentRequired`, and
+ * array-valued `dependencies` lists into one.
  *
  * Real-world OpenAPI documents do contain `type: ["boolean", "null", "null"]`.
  * Draft-07 never checked a schema under `$defs`, where `fromOpenAPI` puts the
- * shared ones, but the 2020-12 meta-schema checks it there and requires both
+ * shared ones, but the 2020-12 meta-schema checks it there and requires those
  * arrays to be unique, so validating a schema that carries no `$schema` as
  * 2020-12 would reject a document that draft-07 accepted before. A repeated
  * member carries no extra meaning, so folding it into one is lossless.
- * Instance values (`const`, `default`, `enum`, `examples`) are kept as
- * declared.
+ *
+ * Schema-map keys (`properties`, `$defs`, ...) are walked as maps of schemas
+ * so properties or definitions named after data keywords (`default`, `enum`,
+ * `const`, `examples`) are still normalized, while actual instance values
+ * under those keywords are kept as declared.
  */
-function withUniqueMembers(schema: unknown): unknown {
+function withUniqueMembers(
+  schema: unknown,
+  mode: UniqueMembersWalkMode = "schema",
+): unknown {
   if (Array.isArray(schema)) {
-    return schema.map(withUniqueMembers);
+    return mode === "schema"
+      ? schema.map((item) => withUniqueMembers(item, "schema"))
+      : schema;
   }
 
   if (typeof schema !== "object" || schema === null) {
@@ -282,14 +309,58 @@ function withUniqueMembers(schema: unknown): unknown {
   }
 
   // `Object.fromEntries` keeps an own `__proto__` key; assigning it would not.
-  return Object.fromEntries(
-    Object.entries(schema).map(([key, value]) => [
-      key,
-      ["const", "default", "enum", "examples"].includes(key)
-        ? value
-        : (key === "required" || key === "type") && Array.isArray(value)
+  if (mode === "schemaMap") {
+    return Object.fromEntries(
+      Object.entries(schema).map(([key, value]) => [
+        key,
+        withUniqueMembers(value, "schema"),
+      ]),
+    );
+  }
+
+  if (mode === "dependentRequired") {
+    return Object.fromEntries(
+      Object.entries(schema).map(([key, value]) => [
+        key,
+        Array.isArray(value) ? [...new Set(value)] : value,
+      ]),
+    );
+  }
+
+  if (mode === "dependencies") {
+    return Object.fromEntries(
+      Object.entries(schema).map(([key, value]) => [
+        key,
+        Array.isArray(value)
           ? [...new Set(value)]
-          : withUniqueMembers(value),
-    ]),
+          : withUniqueMembers(value, "schema"),
+      ]),
+    );
+  }
+
+  return Object.fromEntries(
+    Object.entries(schema).map(([key, value]) => {
+      if (DATA_KEYS.has(key)) {
+        return [key, value];
+      }
+
+      if ((key === "required" || key === "type") && Array.isArray(value)) {
+        return [key, [...new Set(value)]];
+      }
+
+      if (SCHEMA_MAP_KEYS.has(key)) {
+        return [key, withUniqueMembers(value, "schemaMap")];
+      }
+
+      if (key === "dependentRequired") {
+        return [key, withUniqueMembers(value, "dependentRequired")];
+      }
+
+      if (key === "dependencies") {
+        return [key, withUniqueMembers(value, "dependencies")];
+      }
+
+      return [key, withUniqueMembers(value, "schema")];
+    }),
   );
 }
