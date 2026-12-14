@@ -318,7 +318,7 @@ function mergeClosedOperands(node: Record<string, unknown>): JsonSchema {
     if (keyword in node) return node as JsonSchema;
   }
 
-  const properties: Record<string, unknown> = {};
+  const properties: Record<string, unknown> = Object.create(null);
   const required: string[] = [];
   let closes = false;
   for (const branch of branches) {
