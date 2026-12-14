@@ -252,3 +252,43 @@ describe("extractRoutes structural $ref chains", () => {
     ]);
   });
 });
+
+test("an operation header parameter overrides a path-level one whatever the casing", () => {
+  const document = {
+    openapi: "3.1.0",
+    paths: {
+      "/items": {
+        get: {
+          operationId: "listItems",
+          parameters: [
+            {
+              in: "header",
+              name: "x-api-version",
+              schema: { enum: ["2"], type: "string" },
+            },
+            { in: "query", name: "Limit", schema: { type: "integer" } },
+          ],
+          responses: { "200": { description: "OK" } },
+        },
+        parameters: [
+          {
+            in: "header",
+            name: "X-Api-Version",
+            schema: { enum: ["1"], type: "string" },
+          },
+          { in: "query", name: "limit", schema: { type: "integer" } },
+        ],
+      },
+    },
+  } as unknown as BundledOpenApiDocument;
+
+  const [route] = extractRoutes(document);
+
+  // Header names are case-insensitive, so only the operation's version is
+  // left. Query names are not, so both spellings stay.
+  expect(route.parameters.map((param) => `${param.in}:${param.name}`)).toEqual([
+    "query:limit",
+    "header:x-api-version",
+    "query:Limit",
+  ]);
+});

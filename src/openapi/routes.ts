@@ -127,16 +127,27 @@ function mergeParameters(
   pathLevel: OpenApiParameter[],
   operationLevel: OpenApiParameter[],
 ): OpenApiParameter[] {
-  const overridden = new Set(
-    operationLevel.map((param) => `${param.in}:${param.name}`),
-  );
+  const overridden = new Set(operationLevel.map(parameterKey));
 
   return [
-    ...pathLevel.filter(
-      (param) => !overridden.has(`${param.in}:${param.name}`),
-    ),
+    ...pathLevel.filter((param) => !overridden.has(parameterKey(param))),
     ...operationLevel,
   ].filter((param) => !isIgnoredParameter(param));
+}
+
+/**
+ * A parameter is identified by its name and location, except that header
+ * names are case-insensitive: a path-level `X-Api-Version` and an
+ * operation-level `x-api-version` are the same parameter, so the operation
+ * one replaces it instead of both becoming tool arguments for one header.
+ * Query, path, and cookie names stay case-sensitive.
+ */
+function parameterKey(param: OpenApiParameter): string {
+  const name =
+    param.in === "header" && typeof param.name === "string"
+      ? param.name.toLowerCase()
+      : param.name;
+  return `${param.in}:${name}`;
 }
 
 /**
