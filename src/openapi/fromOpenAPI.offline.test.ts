@@ -1270,16 +1270,20 @@ test("keeps extra fields declared by unevaluatedProperties on a JSON request bod
   const server = await fromOpenAPI({ fetch: fetchImpl, spec });
   const client = await connect(server);
   try {
+    const { tools } = await client.listTools();
+    const advertised = jsonSchemaAdapter(tools[0].inputSchema)["~standard"];
     for (const { body, valid } of [
       { body: { name: "lamp", sku: "a1" }, valid: true },
       { body: { name: "lamp" }, valid: true },
       { body: { name: "lamp", sku: 1 }, valid: false },
     ]) {
       fetchImpl.mockClear();
+      const validation = await advertised.validate({ body });
       const result = await client.callTool({
         arguments: { body },
         name: "createWidget",
       });
+      expect(validation.issues === undefined).toBe(valid);
       if (valid) {
         expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
         expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(

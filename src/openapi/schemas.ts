@@ -149,6 +149,7 @@ export function buildFlatSchema(
   if (
     wholeBody &&
     (hasPatternProperties(wholeBody.schema) ||
+      allowsUnevaluatedProperties(wholeBody.schema) ||
       (wholeBody.schema.type === "object" &&
         Object.keys(wholeBody.schema.properties ?? {}).length > 0 &&
         wholeBody.schema.additionalProperties))
