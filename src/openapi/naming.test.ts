@@ -159,6 +159,15 @@ test("a duplicate name ending in a number does not rename a later one", () => {
   ]);
 });
 
+test("a name truncated at the cap does not end with an underscore", () => {
+  const routes = [
+    route({ operationId: `${"a".repeat(50)} b`, path: "/1" }),
+    route({ operationId: `${"a".repeat(50)} b`, path: "/2" }),
+  ];
+  const names = [...generateNames(routes, undefined).values()];
+  expect(names).toEqual(["a".repeat(50), `${"a".repeat(50)}_2`]);
+});
+
 test("uniqueName never pushes a capped name past 56 characters", () => {
   const longName = `${"a".repeat(51)}_1234`;
   expect(longName.length).toBe(56);
