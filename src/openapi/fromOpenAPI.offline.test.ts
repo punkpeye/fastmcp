@@ -2497,6 +2497,54 @@ test("resources: true — a GET with a path parameter becomes a resource templat
   });
 });
 
+test("resources: true — a required query is not requested when the URI omits it", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("[]"));
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    resources: true,
+    spec: {
+      info: { title: "Pets API", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/pets": {
+          get: {
+            operationId: "findPets",
+            parameters: [
+              {
+                in: "query",
+                name: "status",
+                required: true,
+                schema: { type: "string" },
+              },
+            ],
+            responses: { 200: { description: "OK" } },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    await expect(
+      client.readResource({ uri: "openapi://findPets/pets" }),
+    ).rejects.toThrow(/requires argument 'status'/);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    await client.readResource({
+      uri: "openapi://findPets/pets?status=available",
+    });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://api.example.com/pets?status=available",
+      expect.objectContaining({ method: "GET" }),
+    );
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
 test.each([
   {
     label: "array",

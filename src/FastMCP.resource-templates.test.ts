@@ -109,6 +109,49 @@ describe("resource template matching", () => {
     }
   });
 
+  it("does not load a template when a required argument is absent", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    const load = vi.fn(async ({ status }: { status: string }) => ({
+      text: `pets ${status}`,
+    }));
+    server.addResourceTemplate({
+      arguments: [
+        { description: "Pet status", name: "status", required: true },
+        { name: "limit", required: false },
+      ],
+      load,
+      mimeType: "text/plain",
+      name: "Pets",
+      uriTemplate: "openapi://findPets/pets{?status,limit}",
+    });
+    const client = await connect(server);
+    try {
+      await expect(
+        client.readResource({ uri: "openapi://findPets/pets" }),
+      ).rejects.toEqual(
+        expect.objectContaining({ code: ErrorCode.InvalidParams }),
+      );
+      await expect(
+        client.readResource({ uri: "openapi://findPets/pets?limit=10" }),
+      ).rejects.toThrow(/requires argument 'status'/);
+      await expect(server.embedded("openapi://findPets/pets")).rejects.toThrow(
+        /requires argument 'status'/,
+      );
+      expect(load).not.toHaveBeenCalled();
+
+      const result = await client.readResource({
+        uri: "openapi://findPets/pets?status=available",
+      });
+      expect(result.contents[0]).toMatchObject({ text: "pets available" });
+      await expect(
+        server.embedded("openapi://findPets/pets?status=sold"),
+      ).resolves.toMatchObject({ text: "pets sold" });
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  });
+
   it("still matches a query expression given parameters it doesn't declare", async () => {
     const server = new FastMCP({ name: "T", version: "1.0.0" });
     const load = vi.fn(async ({ id }: { id: string }) => ({

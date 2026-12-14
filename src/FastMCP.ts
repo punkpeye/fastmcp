@@ -3010,6 +3010,8 @@ export class FastMCPSession<
                 continue;
               }
 
+              assertTemplateArguments(resourceTemplate, match);
+
               let result: ResourceResult | ResourceResult[];
 
               try {
@@ -3666,6 +3668,37 @@ export class FastMCPSession<
 
         return result;
       },
+    );
+  }
+}
+
+/**
+ * Rejects a template match that leaves out a `required` argument, as a prompt
+ * call does: a query expression such as `{?status}` also matches a URI
+ * without `status`. An empty `?status=` still counts as given.
+ */
+function assertTemplateArguments(
+  template: {
+    arguments?: ReadonlyArray<{
+      description?: string;
+      name: string;
+      required?: boolean;
+    }>;
+    name: string;
+  },
+  match: object,
+): void {
+  const missing = template.arguments?.find(
+    (argument) =>
+      argument.required === true && !Object.hasOwn(match, argument.name),
+  );
+
+  if (missing) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `Resource template '${template.name}' requires argument '${missing.name}': ${
+        missing.description || "No description provided"
+      }`,
     );
   }
 }
@@ -4518,6 +4551,8 @@ export class FastMCP<
       if (!params) {
         continue;
       }
+
+      assertTemplateArguments(template, params);
 
       const result = await template.load(
         params as ResourceTemplateArgumentsToObject<typeof template.arguments>,
