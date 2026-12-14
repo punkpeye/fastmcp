@@ -1,4 +1,5 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { type } from "arktype";
 import { expect, test } from "vitest";
@@ -6,6 +7,7 @@ import { z } from "zod";
 import { z as z3 } from "zod/v3";
 
 import { FastMCP, type ToolParameters } from "./FastMCP.js";
+import { getTestPort } from "./getTestPort.js";
 
 const callDiscoveredTool = async (
   outputSchema: ToolParameters,
@@ -147,15 +149,21 @@ const callIntersectionTool = async (
     outputSchema,
   });
 
-  const [clientTransport, serverTransport] =
-    InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "inventory-client", version: "1.0.0" });
 
   try {
-    await Promise.all([
-      server.connect(serverTransport),
-      client.connect(clientTransport),
-    ]);
+    // Exercise JSON serialization: in-memory transport can pass non-JSON
+    // schema values through that become invalid once sent over the wire.
+    const port = await getTestPort();
+    await server.start({
+      httpStream: { host: "127.0.0.1", port, stateless: false },
+      transportType: "httpStream",
+    });
+    await client.connect(
+      new StreamableHTTPClientTransport(
+        new URL(`http://127.0.0.1:${port}/mcp`),
+      ),
+    );
     const { tools } = await client.listTools();
     const result = await client.callTool({ name: "getInventory" });
     return { result, schema: tools[0].outputSchema };
@@ -186,6 +194,55 @@ test("flattens a Zod 4 intersection output before tools/list", async () => {
   });
   expect(result.isError).toBeFalsy();
   expect(result.structuredContent).toEqual({ warehouse_a: 12, warehouse_b: 8 });
+});
+
+test.each(["constructor", "toString", "hasOwnProperty"])(
+  "preserves a %s property in intersection output after tools/list",
+  async (key) => {
+    const output = { [key]: "Widget", version: 1 };
+    const { result, schema } = await callIntersectionTool(
+      z.object({ [key]: z.string() }).and(z.object({ version: z.number() })),
+      output,
+    );
+
+    expect(schema?.properties?.[key]).toEqual({ type: "string" });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual(output);
+  },
+);
+
+test("preserves prototype-named properties in nested output intersections", async () => {
+  const output = { descriptor: { constructor: "Widget", version: 1 } };
+  const { result } = await callIntersectionTool(
+    z.object({
+      descriptor: z
+        .object({ constructor: z.string() })
+        .and(z.object({ version: z.number() })),
+    }),
+    output,
+  );
+
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toEqual(output);
+});
+
+test("keeps both constraints on a shared prototype-named output property", async () => {
+  const output = { constructor: "Widget" };
+  const { result, schema } = await callIntersectionTool(
+    z
+      .object({ constructor: z.string().min(3) })
+      .and(z.object({ constructor: z.string().max(8) })),
+    output,
+  );
+
+  expect(schema?.properties?.constructor).toEqual({
+    allOf: [
+      { minLength: 3, type: "string" },
+      { maxLength: 8, type: "string" },
+    ],
+  });
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toEqual(output);
 });
 
 test("keeps an optional intersection operand optional after tools/list", async () => {
