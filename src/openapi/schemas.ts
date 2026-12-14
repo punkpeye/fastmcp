@@ -479,6 +479,22 @@ export function rewriteComponentRefs<TValue>(
   return rewriteNode(value, "schema", stripExamples) as TValue;
 }
 
+/**
+ * `unevaluatedProperties: false` closes the object the way
+ * `additionalProperties: false` does, so named properties can still be
+ * flattened. `true` or a schema accepts further fields and has to stay whole.
+ */
+function allowsUnevaluatedProperties(schema: OpenApiSchema): boolean {
+  const unevaluated = schema.unevaluatedProperties;
+
+  return (
+    unevaluated === true ||
+    (unevaluated !== null &&
+      typeof unevaluated === "object" &&
+      !Array.isArray(unevaluated))
+  );
+}
+
 function childMode(key: string): WalkMode {
   if (DATA_KEYS.has(key)) {
     return "data";
@@ -626,13 +642,18 @@ function extractBodyProperties(
     | undefined;
   // Flattening only properties/required would discard a composition's
   // constraints, explicitly allowed extra fields, or the keys a condition or
-  // dependent schema declares. Keep the whole JSON body.
+  // dependent schema declares. Keep the whole JSON body. OpenAPI 3.0 writes
+  // those dependencies as `dependencies`; 3.1 also uses `dependentRequired`
+  // and `unevaluatedProperties`.
   const wholeJsonBody =
     bodyEncoding === "json" &&
     (["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key])) ||
       hasPatternProperties(schema) ||
+      hasSchemaMap(schema.dependencies) ||
+      hasSchemaMap(schema.dependentRequired) ||
+      hasSchemaMap(schema.dependentSchemas) ||
+      allowsUnevaluatedProperties(schema) ||
       schema.if !== undefined ||
-      Object.keys(schema.dependentSchemas ?? {}).length > 0 ||
       schema.additionalProperties === true ||
       (schema.additionalProperties !== null &&
         typeof schema.additionalProperties === "object"));
@@ -764,6 +785,16 @@ function findMediaType<TMediaType>(
 
 function hasPatternProperties(schema: OpenApiSchema): boolean {
   return Object.keys(schema.patternProperties ?? {}).length > 0;
+}
+
+/** A nonempty object keyword, such as `dependencies` or `dependentRequired`. */
+function hasSchemaMap(value: unknown): boolean {
+  return (
+    value !== null &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    Object.keys(value).length > 0
+  );
 }
 
 /**
