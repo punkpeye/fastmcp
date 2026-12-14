@@ -206,6 +206,12 @@ function appendQueryValue(
       : value !== null && typeof value === "object"
         ? Object.entries(value as Record<string, unknown>).flat()
         : [value];
+    // An empty array or object expands to nothing, as it does for the
+    // form style below, instead of sending a bare `name=`.
+    if (items.length === 0) {
+      return;
+    }
+
     const separator = style === "spaceDelimited" ? " " : "|";
     query.append(name, items.map(serializeItem).join(separator));
     return;
