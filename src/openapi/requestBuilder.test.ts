@@ -919,7 +919,9 @@ test("cookie values match the OAS 3.2 examples, and array items keep their comma
   };
 
   expect(await cookieFor("Hello, world!")).toBe("greeting=Hello%2C%20world%21");
-  expect(await cookieFor(["x,y", "z"])).toBe("greeting=x%2Cy,z");
+  // Form style defaults explode to true, so the array is repeated cookies.
+  // The comma inside an item stays encoded, distinct from a separator.
+  expect(await cookieFor(["x,y", "z"])).toBe("greeting=x%2Cy; greeting=z");
   expect(await cookieFor("Hello%2C world!", "cookie")).toBe(
     "greeting=Hello%2C world!",
   );
@@ -927,6 +929,44 @@ test("cookie values match the OAS 3.2 examples, and array items keep their comma
     "greeting=blue,black",
   );
   await expect(cookieFor(["a;b"], "cookie")).rejects.toThrow(/style "cookie"/);
+});
+
+test("form-style cookies follow OpenAPI explode, and an object is not [object Object]", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () => new Response("{}", { status: 200 }),
+  );
+  const cookieFor = async (
+    value: unknown,
+    explode?: boolean,
+  ): Promise<null | string> => {
+    fetchImpl.mockClear();
+    await executeRequest({
+      args: { color: value },
+      fetchImpl,
+      parameterMap: {
+        color: { explode, in: "cookie", name: "color" },
+      },
+      route: route({ path: "/pets" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+    const [, calledInit] = fetchImpl.mock.calls[0]!;
+    return new Headers(calledInit?.headers).get("cookie");
+  };
+
+  expect(await cookieFor(["blue", "black"])).toBe("color=blue; color=black");
+  expect(await cookieFor({ B: 150, G: 200, R: 100 })).toBe(
+    "B=150; G=200; R=100",
+  );
+  expect(await cookieFor(["blue", "black"], false)).toBe("color=blue,black");
+  expect(await cookieFor({ B: 150, G: 200, R: 100 }, false)).toBe(
+    "color=B,150,G,200,R,100",
+  );
+  expect(await cookieFor({ G: null, R: 100 })).toBe("R=100");
+  expect(await cookieFor({ active: false, count: 0 })).toBe(
+    "active=false; count=0",
+  );
+  expect(await cookieFor([])).toBeNull();
+  expect(await cookieFor({})).toBeNull();
 });
 
 test("a caller-supplied header overrides the generated content-type, case-insensitively", async () => {

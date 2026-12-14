@@ -278,31 +278,84 @@ function assertNoSubstitutedDotSegments(
 }
 
 /**
- * Form style (the cookie default) percent-encodes like RFC 6570 form
- * expansion, so `"; "` in a value cannot add cookies of its own. OAS 3.2
- * `style: cookie` sends a value as given, already escaped by the caller, so
- * one holding `;` or `,` is refused instead. Array items are encoded or
- * checked one at a time and then joined with commas, so a comma inside an
- * item stays distinct from the separator.
+ * The `Cookie` header text for one parameter, or nothing when form expansion
+ * has no values to send.
+ *
+ * Form style (the cookie default) percent-encodes like RFC 6570, so `"; "`
+ * in a value cannot add cookies of its own. Its `explode` defaults to true:
+ * an array is repeated `name=value` pairs and an object is one pair per
+ * property. `explode: false` joins either into one comma-separated value.
+ * Empty arrays and objects are omitted, and a null member is left out.
+ *
+ * OAS 3.2 `style: cookie` sends a value as given, already escaped by the
+ * caller, so one holding `;` or `,` is refused instead. Its array items are
+ * checked one at a time and then joined with commas.
  */
-function encodeCookieValue(mapping: ParameterMapping, value: unknown): string {
-  return (Array.isArray(value) ? value : [value])
-    .map((item) => {
-      const text = String(item);
+function encodeCookieValue(
+  mapping: ParameterMapping,
+  value: unknown,
+): string | undefined {
+  if (mapping.style === "cookie") {
+    const joined = (Array.isArray(value) ? value : [value])
+      .map((item) => {
+        const text = String(item);
 
-      if (mapping.style !== "cookie") {
-        return encodePathComponent(text);
-      }
+        if (/[;,]/.test(text)) {
+          throw new UserError(
+            `Cookie parameter "${mapping.name}" uses style "cookie" and its value contains ";" or ","`,
+          );
+        }
 
-      if (/[;,]/.test(text)) {
-        throw new UserError(
-          `Cookie parameter "${mapping.name}" uses style "cookie" and its value contains ";" or ","`,
-        );
-      }
+        return text;
+      })
+      .join(",");
 
-      return text;
-    })
-    .join(",");
+    return `${mapping.name}=${joined}`;
+  }
+
+  // `form` is the default cookie style, and form's explode default is true.
+  const explode = mapping.explode !== false;
+  const expanded = withoutNullMembers(value);
+
+  if (Array.isArray(expanded)) {
+    const items = expanded.map((item) =>
+      encodePathComponent(serializeItem(item)),
+    );
+
+    if (items.length === 0) {
+      return undefined;
+    }
+
+    return explode
+      ? items.map((item) => `${mapping.name}=${item}`).join("; ")
+      : `${mapping.name}=${items.join(",")}`;
+  }
+
+  if (expanded !== null && typeof expanded === "object") {
+    const entries = Object.entries(expanded as Record<string, unknown>);
+
+    if (entries.length === 0) {
+      return undefined;
+    }
+
+    if (!explode) {
+      return `${mapping.name}=${entries
+        .flatMap(([key, item]) => [
+          encodePathComponent(key),
+          encodePathComponent(serializeItem(item)),
+        ])
+        .join(",")}`;
+    }
+
+    return entries
+      .map(
+        ([key, item]) =>
+          `${encodePathComponent(key)}=${encodePathComponent(serializeItem(item))}`,
+      )
+      .join("; ");
+  }
+
+  return `${mapping.name}=${encodePathComponent(String(expanded))}`;
 }
 
 /**
@@ -525,11 +578,15 @@ async function fetchResponse(
       case "cookie": {
         const encoded =
           mapping.encoding === "json"
-            ? encodePathComponent(JSON.stringify(value))
+            ? `${mapping.name}=${encodePathComponent(JSON.stringify(value))}`
             : encodeCookieValue(mapping, value);
-        const pair = `${mapping.name}=${encoded}`;
+
+        if (!encoded) {
+          break;
+        }
+
         const existing = headers.get("cookie");
-        headers.set("cookie", existing ? `${existing}; ${pair}` : pair);
+        headers.set("cookie", existing ? `${existing}; ${encoded}` : encoded);
         break;
       }
       case "header":
