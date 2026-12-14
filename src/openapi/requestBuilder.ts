@@ -286,31 +286,68 @@ function assertNoSubstitutedDotSegments(
 }
 
 /**
- * Form style (the cookie default) percent-encodes like RFC 6570 form
- * expansion, so `"; "` in a value cannot add cookies of its own. OAS 3.2
- * `style: cookie` sends a value as given, already escaped by the caller, so
- * one holding `;` or `,` is refused instead. Array items are encoded or
- * checked one at a time and then joined with commas, so a comma inside an
- * item stays distinct from the separator.
+ * The `Cookie` header text for one parameter, or nothing when it expands to
+ * no values.
+ *
+ * `explode` defaults to true for both cookie styles: an array is repeated
+ * `name=value` pairs and an object is one pair per property, separated by
+ * `; ` (RFC 6570's `&` does not separate cookies). `explode: false` joins
+ * either into one comma-separated value. Empty arrays and objects are
+ * omitted, and a null member is left out.
+ *
+ * Form style (the default) percent-encodes like RFC 6570, so `"; "` in a
+ * value cannot add cookies of its own. OAS 3.2 `style: cookie` sends a value
+ * as given, already escaped by the caller, so one holding `;` or `,` is
+ * refused instead. Items, keys and values are encoded or checked one at a
+ * time, so a comma inside one stays distinct from the separator.
  */
-function encodeCookieValue(mapping: ParameterMapping, value: unknown): string {
-  return (Array.isArray(value) ? value : [value])
-    .map((item) => {
-      const text = String(item);
+function encodeCookieValue(
+  mapping: ParameterMapping,
+  value: unknown,
+): string | undefined {
+  const encode = (text: string): string => {
+    if (mapping.style !== "cookie") {
+      return encodePathComponent(text);
+    }
 
-      if (mapping.style !== "cookie") {
-        return encodePathComponent(text);
-      }
+    if (/[;,]/.test(text)) {
+      throw new UserError(
+        `Cookie parameter "${mapping.name}" uses style "cookie" and its value contains ";" or ","`,
+      );
+    }
 
-      if (/[;,]/.test(text)) {
-        throw new UserError(
-          `Cookie parameter "${mapping.name}" uses style "cookie" and its value contains ";" or ","`,
-        );
-      }
+    return text;
+  };
+  const explode = mapping.explode !== false;
+  const expanded = withoutNullMembers(value);
 
-      return text;
-    })
-    .join(",");
+  if (Array.isArray(expanded)) {
+    const items = expanded.map((item) => encode(serializeItem(item)));
+
+    if (items.length === 0) {
+      return undefined;
+    }
+
+    return explode
+      ? items.map((item) => `${mapping.name}=${item}`).join("; ")
+      : `${mapping.name}=${items.join(",")}`;
+  }
+
+  if (expanded !== null && typeof expanded === "object") {
+    const entries = Object.entries(expanded as Record<string, unknown>).map(
+      ([key, item]) => [encode(key), encode(serializeItem(item))],
+    );
+
+    if (entries.length === 0) {
+      return undefined;
+    }
+
+    return explode
+      ? entries.map(([key, item]) => `${key}=${item}`).join("; ")
+      : `${mapping.name}=${entries.flat().join(",")}`;
+  }
+
+  return `${mapping.name}=${encode(String(expanded))}`;
 }
 
 /**
@@ -533,11 +570,15 @@ async function fetchResponse(
       case "cookie": {
         const encoded =
           mapping.encoding === "json"
-            ? encodePathComponent(JSON.stringify(value))
+            ? `${mapping.name}=${encodePathComponent(JSON.stringify(value))}`
             : encodeCookieValue(mapping, value);
-        const pair = `${mapping.name}=${encoded}`;
+
+        if (!encoded) {
+          break;
+        }
+
         const existing = headers.get("cookie");
-        headers.set("cookie", existing ? `${existing}; ${pair}` : pair);
+        headers.set("cookie", existing ? `${existing}; ${encoded}` : encoded);
         break;
       }
       case "header":

@@ -121,11 +121,11 @@ For form-style query arrays and objects, `explode` defaults to `true`. Form-body
 
 With `explode: false`, commas inside individual array items or object keys/values are not escaped separately from the separators. For example, `["x,y", "z"]` is sent as `fields=x%2Cy%2Cz`; a server that URL-decodes and then splits on commas cannot distinguish the comma inside the first item from a separator.
 
-Form-style, `spaceDelimited` and `pipeDelimited` query objects support scalar property values; nested objects/arrays require `deepObject` serialization. Object-valued cookies are still sent as the literal string `"[object Object]"` (percent-encoded for form-style cookies).
+Form-style, `spaceDelimited` and `pipeDelimited` query objects support scalar property values; nested objects/arrays require `deepObject` serialization.
 
 OpenAPI defines no style serialization for an array of objects, so each object item is sent as JSON, as Swagger UI does. `[{ "R": 100 }, { "R": 150 }]` becomes `color={"R":100}&color={"R":150}` in a form query (decoded value), and `{"R":100},{"R":150}` in a simple-style path (percent-encoded) or header. `deepObject` keeps its bracket notation.
 
-Form-style cookie values (the default) are percent-encoded, leaving only letters, digits and `-._~` as they are, so a value such as `a; b=c` is sent as `a%3B%20b%3Dc` and cannot add a cookie of its own. With OpenAPI 3.2 `style: cookie` the value is sent as given, already escaped by the caller, and a value holding `;` or `,` is refused. Array items are encoded, or checked, one at a time and joined with commas.
+Cookie arrays and objects follow `explode`, which defaults to `true`: an array is repeated cookies (`color=blue; color=black`) and an object is one cookie per property (`R=100; G=200`). With `explode: false` either is one comma-separated cookie (`color=blue,black`, `color=R,100,G,200`). An empty array or object is omitted, and a null member is left out. Form-style values (the default) are percent-encoded, leaving only letters, digits and `-._~` as they are, so a value such as `a; b=c` is sent as `a%3B%20b%3Dc` and cannot add a cookie of its own, and a comma inside an item is not another separator. With OpenAPI 3.2 `style: cookie` each value is sent as given, already escaped by the caller, and a value or key holding `;` or `,` is refused.
 
 Request bodies get the same bracket-notation treatment for nested objects/arrays (e.g. Stripe's `metadata[key]=value`) when form-urlencoded. A null field, array item or object member of a form-urlencoded body is left out, as it is in a query, rather than sent as the string `"null"`.
 
