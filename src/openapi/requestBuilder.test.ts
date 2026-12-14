@@ -925,26 +925,34 @@ test("cookie values match the OAS 3.2 examples, and array items keep their comma
   expect(await cookieFor("Hello%2C world!", "cookie")).toBe(
     "greeting=Hello%2C world!",
   );
+  // `style: cookie` explodes by default too, without percent-encoding.
   expect(await cookieFor(["blue", "black"], "cookie")).toBe(
-    "greeting=blue,black",
+    "greeting=blue; greeting=black",
   );
+  expect(
+    await cookieFor({ code: 42, greeting: "Hello%2C world!" }, "cookie"),
+  ).toBe("code=42; greeting=Hello%2C world!");
   await expect(cookieFor(["a;b"], "cookie")).rejects.toThrow(/style "cookie"/);
+  await expect(cookieFor({ "a;b": "c" }, "cookie")).rejects.toThrow(
+    /style "cookie"/,
+  );
 });
 
-test("form-style cookies follow OpenAPI explode, and an object is not [object Object]", async () => {
+test("cookies follow OpenAPI explode, and an object is not [object Object]", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
     async () => new Response("{}", { status: 200 }),
   );
   const cookieFor = async (
     value: unknown,
     explode?: boolean,
+    style?: string,
   ): Promise<null | string> => {
     fetchImpl.mockClear();
     await executeRequest({
       args: { color: value },
       fetchImpl,
       parameterMap: {
-        color: { explode, in: "cookie", name: "color" },
+        color: { explode, in: "cookie", name: "color", style },
       },
       route: route({ path: "/pets" }),
       servers: [{ url: "https://api.example.com" }],
@@ -967,6 +975,12 @@ test("form-style cookies follow OpenAPI explode, and an object is not [object Ob
   );
   expect(await cookieFor([])).toBeNull();
   expect(await cookieFor({})).toBeNull();
+  expect(await cookieFor(["blue", "black"], false, "cookie")).toBe(
+    "color=blue,black",
+  );
+  expect(await cookieFor({ G: 200, R: 100 }, false, "cookie")).toBe(
+    "color=G,200,R,100",
+  );
 });
 
 test("a caller-supplied header overrides the generated content-type, case-insensitively", async () => {
