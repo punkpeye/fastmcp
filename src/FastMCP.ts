@@ -3010,18 +3010,7 @@ export class FastMCPSession<
                 continue;
               }
 
-              const missingArgument = missingRequiredTemplateArgument(
-                resourceTemplate.arguments,
-                match,
-              );
-              if (missingArgument) {
-                throw new McpError(
-                  ErrorCode.InvalidParams,
-                  `Resource template '${resourceTemplate.name}' requires argument '${missingArgument.name}': ${
-                    missingArgument.description || "No description provided"
-                  }`,
-                );
-              }
+              assertTemplateArguments(resourceTemplate, match);
 
               let result: ResourceResult | ResourceResult[];
 
@@ -3684,6 +3673,37 @@ export class FastMCPSession<
 }
 
 /**
+ * Rejects a template match that leaves out a `required` argument, as a prompt
+ * call does: a query expression such as `{?status}` also matches a URI
+ * without `status`. An empty `?status=` still counts as given.
+ */
+function assertTemplateArguments(
+  template: {
+    arguments?: ReadonlyArray<{
+      description?: string;
+      name: string;
+      required?: boolean;
+    }>;
+    name: string;
+  },
+  match: object,
+): void {
+  const missing = template.arguments?.find(
+    (argument) =>
+      argument.required === true && !Object.hasOwn(match, argument.name),
+  );
+
+  if (missing) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `Resource template '${template.name}' requires argument '${missing.name}': ${
+        missing.description || "No description provided"
+      }`,
+    );
+  }
+}
+
+/**
  * Converts camelCase to snake_case for OAuth endpoint responses
  */
 function camelToSnakeCase(str: string): string {
@@ -3785,6 +3805,18 @@ function joinPaths(basePath: "" | `/${string}`, path: string): `/${string}` {
   return `${basePath}${normalizePath(path)}` as `/${string}`;
 }
 
+/**
+ * Matches `uri` against a parsed resource template. `uri-templates` matches
+ * greedily, so `{id}` in `docs://{id}` also takes `x/history`, `x?a=1` or
+ * `x#f`: values that simple expansion would percent-encode and so can never
+ * produce that URI. Accept a match only if expanding it back yields the same
+ * shape as `uri`: as many path segments, and a query and a fragment only where
+ * `uri` has them. A template with a query (`{?q}`, `{&q}`) or fragment
+ * (`{#f}`) expression may still meet one it doesn't fill, such as extra query
+ * parameters, so that part is only compared when the template has none.
+ * Query order and percent-encoding may differ. A malformed percent-escape
+ * (`%ZZ`) can't come from expanding a template either, so it doesn't match.
+ */
 function matchUriTemplate(
   template: ReturnType<typeof parseURITemplate>,
   uri: string,
@@ -3831,30 +3863,6 @@ function matchUriTemplate(
     ].join();
 
   return shape(template.fill(match)) === shape(uri) ? match : undefined;
-}
-
-/**
- * Matches `uri` against a parsed resource template. `uri-templates` matches
- * greedily, so `{id}` in `docs://{id}` also takes `x/history`, `x?a=1` or
- * `x#f`: values that simple expansion would percent-encode and so can never
- * produce that URI. Accept a match only if expanding it back yields the same
- * shape as `uri`: as many path segments, and a query and a fragment only where
- * `uri` has them. A template with a query (`{?q}`, `{&q}`) or fragment
- * (`{#f}`) expression may still meet one it doesn't fill, such as extra query
- * parameters, so that part is only compared when the template has none.
- * Query order and percent-encoding may differ. A malformed percent-escape
- * (`%ZZ`) can't come from expanding a template either, so it doesn't match.
- */
-function missingRequiredTemplateArgument(
-  args:
-    | ReadonlyArray<{ description?: string; name: string; required?: boolean }>
-    | undefined,
-  match: object,
-): { description?: string; name: string } | undefined {
-  return args?.find(
-    (argument) =>
-      argument.required === true && !Object.hasOwn(match, argument.name),
-  );
 }
 
 function normalizeBasePath(path: string | undefined): "" | `/${string}` {
@@ -4544,18 +4552,7 @@ export class FastMCP<
         continue;
       }
 
-      const missingArgument = missingRequiredTemplateArgument(
-        template.arguments,
-        params,
-      );
-      if (missingArgument) {
-        throw new McpError(
-          ErrorCode.InvalidParams,
-          `Resource template '${template.name}' requires argument '${missingArgument.name}': ${
-            missingArgument.description || "No description provided"
-          }`,
-        );
-      }
+      assertTemplateArguments(template, params);
 
       const result = await template.load(
         params as ResourceTemplateArgumentsToObject<typeof template.arguments>,
