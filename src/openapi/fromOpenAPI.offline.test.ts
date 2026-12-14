@@ -1175,6 +1175,174 @@ test.each([
 });
 
 test.each([
+  {
+    label: "an OpenAPI 3.0 schema dependency",
+    openapi: "3.0.3",
+    properties: { card: { type: "string" }, name: { type: "string" } },
+    rules: {
+      dependencies: {
+        card: { properties: { cvc: { type: "string" } }, required: ["cvc"] },
+      },
+    },
+  },
+  {
+    label: "an OpenAPI 3.0 property dependency",
+    openapi: "3.0.3",
+    properties: {
+      card: { type: "string" },
+      cvc: { type: "string" },
+      name: { type: "string" },
+    },
+    rules: { dependencies: { card: ["cvc"] } },
+  },
+  {
+    label: "dependentRequired",
+    openapi: "3.1.0",
+    properties: {
+      card: { type: "string" },
+      cvc: { type: "string" },
+      name: { type: "string" },
+    },
+    rules: { dependentRequired: { card: ["cvc"] } },
+  },
+])(
+  "keeps a JSON request body whole for $label",
+  async ({ openapi, properties, rules }) => {
+    const spec = structuredClone(WIDGETS_SPEC);
+    spec.openapi = openapi;
+    const media: { schema: Record<string, unknown> } =
+      spec.paths["/widgets"].post.requestBody.content["application/json"];
+    media.schema = {
+      ...rules,
+      properties,
+      required: ["name"],
+      type: "object",
+    };
+
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+    try {
+      for (const { body, valid } of [
+        { body: { card: "4242", cvc: "123", name: "lamp" }, valid: true },
+        { body: { name: "lamp" }, valid: true },
+        { body: { card: "4242", name: "lamp" }, valid: false },
+      ]) {
+        fetchImpl.mockClear();
+        const result = await client.callTool({
+          arguments: { body },
+          name: "createWidget",
+        });
+        if (valid) {
+          expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+          expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+            "https://api.example.com/widgets",
+            expect.objectContaining({
+              body: JSON.stringify(body),
+              method: "POST",
+            }),
+          );
+        } else {
+          expect(result.isError).toBe(true);
+          expect(fetchImpl).not.toHaveBeenCalled();
+        }
+      }
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
+test("keeps extra fields declared by unevaluatedProperties on a JSON request body", async () => {
+  const spec = structuredClone(WIDGETS_SPEC);
+  spec.openapi = "3.1.0";
+  const media: { schema: Record<string, unknown> } =
+    spec.paths["/widgets"].post.requestBody.content["application/json"];
+  media.schema = {
+    properties: { name: { type: "string" } },
+    required: ["name"],
+    type: "object",
+    unevaluatedProperties: { type: "string" },
+  };
+
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+  const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+  const client = await connect(server);
+  try {
+    const { tools } = await client.listTools();
+    const advertised = jsonSchemaAdapter(tools[0].inputSchema)["~standard"];
+    for (const { body, valid } of [
+      { body: { name: "lamp", sku: "a1" }, valid: true },
+      { body: { name: "lamp" }, valid: true },
+      { body: { name: "lamp", sku: 1 }, valid: false },
+    ]) {
+      fetchImpl.mockClear();
+      const validation = await advertised.validate({ body });
+      const result = await client.callTool({
+        arguments: { body },
+        name: "createWidget",
+      });
+      expect(validation.issues === undefined).toBe(valid);
+      if (valid) {
+        expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+        expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+          "https://api.example.com/widgets",
+          expect.objectContaining({
+            body: JSON.stringify(body),
+            method: "POST",
+          }),
+        );
+      } else {
+        expect(result.isError).toBe(true);
+        expect(fetchImpl).not.toHaveBeenCalled();
+      }
+    }
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
+test("unevaluatedProperties false still flattens a JSON object", async () => {
+  const spec = structuredClone(WIDGETS_SPEC);
+  spec.openapi = "3.1.0";
+  const media: { schema: Record<string, unknown> } =
+    spec.paths["/widgets"].post.requestBody.content["application/json"];
+  media.schema = {
+    properties: { name: { type: "string" } },
+    required: ["name"],
+    type: "object",
+    unevaluatedProperties: false,
+  };
+
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+  const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+  const client = await connect(server);
+  try {
+    const { tools } = await client.listTools();
+    expect(Object.keys(tools[0].inputSchema.properties ?? {})).toEqual([
+      "name",
+    ]);
+    const result = await client.callTool({
+      arguments: { name: "lamp" },
+      name: "createWidget",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://api.example.com/widgets",
+      expect.objectContaining({
+        body: JSON.stringify({ name: "lamp" }),
+        method: "POST",
+      }),
+    );
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
+test.each([
   { emptyProperties: false, required: false },
   { emptyProperties: false, required: true },
   { emptyProperties: true, required: false },
