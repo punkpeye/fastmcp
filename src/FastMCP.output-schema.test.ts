@@ -123,18 +123,44 @@ test.each([
   });
 });
 
-test("keeps a tool's own error result after tools/list", async () => {
-  const output = {
-    content: [{ text: "warehouse offline", type: "text" }],
-    isError: true,
-  };
-  const { result } = await callDiscoveredTool(
-    z.object({ warehouse_a: z.number() }),
-    output,
-  );
+test.each([
+  { name: "empty", output: { content: [] } },
+  { name: "not empty", output: { content: ["12 in stock"] } },
+])(
+  "returns structuredContent for an output whose content list is $name",
+  async ({ output }) => {
+    const { result } = await callDiscoveredTool(
+      z.object({ content: z.array(z.string()) }),
+      output,
+    );
 
-  expect(result).toEqual(output);
-});
+    expect(result).toEqual({
+      content: [{ text: JSON.stringify(output), type: "text" }],
+      structuredContent: output,
+    });
+  },
+);
+
+test.each([
+  {
+    name: "",
+    output: {
+      content: [{ text: "warehouse offline", type: "text" }],
+      isError: true,
+    },
+  },
+  { name: " without content", output: { content: [], isError: true } },
+])(
+  "keeps a tool's own error result$name after tools/list",
+  async ({ output }) => {
+    const { result } = await callDiscoveredTool(
+      z.object({ warehouse_a: z.number() }),
+      output,
+    );
+
+    expect(result).toEqual(output);
+  },
+);
 
 const callIntersectionTool = async (
   outputSchema: z.ZodType,
