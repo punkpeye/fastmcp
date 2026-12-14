@@ -4182,6 +4182,111 @@ test("readOnly and writeOnly annotations inside allOf are not required on the wr
   }
 });
 
+test("a required name declared on an allOf target is not required on the wrong side", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () =>
+      new Response(JSON.stringify({ id: "pet-1", name: "Rex" }), {
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      components: {
+        schemas: {
+          PetProps: {
+            properties: {
+              id: { readOnly: true, type: "string" },
+              name: { type: "string" },
+              secret: { type: "string", writeOnly: true },
+            },
+            type: "object",
+          },
+        },
+      },
+      info: { title: "Pets API", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/pets": {
+          post: {
+            operationId: "createPet",
+            requestBody: {
+              content: {
+                "application/json": {
+                  schema: {
+                    allOf: [{ $ref: "#/components/schemas/PetProps" }],
+                    required: ["id", "name"],
+                    type: "object",
+                  },
+                },
+              },
+              required: true,
+            },
+            responses: {
+              201: {
+                content: {
+                  "application/json": {
+                    schema: {
+                      allOf: [{ $ref: "#/components/schemas/PetProps" }],
+                      required: ["id", "secret"],
+                      type: "object",
+                    },
+                  },
+                },
+                description: "Created",
+              },
+            },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    const { tools } = await client.listTools();
+    const tool = tools.find((candidate) => candidate.name === "createPet");
+    const bodySchema = tool?.inputSchema.properties?.body as
+      | { required?: string[] }
+      | undefined;
+    expect(bodySchema?.required).toEqual(["name"]);
+    expect(tool?.outputSchema?.required).toEqual(["id"]);
+
+    const missingName = await client.callTool({
+      arguments: { body: {} },
+      name: "createPet",
+    });
+    expect(missingName.isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const created = await client.callTool({
+      arguments: { body: { name: "Rex" } },
+      name: "createPet",
+    });
+    expect(created.isError, JSON.stringify(created.content)).toBeFalsy();
+    expect(created.structuredContent).toEqual({ id: "pet-1", name: "Rex" });
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ name: "Rex" }),
+    );
+
+    fetchImpl.mockResolvedValueOnce(
+      new Response(JSON.stringify({ name: "Rex" }), {
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const missingId = await client.callTool({
+      arguments: { body: { name: "Rex" } },
+      name: "createPet",
+    });
+    expect(missingId.isError).toBe(true);
+    expect(missingId.structuredContent).toBeUndefined();
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
 test("a query parameter declared with application/json content is advertised as that object and sent as one JSON value", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
     async () =>
