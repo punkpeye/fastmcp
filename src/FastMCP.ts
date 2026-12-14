@@ -3010,6 +3010,19 @@ export class FastMCPSession<
                 continue;
               }
 
+              const missingArgument = missingRequiredTemplateArgument(
+                resourceTemplate.arguments,
+                match,
+              );
+              if (missingArgument) {
+                throw new McpError(
+                  ErrorCode.InvalidParams,
+                  `Resource template '${resourceTemplate.name}' requires argument '${missingArgument.name}': ${
+                    missingArgument.description || "No description provided"
+                  }`,
+                );
+              }
+
               let result: ResourceResult | ResourceResult[];
 
               try {
@@ -3772,18 +3785,6 @@ function joinPaths(basePath: "" | `/${string}`, path: string): `/${string}` {
   return `${basePath}${normalizePath(path)}` as `/${string}`;
 }
 
-/**
- * Matches `uri` against a parsed resource template. `uri-templates` matches
- * greedily, so `{id}` in `docs://{id}` also takes `x/history`, `x?a=1` or
- * `x#f`: values that simple expansion would percent-encode and so can never
- * produce that URI. Accept a match only if expanding it back yields the same
- * shape as `uri`: as many path segments, and a query and a fragment only where
- * `uri` has them. A template with a query (`{?q}`, `{&q}`) or fragment
- * (`{#f}`) expression may still meet one it doesn't fill, such as extra query
- * parameters, so that part is only compared when the template has none.
- * Query order and percent-encoding may differ. A malformed percent-escape
- * (`%ZZ`) can't come from expanding a template either, so it doesn't match.
- */
 function matchUriTemplate(
   template: ReturnType<typeof parseURITemplate>,
   uri: string,
@@ -3830,6 +3831,30 @@ function matchUriTemplate(
     ].join();
 
   return shape(template.fill(match)) === shape(uri) ? match : undefined;
+}
+
+/**
+ * Matches `uri` against a parsed resource template. `uri-templates` matches
+ * greedily, so `{id}` in `docs://{id}` also takes `x/history`, `x?a=1` or
+ * `x#f`: values that simple expansion would percent-encode and so can never
+ * produce that URI. Accept a match only if expanding it back yields the same
+ * shape as `uri`: as many path segments, and a query and a fragment only where
+ * `uri` has them. A template with a query (`{?q}`, `{&q}`) or fragment
+ * (`{#f}`) expression may still meet one it doesn't fill, such as extra query
+ * parameters, so that part is only compared when the template has none.
+ * Query order and percent-encoding may differ. A malformed percent-escape
+ * (`%ZZ`) can't come from expanding a template either, so it doesn't match.
+ */
+function missingRequiredTemplateArgument(
+  args:
+    | ReadonlyArray<{ description?: string; name: string; required?: boolean }>
+    | undefined,
+  match: object,
+): { description?: string; name: string } | undefined {
+  return args?.find(
+    (argument) =>
+      argument.required === true && !Object.hasOwn(match, argument.name),
+  );
 }
 
 function normalizeBasePath(path: string | undefined): "" | `/${string}` {
@@ -4517,6 +4542,19 @@ export class FastMCP<
       const params = matchUriTemplate(parsedTemplate, uri);
       if (!params) {
         continue;
+      }
+
+      const missingArgument = missingRequiredTemplateArgument(
+        template.arguments,
+        params,
+      );
+      if (missingArgument) {
+        throw new McpError(
+          ErrorCode.InvalidParams,
+          `Resource template '${template.name}' requires argument '${missingArgument.name}': ${
+            missingArgument.description || "No description provided"
+          }`,
+        );
       }
 
       const result = await template.load(
