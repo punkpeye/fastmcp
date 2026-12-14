@@ -23,6 +23,11 @@ import {
 } from "./schemas.js";
 import { selectRoutes } from "./selection.js";
 
+// RFC 6570 §2.3: a variable name is made of dot-separated groups of
+// letters, digits, underscores or percent-encoded octets.
+const TEMPLATE_VARIABLE_NAME =
+  /^(?:[a-z0-9_]|%[a-f0-9]{2})+(?:\.(?:[a-z0-9_]|%[a-f0-9]{2})+)*$/i;
+
 /**
  * Converts an OpenAPI 3.x document into an MCP server, one tool (or, with
  * `resources: true`, resource/resource template for an eligible `GET`) per
@@ -91,7 +96,8 @@ export async function fromOpenAPI(
     if (
       options.resources &&
       route.method === "get" &&
-      isEligibleForResource(route, sharedDefs)
+      isEligibleForResource(route, sharedDefs) &&
+      Object.keys(parameterMap).every((key) => TEMPLATE_VARIABLE_NAME.test(key))
     ) {
       const finalName = registerResource(
         server,

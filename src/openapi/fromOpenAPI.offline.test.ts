@@ -2168,6 +2168,69 @@ test("resources: true — a generated resource template colliding with an existi
   }
 });
 
+test.each([
+  {
+    expected: "/search?sort%2Corder=red",
+    location: "query",
+    name: "sort,order",
+  },
+  { expected: "/search/red", location: "path", name: "item:id" },
+  {
+    expected: "/search?page%5Bsize%5D=red",
+    location: "query",
+    name: "page[size]",
+  },
+])(
+  "keeps $location parameter $name callable with resources enabled",
+  async ({ expected, location, name }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("ok"));
+    const path = location === "path" ? `/search/{${name}}` : "/search";
+    const server = await fromOpenAPI({
+      fetch: fetchImpl,
+      resources: true,
+      spec: {
+        ...WIDGETS_READ_SPEC,
+        paths: {
+          ...WIDGETS_READ_SPEC.paths,
+          [path]: {
+            get: {
+              operationId: "search",
+              parameters: [
+                {
+                  in: location,
+                  name,
+                  required: true,
+                  schema: { type: "string" },
+                },
+              ],
+              responses: { 200: { description: "OK" } },
+            },
+          },
+        },
+      },
+    });
+    const client = await connect(server);
+    try {
+      const { resourceTemplates } = await client.listResourceTemplates();
+      expect(resourceTemplates.map((template) => template.name)).toEqual([
+        "getWidget",
+      ]);
+      const result = await client.callTool({
+        arguments: { [name]: "red" },
+        name: "search",
+      });
+      expect(result.isError).toBeFalsy();
+      expect(fetchImpl).toHaveBeenCalledWith(
+        `https://api.example.com${expected}`,
+        expect.objectContaining({ method: "GET" }),
+      );
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
 test("resources: true — a GET with a path parameter becomes a resource template, readable end-to-end", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
     async () => new Response(JSON.stringify({ id: "w1", name: "sprocket" })),
