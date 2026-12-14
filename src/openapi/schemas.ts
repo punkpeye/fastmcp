@@ -977,8 +977,10 @@ function normalizeNullable(
 /**
  * OpenAPI's required read-only properties apply only to responses; required
  * write-only properties apply only to requests. Drop the matching annotation's
- * names from required lists in the opposite direction. Build new nodes rather
- * than editing shared definitions, which serve both input and output schemas.
+ * names from required lists in the opposite direction. The `required` entry
+ * and the property may sit on different nodes: the list on the schema, the
+ * property inside an `allOf` branch or a `$ref`. Build new nodes rather than
+ * editing shared definitions, which serve both input and output schemas.
  */
 function omitRequiredByAnnotation(
   value: unknown,
@@ -1007,24 +1009,17 @@ function omitRequiredByAnnotation(
       ),
     ]),
   );
-  const { properties, required } = node;
+  const { required } = node;
 
-  if (
-    mode === "schema" &&
-    Array.isArray(required) &&
-    properties &&
-    typeof properties === "object"
-  ) {
+  if (mode === "schema" && Array.isArray(required)) {
     const remaining = required.filter(
       (name) =>
-        !(
-          typeof name === "string" &&
-          Object.hasOwn(properties, name) &&
-          declaresAnnotation(
-            (properties as Record<string, OpenApiSchema>)[name],
-            annotation,
-            sharedDefs,
-          )
+        typeof name !== "string" ||
+        !requiredNameHasAnnotation(
+          node as OpenApiSchema,
+          name,
+          annotation,
+          sharedDefs,
         ),
     );
 
@@ -1065,6 +1060,73 @@ function parameterInput(param: OpenApiParameter): {
 
   // No schema means any JSON value, which an empty schema accepts.
   return { encoding: "json", schema: json.schema ?? {} };
+}
+
+/**
+ * Whether `name` is a property of `schema`, or of an `allOf` branch or `$ref`
+ * target, and that property carries `annotation`. `oneOf` and `anyOf` are not
+ * followed: another branch can omit the annotation.
+ */
+function requiredNameHasAnnotation(
+  schema: OpenApiSchema,
+  name: string,
+  annotation: "readOnly" | "writeOnly",
+  sharedDefs: Record<string, OpenApiSchema> | undefined,
+  seen = new Set<string>(),
+): boolean {
+  const properties = schema.properties;
+
+  if (
+    properties !== null &&
+    typeof properties === "object" &&
+    !Array.isArray(properties) &&
+    Object.hasOwn(properties, name) &&
+    declaresAnnotation(
+      (properties as Record<string, OpenApiSchema>)[name],
+      annotation,
+      sharedDefs,
+    )
+  ) {
+    return true;
+  }
+
+  if (typeof schema.$ref === "string") {
+    const refName = componentSchemaName(schema.$ref);
+    const target = refName === undefined ? undefined : sharedDefs?.[refName];
+
+    if (refName !== undefined && target !== undefined && !seen.has(refName)) {
+      seen.add(refName);
+
+      try {
+        if (
+          requiredNameHasAnnotation(target, name, annotation, sharedDefs, seen)
+        ) {
+          return true;
+        }
+      } finally {
+        seen.delete(refName);
+      }
+    }
+  }
+
+  const branches = schema.allOf;
+
+  return (
+    Array.isArray(branches) &&
+    branches.some(
+      (branch) =>
+        branch !== null &&
+        typeof branch === "object" &&
+        !Array.isArray(branch) &&
+        requiredNameHasAnnotation(
+          branch as OpenApiSchema,
+          name,
+          annotation,
+          sharedDefs,
+          seen,
+        ),
+    )
+  );
 }
 
 /**
