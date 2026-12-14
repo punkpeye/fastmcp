@@ -18,15 +18,12 @@ import { extractRoutes } from "./routes.js";
 import {
   buildFlatSchema,
   buildSharedDefs,
-  SUPPORTED_BODY_CONTENT_TYPES,
+  isJsonMediaType,
 } from "./schemas.js";
 import { selectRoutes } from "./selection.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES_DIR = path.join(__dirname, "__fixtures__");
-const SUPPORTED_BODY_CONTENT_TYPE_SET = new Set<string>(
-  SUPPORTED_BODY_CONTENT_TYPES,
-);
 
 /**
  * The five large specs (~20MB combined) are fetched on demand rather than
@@ -153,9 +150,14 @@ describe.each(SPECS)("fromOpenAPI benchmark: $name", ({ file }) => {
           }
 
           const contentTypes = Object.keys(route.requestBody?.content ?? {});
-          const supportedType = contentTypes.find((ct) =>
-            SUPPORTED_BODY_CONTENT_TYPE_SET.has(ct),
-          );
+          const supportedType = contentTypes.find((contentType) => {
+            const essence = contentType.split(";")[0].trim().toLowerCase();
+
+            return (
+              isJsonMediaType(contentType) ||
+              essence === "application/x-www-form-urlencoded"
+            );
+          });
 
           if (!supportedType) {
             continue;

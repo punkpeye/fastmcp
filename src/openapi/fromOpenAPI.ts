@@ -79,6 +79,7 @@ export async function fromOpenAPI(
 
     const {
       bodyEncoding,
+      bodyMediaType,
       flatSchema,
       parameterMap,
       unsupportedBodyContentType,
@@ -155,6 +156,7 @@ export async function fromOpenAPI(
           ...execOptions,
           args: args as Record<string, unknown>,
           bodyEncoding,
+          bodyMediaType,
           context,
           signal: context.signal,
           wholeBodyKey,
@@ -172,7 +174,7 @@ export async function fromOpenAPI(
     console.warn(
       "fromOpenAPI: skipped " +
         `${skippedOperations.length} operation(s) whose request body can't be turned into tool parameters ` +
-        "(supported: application/json, or application/x-www-form-urlencoded with a flat object schema): " +
+        "(supported: application/json or a +json media type, or application/x-www-form-urlencoded with a flat object schema): " +
         skippedOperations
           .map(
             (op) => `${op.method.toUpperCase()} ${op.path} (${op.contentType})`,

@@ -3290,6 +3290,83 @@ test("outputSchema: an allOf of object schemas returns structuredContent", async
   }
 });
 
+test("a vendor JSON request is sent with its declared media type and a vendor JSON object response is structured content", async () => {
+  const payload = { id: "w1", name: "sprocket" };
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () =>
+      new Response(JSON.stringify(payload), {
+        headers: { "content-type": "application/vnd.api+json" },
+      }),
+  );
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      info: { title: "Widgets API", version: "1.0.0" },
+      openapi: "3.1.0",
+      paths: {
+        "/widgets": {
+          post: {
+            operationId: "createWidget",
+            requestBody: {
+              content: {
+                "application/vnd.api+json": {
+                  schema: {
+                    properties: { name: { type: "string" } },
+                    required: ["name"],
+                    type: "object",
+                  },
+                },
+              },
+              required: true,
+            },
+            responses: {
+              "201": {
+                content: {
+                  "application/vnd.api+json": {
+                    schema: {
+                      properties: {
+                        id: { type: "string" },
+                        name: { type: "string" },
+                      },
+                      required: ["id", "name"],
+                      type: "object",
+                    },
+                  },
+                },
+                description: "Created",
+              },
+            },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    const { tools } = await client.listTools();
+    expect(tools).toHaveLength(1);
+    expect(tools[0].outputSchema).toMatchObject({ type: "object" });
+    const result = await client.callTool({
+      arguments: { name: "sprocket" },
+      name: "createWidget",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual(payload);
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    const init = fetchImpl.mock.calls[0][1];
+    expect(init?.body).toBe(JSON.stringify({ name: "sprocket" }));
+    expect(new Headers(init?.headers).get("content-type")).toBe(
+      "application/vnd.api+json",
+    );
+  } finally {
+    await Promise.all(server.sessions.map((session) => session.close()));
+    await client.close();
+    await server.stop();
+  }
+});
+
 test.each(["Application/JSON", "APPLICATION/JSON; charset=utf-8"])(
   "outputSchema: a mixed-case JSON media type preserves structuredContent: %s",
   async (contentType) => {

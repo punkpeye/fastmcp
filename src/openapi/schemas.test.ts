@@ -884,6 +884,145 @@ test.each([
   },
 );
 
+test.each([
+  "application/vnd.github+json",
+  "application/vnd.api+json; charset=utf-8",
+  "Application/Merge-Patch+JSON",
+])(
+  "a JSON request body declared as %s stays a JSON body and keeps that media type",
+  (contentType) => {
+    const {
+      bodyEncoding,
+      bodyMediaType,
+      flatSchema,
+      unsupportedBodyContentType,
+    } = buildFlatSchema(
+      route({
+        requestBody: {
+          content: {
+            [contentType]: {
+              schema: {
+                properties: { name: { type: "string" } },
+                required: ["name"],
+                type: "object",
+              },
+            },
+          },
+          required: true,
+        },
+      }),
+      undefined,
+    );
+
+    expect(unsupportedBodyContentType).toBeUndefined();
+    expect(bodyEncoding).toBe("json");
+    expect(bodyMediaType).toBe(contentType);
+    expect(flatSchema.properties).toEqual({ name: { type: "string" } });
+    expect(flatSchema.required).toEqual(["name"]);
+  },
+);
+
+test("application/json is preferred over a vendor JSON media type", () => {
+  const { bodyEncoding, bodyMediaType, flatSchema } = buildFlatSchema(
+    route({
+      requestBody: {
+        content: {
+          "application/json": {
+            schema: {
+              properties: { fromJson: { type: "string" } },
+              type: "object",
+            },
+          },
+          "application/vnd.github+json": {
+            schema: {
+              properties: { fromVendor: { type: "string" } },
+              type: "object",
+            },
+          },
+        },
+      },
+    }),
+    undefined,
+  );
+
+  expect(bodyEncoding).toBe("json");
+  expect(bodyMediaType).toBe("application/json");
+  expect(flatSchema.properties).toEqual({ fromJson: { type: "string" } });
+});
+
+test("a JSON Patch array body stays one JSON value instead of being skipped", () => {
+  const patch = {
+    items: { type: "object" },
+    type: "array",
+  };
+  const {
+    bodyEncoding,
+    bodyMediaType,
+    flatSchema,
+    unsupportedBodyContentType,
+    wholeBodyKey,
+  } = buildFlatSchema(
+    route({
+      requestBody: {
+        content: { "application/json-patch+json": { schema: patch } },
+        required: true,
+      },
+    }),
+    undefined,
+  );
+
+  expect(unsupportedBodyContentType).toBeUndefined();
+  expect(bodyEncoding).toBe("json");
+  expect(bodyMediaType).toBe("application/json-patch+json");
+  expect(wholeBodyKey).toBe("body");
+  expect(flatSchema.properties?.body).toEqual(patch);
+  expect(flatSchema.required).toEqual(["body"]);
+});
+
+test.each([
+  "application/octet-stream",
+  "application/x-ndjson",
+  "application/*+json",
+])("%s is still skipped", (contentType) => {
+  const { unsupportedBodyContentType } = buildFlatSchema(
+    route({
+      requestBody: {
+        content: { [contentType]: { schema: { type: "string" } } },
+      },
+    }),
+    undefined,
+  );
+
+  expect(unsupportedBodyContentType).toBe(contentType);
+});
+
+test("a success response declared only as a +json media type is an object output schema", () => {
+  const schema = buildOutputSchema(
+    route({
+      responses: {
+        "200": {
+          content: {
+            "application/vnd.api+json": {
+              schema: {
+                properties: { id: { type: "string" } },
+                required: ["id"],
+                type: "object",
+              },
+            },
+          },
+        },
+      },
+    }),
+    undefined,
+  );
+
+  expect(schema).toMatchObject({
+    properties: { id: { type: "string" } },
+    required: ["id"],
+    type: "object",
+  });
+});
+
 test("a request body declared only in an unsupported content type is signaled for skipping, not silently emptied", () => {
   const { flatSchema, unsupportedBodyContentType } = buildFlatSchema(
     route({

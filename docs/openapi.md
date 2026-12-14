@@ -97,7 +97,7 @@ Cancelling a resource read or closing its MCP connection aborts the upstream HTT
 
 ## Structured output
 
-When every declared `2xx` response has a usable `application/json` object schema, its tool is given an `outputSchema`, and a successful call returns `structuredContent` (the parsed response object) instead of just a text blob — so an agent can consume typed fields directly rather than parsing JSON out of a string. `allOf` and `anyOf` count when every branch is an object, including a branch reached through a component `$ref`. A branch that is not an object, a schema that only lists `properties` without `type: object`, and `oneOf` keep the tool on plain text: a response that matches more than one `oneOf` branch, as overlapping discriminated branches often do, fails validation.
+When every declared `2xx` response has a usable JSON object schema (`application/json`, or a media type with a `+json` suffix such as `application/vnd.api+json`), its tool is given an `outputSchema`, and a successful call returns `structuredContent` (the parsed response object) instead of just a text blob — so an agent can consume typed fields directly rather than parsing JSON out of a string. `allOf` and `anyOf` count when every branch is an object, including a branch reached through a component `$ref`. A branch that is not an object, a schema that only lists `properties` without `type: object`, and `oneOf` keep the tool on plain text: a response that matches more than one `oneOf` branch, as overlapping discriminated branches often do, fails validation.
 
 When several success responses are declared, their object schemas are combined with `anyOf`, so a response matching any declared success schema is accepted. If any success response lacks a usable JSON object schema (for example, an empty `204` response), the tool keeps plain-text output instead.
 
@@ -234,7 +234,7 @@ renamed resource.
 This scope is deliberately kept tight:
 
 - **Tools by default.** Every operation becomes a tool unless you opt into [`resources: true`](#get--resources), and even then only an eligible `GET` is affected.
-- **`application/json` and `application/x-www-form-urlencoded` request bodies.** Other content types (`multipart/form-data`, `application/json-patch+json`, `application/octet-stream`, ...) are skipped, not silently turned into a tool with no way to carry its payload — `fromOpenAPI` logs one `console.warn` listing every operation it skipped this way.
+- **JSON and `application/x-www-form-urlencoded` request bodies.** JSON is `application/json` or any media type with a `+json` suffix (`application/vnd.github+json`, `application/merge-patch+json`, `application/json-patch+json`). The request's `Content-Type` is the type the document declared. A JSON Patch body is one JSON value. Other content types (`multipart/form-data`, `application/octet-stream`, `application/x-ndjson`, ...) are skipped, not silently turned into a tool with no way to carry its payload — `fromOpenAPI` logs one `console.warn` listing every operation it skipped this way.
 - **An array-of-objects form-body property bracket-expands under `key[]`** (not indexed `key[0][...]`) — see [Query and form-body serialization](#query-and-form-body-serialization).
 - **OpenAPI 3.x only.** Swagger 2.0 documents are rejected with a clear error.
 - **A very large response schema doesn't get `outputSchema` wired** — see [Structured output](#structured-output).
