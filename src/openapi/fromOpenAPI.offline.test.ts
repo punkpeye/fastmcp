@@ -4590,6 +4590,73 @@ test("a query parameter declared with application/json content is advertised as 
   }
 });
 
+test("a query parameter declared with a +json content type is sent as one JSON value", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () =>
+      new Response("{}", { headers: { "content-type": "application/json" } }),
+  );
+  const filter = { id: "1", name: "lamp" };
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      info: { title: "Widgets API", version: "1.0.0" },
+      openapi: "3.1.0",
+      paths: {
+        "/widgets": {
+          get: {
+            operationId: "listWidgets",
+            parameters: [
+              {
+                content: {
+                  "application/vnd.api+json": {
+                    schema: {
+                      properties: {
+                        id: { type: "string" },
+                        name: { type: "string" },
+                      },
+                      required: ["id"],
+                      type: "object",
+                    },
+                  },
+                },
+                in: "query",
+                name: "filter",
+                required: true,
+              },
+            ],
+            responses: { 200: { description: "OK" } },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    const { tools } = await client.listTools();
+    expect(tools[0]?.inputSchema.properties).toMatchObject({
+      filter: {
+        properties: { id: { type: "string" }, name: { type: "string" } },
+        required: ["id"],
+        type: "object",
+      },
+    });
+
+    const result = await client.callTool({
+      arguments: { filter },
+      name: "listWidgets",
+    });
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    expect(
+      new URL(fetchImpl.mock.calls[0]![0]).searchParams.get("filter"),
+    ).toBe(JSON.stringify(filter));
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
 test("a query parameter whose content is not JSON stays a string tool argument, sent as given", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
     async () =>

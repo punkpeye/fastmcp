@@ -85,9 +85,9 @@ export interface ParameterMapping {
   /** Only meaningful for `in: "query"` — see `OpenApiParameter.allowReserved`. */
   allowReserved?: boolean;
   /**
-   * Set when the parameter is declared with `content: application/json`
-   * instead of `schema`. The value is one JSON string; `style` and
-   * `explode` do not apply.
+   * Set when the parameter is declared with JSON `content` (`application/json`
+   * or a `+json` suffix) instead of `schema`. The value is one JSON string;
+   * `style` and `explode` do not apply.
    */
   encoding?: "json";
   explode?: boolean;
@@ -1089,12 +1089,13 @@ function omitRequiredByAnnotation(
  * serialized.
  *
  * `schema` and `content` are mutually exclusive. A parameter that only has
- * `content: application/json` takes that media type's schema and is sent as
- * one JSON value (not form or `deepObject` expansion). Any other media type
- * keeps the plain string input it always had, sent as given: a string can
- * carry text such as XML, so the operation stays usable instead of being
- * skipped. A `schema` wins when both are present: that document is not a
- * valid parameter, and this keeps the shape the module already carried.
+ * JSON content — `application/json`, or a media type with a `+json` suffix —
+ * takes that media type's schema and is sent as one JSON value (not form or
+ * `deepObject` expansion). Any other media type keeps the plain string input
+ * it always had, sent as given: a string can carry text such as XML, so the
+ * operation stays usable instead of being skipped. A `schema` wins when both
+ * are present: that document is not a valid parameter, and this keeps the
+ * shape the module already carried.
  */
 function parameterInput(param: OpenApiParameter): {
   encoding?: "json";
@@ -1102,7 +1103,7 @@ function parameterInput(param: OpenApiParameter): {
 } {
   const json =
     param.schema === undefined
-      ? findMediaType(param.content, "application/json")
+      ? findJsonContent(param.content)?.mediaType
       : undefined;
 
   if (!json) {
