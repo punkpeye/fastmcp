@@ -1541,6 +1541,51 @@ test.each([
   },
 );
 
+test.each([
+  {
+    expected: "a,b",
+    label: "array",
+    mapping: {},
+    value: ["a", null, "b"],
+  },
+  {
+    expected: "a,1",
+    label: "object",
+    mapping: {},
+    value: { a: 1, b: null },
+  },
+  {
+    expected: "a=1",
+    label: "object with explode: true",
+    mapping: { explode: true },
+    value: { a: 1, b: null },
+  },
+  {
+    expected: '{"G":200},b',
+    label: "array of objects",
+    mapping: {},
+    value: [{ G: 200, R: null }, null, "b"],
+  },
+])(
+  "a null member of a $label header value is left out",
+  async ({ expected, mapping, value }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+    await executeRequest({
+      args: { filter: value },
+      fetchImpl,
+      parameterMap: {
+        filter: { in: "header", name: "X-Filter", ...mapping },
+      },
+      route: route({ path: "/pets" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+
+    const headers = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
+    expect(headers.get("x-filter")).toBe(expected);
+  },
+);
+
 test("a JSON content query parameter is one JSON value, ignoring style and allowReserved", async () => {
   const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
   const filter = { color: "brown", type: "dog" };

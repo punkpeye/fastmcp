@@ -586,7 +586,11 @@ async function fetchResponse(
           mapping.name,
           mapping.encoding === "json"
             ? JSON.stringify(value)
-            : serializeHeaderValue(value, mapping.style, mapping.explode),
+            : serializeHeaderValue(
+                withoutNullMembers(value),
+                mapping.style,
+                mapping.explode,
+              ),
         );
         break;
       case "path":
@@ -759,7 +763,9 @@ async function resolveHeaders(
 /**
  * Flat simple-style header objects use alternating keys/values, or key=value
  * pairs when exploded, and arrays comma-separated items, an object item as
- * JSON (see `serializeItem`). Unlike a path value, a header is sent as given:
+ * JSON (see `serializeItem`). A null item or member is left out, as it is
+ * for a query or cookie value (see `withoutNullMembers`). Unlike a path value,
+ * a header is sent as given:
  * OpenAPI 3.2 rules out percent-encoding one, and scalar and array headers
  * are not encoded either. Other styles/shapes retain their existing string
  * conversion.
