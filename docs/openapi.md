@@ -41,7 +41,7 @@ Tool inputs combine path, query, header, cookie, and body fields. If a parameter
 
 A top-level parameter or flattened body property named `__proto__` also receives an alias, because the schema validator does not validate that literal property name. For example, a path parameter becomes `__proto____path` and a body property becomes `__proto____body`; occupied aliases receive the same numeric suffixes. The HTTP field name remains `__proto__`. This does not rename properties inside nested or whole-body schemas.
 
-A parameter declared with `content: application/json` instead of `schema` takes that media type's schema as its input and is sent as one JSON value: percent-encoded in a path, query or cookie, and as-is in a header. `style`, `explode` and `allowReserved` don't apply to it, and a `null` is sent as JSON `null`. A parameter declared with any other media type stays a plain string input, sent as given.
+A parameter declared with JSON `content` instead of `schema` takes that media type's schema as its input and is sent as one JSON value: percent-encoded in a path, query or cookie, and as-is in a header. JSON here is `application/json` or a `+json` suffix such as `application/vnd.api+json`; an exact `application/json` entry wins when both are present. `style`, `explode` and `allowReserved` don't apply to it, and a `null` is sent as JSON `null`. A parameter declared with any other media type, such as `application/xml` or `text/plain`, stays a plain string input, sent as given.
 
 HEAD operations become tools too. Like GET, they ignore any declared request body because `fetch` cannot send one. HEAD responses remain empty text results without an `outputSchema`, even when the spec declares a JSON response schema.
 
