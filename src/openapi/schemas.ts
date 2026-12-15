@@ -1136,7 +1136,8 @@ function readFormFields(
     return undefined;
   }
 
-  const fields: Record<string, { explode?: boolean; style?: string }> = {};
+  const fields: Record<string, { explode?: boolean; style?: string }> =
+    Object.create(null);
 
   for (const [name, rule] of Object.entries(encoding)) {
     if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
