@@ -539,6 +539,35 @@ describe("formatCommandFailure", () => {
     ).toBe("EACCES: permission denied, open");
   });
 
+  it("reports why a command that printed nothing could not start", async () => {
+    const error = await execa("fastmcp-missing-command-for-test").catch(
+      (thrown: unknown) => thrown,
+    );
+
+    expect(formatCommandFailure(error)).toBe(
+      "spawn fastmcp-missing-command-for-test ENOENT",
+    );
+  });
+
+  it("reports the signal that killed a command that printed nothing", () => {
+    const error = Object.assign(new Error("Command was killed"), {
+      signal: "SIGKILL",
+      stderr: "",
+      stdout: "",
+    });
+
+    expect(formatCommandFailure(error)).toBe("Command was killed with SIGKILL");
+  });
+
+  it("returns an empty string when a command exits with no output", () => {
+    const error = Object.assign(new Error("Command failed with exit code 1"), {
+      stderr: "",
+      stdout: "",
+    });
+
+    expect(formatCommandFailure(error)).toBe("");
+  });
+
   it("returns an empty string when there is no compiler output", () => {
     expect(formatCommandFailure("boom")).toBe("");
   });
