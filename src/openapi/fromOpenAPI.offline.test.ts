@@ -2983,6 +2983,80 @@ test("a FastAPI-style form body (`$ref` to a component schema) becomes a tool wi
   expect(new URLSearchParams(init!.body as string).get("username")).toBe("ann");
 });
 
+test("a form field uses the encoding object instead of the default expansion", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      info: { title: "Forms", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/forms": {
+          post: {
+            operationId: "submit",
+            requestBody: {
+              content: {
+                "application/x-www-form-urlencoded; charset=utf-8": {
+                  encoding: {
+                    color: { style: "pipeDelimited" },
+                    created: { explode: true, style: "deepObject" },
+                    id: { explode: false, style: "form" },
+                  },
+                  schema: {
+                    properties: {
+                      color: { items: { type: "string" }, type: "array" },
+                      created: {
+                        properties: { gte: { type: "integer" } },
+                        type: "object",
+                      },
+                      id: { items: { type: "string" }, type: "array" },
+                      metadata: {
+                        properties: { orderId: { type: "string" } },
+                        type: "object",
+                      },
+                      tags: { items: { type: "string" }, type: "array" },
+                    },
+                    type: "object",
+                  },
+                },
+              },
+              required: true,
+            },
+            responses: { 200: { description: "OK" } },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    await client.callTool({
+      arguments: {
+        color: ["red", "blue"],
+        created: { gte: 1 },
+        id: ["a,b", "c"],
+        metadata: { orderId: "o_1" },
+        tags: ["x", "y"],
+      },
+      name: "submit",
+    });
+
+    const body = String(fetchImpl.mock.calls[0]![1]?.body);
+    const params = new URLSearchParams(body);
+    expect(body).toContain("id=a%2Cb,c");
+    expect(params.get("color")).toBe("red|blue");
+    expect(params.get("created[gte]")).toBe("1");
+    expect(params.get("metadata[orderId]")).toBe("o_1");
+    expect(params.getAll("tags")).toEqual(["x", "y"]);
+  } finally {
+    await server.sessions[0]?.close();
+    await client.close();
+    await server.stop();
+  }
+});
+
 test.each([false, true])(
   "an explicit non-nullable input keeps its type validation (explicit=$0)",
   async (explicit) => {

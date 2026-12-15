@@ -2,6 +2,7 @@ import type { JsonSchemaObject } from "../jsonSchemaAdapter.js";
 import type {
   BundledOpenApiDocument,
   HttpRoute,
+  OpenApiEncoding,
   OpenApiParameter,
   OpenApiRequestBody,
   OpenApiSchema,
@@ -60,6 +61,11 @@ export interface FlatSchemaResult {
    */
   bodyMediaType?: string;
   flatSchema: JsonSchemaObject;
+  /**
+   * Form-body fields whose media type `encoding` object sets `style` or
+   * `explode`. Absent fields keep the default bracket expansion.
+   */
+  formFields?: Record<string, { explode?: boolean; style?: string }>;
   parameterMap: Record<string, ParameterMapping>;
   /**
    * Set when `route.requestBody` declares a body this module can't carry:
@@ -132,6 +138,7 @@ export function buildFlatSchema(
   const {
     bodyEncoding,
     bodyMediaType,
+    formFields,
     properties: bodyProperties,
     unsupportedBodyContentType,
     wholeBodyKey,
@@ -280,6 +287,7 @@ export function buildFlatSchema(
     bodyEncoding,
     bodyMediaType,
     flatSchema,
+    formFields,
     parameterMap,
     unsupportedBodyContentType,
     wholeBodyKey,
@@ -634,6 +642,7 @@ function extractBodyProperties(
 ): {
   bodyEncoding?: "form" | "json";
   bodyMediaType?: string;
+  formFields?: Record<string, { explode?: boolean; style?: string }>;
   properties: Map<string, { required: boolean; schema: OpenApiSchema }>;
   unsupportedBodyContentType?: string;
   wholeBodyKey?: string;
@@ -671,6 +680,8 @@ function extractBodyProperties(
     return { bodyEncoding, bodyMediaType, properties };
   }
 
+  const formFields =
+    bodyEncoding === "form" ? readFormFields(form?.encoding) : undefined;
   const schema =
     bodyEncoding === "form"
       ? resolveComponentRef(declaredSchema, sharedDefs)
@@ -719,7 +730,7 @@ function extractBodyProperties(
       });
     }
 
-    return { bodyEncoding, bodyMediaType, properties };
+    return { bodyEncoding, bodyMediaType, formFields, properties };
   }
 
   if (bodyEncoding === "form") {
@@ -1112,6 +1123,41 @@ function parameterInput(param: OpenApiParameter): {
 
   // No schema means any JSON value, which an empty schema accepts.
   return { encoding: "json", schema: json.schema ?? {} };
+}
+
+/**
+ * The `encoding` entries of a form body that set `style` or `explode`, keyed
+ * by field name. Other entries, such as a `contentType`, are not used.
+ */
+function readFormFields(
+  encoding: Record<string, OpenApiEncoding> | undefined,
+): Record<string, { explode?: boolean; style?: string }> | undefined {
+  if (!encoding) {
+    return undefined;
+  }
+
+  const fields: Record<string, { explode?: boolean; style?: string }> = {};
+
+  for (const [name, rule] of Object.entries(encoding)) {
+    if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
+      continue;
+    }
+
+    const style = typeof rule.style === "string" ? rule.style : undefined;
+    const explode =
+      typeof rule.explode === "boolean" ? rule.explode : undefined;
+
+    if (style === undefined && explode === undefined) {
+      continue;
+    }
+
+    fields[name] = {
+      ...(explode === undefined ? {} : { explode }),
+      ...(style === undefined ? {} : { style }),
+    };
+  }
+
+  return Object.keys(fields).length > 0 ? fields : undefined;
 }
 
 /**

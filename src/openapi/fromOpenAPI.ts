@@ -81,6 +81,7 @@ export async function fromOpenAPI(
       bodyEncoding,
       bodyMediaType,
       flatSchema,
+      formFields,
       parameterMap,
       unsupportedBodyContentType,
       wholeBodyKey,
@@ -89,6 +90,7 @@ export async function fromOpenAPI(
     const execOptions = {
       baseUrlOverride: options.baseUrl,
       fetchImpl: options.fetch ?? fetch,
+      formFields,
       headers: options.headers,
       origin,
       parameterMap,
