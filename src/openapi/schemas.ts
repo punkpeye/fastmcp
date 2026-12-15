@@ -601,6 +601,41 @@ function declaresAnnotation(
   );
 }
 
+/**
+ * Picks the request body's content type and flattens its schema.
+ *
+ * `application/json` wins if a route declares both it and
+ * `application/x-www-form-urlencoded` (a fixed preference, not declaration
+ * order — the latter isn't a reliable signal). A `+json` media type, such as
+ * `application/vnd.github+json` or `application/json-patch+json`, is JSON too.
+ * A route whose body is only declared under a content type this module
+ * doesn't handle at all (e.g. `multipart/form-data`, `application/x-ndjson`)
+ * reports `unsupportedBodyContentType` instead of
+ * silently returning an empty property map — that emptiness is exactly what
+ * a real Stripe/Twilio operation (both form-urlencoded-only) looked like
+ * before this function read anything but JSON, and it produced a tool with
+ * no way to carry its actual payload. A bare `content: {}` (no content
+ * types at all) still means "no body," not "unsupported" — and so does a
+ * supported content type with no `schema` at all (a legal, if unusual,
+ * "any JSON body" declaration): the content type itself is fine, there's
+ * just nothing to flatten.
+ *
+ * A form-urlencoded body is very often declared as a bare `$ref` to a
+ * component schema rather than inline — FastAPI emits
+ * `#/components/schemas/Body_<operation>` for every form endpoint, and
+ * Box's OAuth token/refresh/revoke operations do the same. The document is
+ * bundled, not dereferenced (see `loadSpec.ts`), so that `$ref` is resolved
+ * here against `sharedDefs` before deciding whether the body is a flat
+ * object. Only the form path needs this: a JSON body that isn't a flat
+ * object falls back to a single whole-body property, which a `$ref`
+ * satisfies as-is.
+ *
+ * A non-object body (array, `$ref` to a scalar/array, etc.) can't be
+ * form-urlencoded at all — form encoding is inherently flat key/value pairs
+ * — so that combination is also reported as unsupported, rather than
+ * `encodeFormBody` (requestBuilder.ts) silently sending an empty body for
+ * data it has no way to represent.
+ */
 function extractBodyProperties(
   requestBody: OpenApiRequestBody | undefined,
   sharedDefs: Record<string, OpenApiSchema> | undefined,
@@ -1091,39 +1126,8 @@ function parameterInput(param: OpenApiParameter): {
 }
 
 /**
- * Picks the request body's content type and flattens its schema.
- *
- * `application/json` wins if a route declares both it and
- * `application/x-www-form-urlencoded` (a fixed preference, not declaration
- * order — the latter isn't a reliable signal). A `+json` media type, such as
- * `application/vnd.github+json` or `application/json-patch+json`, is JSON too.
- * A route whose body is only declared under a content type this module
- * doesn't handle at all (e.g. `multipart/form-data`, `application/x-ndjson`)
- * reports `unsupportedBodyContentType` instead of
- * silently returning an empty property map — that emptiness is exactly what
- * a real Stripe/Twilio operation (both form-urlencoded-only) looked like
- * before this function read anything but JSON, and it produced a tool with
- * no way to carry its actual payload. A bare `content: {}` (no content
- * types at all) still means "no body," not "unsupported" — and so does a
- * supported content type with no `schema` at all (a legal, if unusual,
- * "any JSON body" declaration): the content type itself is fine, there's
- * just nothing to flatten.
- *
- * A form-urlencoded body is very often declared as a bare `$ref` to a
- * component schema rather than inline — FastAPI emits
- * `#/components/schemas/Body_<operation>` for every form endpoint, and
- * Box's OAuth token/refresh/revoke operations do the same. The document is
- * bundled, not dereferenced (see `loadSpec.ts`), so that `$ref` is resolved
- * here against `sharedDefs` before deciding whether the body is a flat
- * object. Only the form path needs this: a JSON body that isn't a flat
- * object falls back to a single whole-body property, which a `$ref`
- * satisfies as-is.
- *
- * A non-object body (array, `$ref` to a scalar/array, etc.) can't be
- * form-urlencoded at all — form encoding is inherently flat key/value pairs
- * — so that combination is also reported as unsupported, rather than
- * `encodeFormBody` (requestBuilder.ts) silently sending an empty body for
- * data it has no way to represent.
+ * The `encoding` entries of a form body that set `style` or `explode`, keyed
+ * by field name. Other entries, such as a `contentType`, are not used.
  */
 function readFormFields(
   encoding: Record<string, OpenApiEncoding> | undefined,

@@ -415,13 +415,6 @@ function encodeFormBody(
   return [params.toString(), ...delimited].filter(Boolean).join("&");
 }
 
-/** One form component, encoded the way `URLSearchParams` encodes a value. */
-function encodeFormComponent(value: string): string {
-  const params = new URLSearchParams();
-  params.set("v", value);
-  return params.toString().slice(2);
-}
-
 /**
  * A form field whose `encoding` object names a style. `undefined` keeps the
  * default bracket expansion. An empty string omits a field that expands to
@@ -473,8 +466,8 @@ function encodeFormField(
         ? "%7C"
         : ",";
 
-  return `${encodeFormComponent(name)}=${parts
-    .map((part) => encodeFormComponent(serializeItem(part)))
+  return `${encodeQueryComponent(name)}=${parts
+    .map((part) => encodeQueryComponent(serializeItem(part)))
     .join(separator)}`;
 }
 
@@ -618,7 +611,10 @@ function encodePrefixedPathValue(
     .join("");
 }
 
-/** One query component, encoded the way `URLSearchParams` encodes a value. */
+/**
+ * One query or form-body component, encoded the way `URLSearchParams` encodes
+ * a value.
+ */
 function encodeQueryComponent(value: string): string {
   const params = new URLSearchParams();
   params.set("v", value);
