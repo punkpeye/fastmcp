@@ -18,6 +18,8 @@ export interface ExecuteRequestOptions {
   /** The MCP call's context, passed to a `headers` function. */
   context?: LoadContext<FastMCPSessionAuth>;
   fetchImpl: typeof fetch;
+  /** Form fields with an OpenAPI `encoding` rule. Other fields stay bracket-expanded. */
+  formFields?: Record<string, { explode?: boolean; style?: string }>;
   headers?: FromOpenAPIOptions["headers"];
   origin?: string;
   parameterMap: Record<string, ParameterMapping>;
@@ -359,8 +361,12 @@ function encodeCookieValue(
  * expects flat key/value pairs, not a JSON blob. `URLSearchParams` handles
  * percent-encoding for free.
  */
-function encodeFormBody(payload: unknown): string {
+function encodeFormBody(
+  payload: unknown,
+  formFields?: Record<string, { explode?: boolean; style?: string }>,
+): string {
   const params = new URLSearchParams();
+  const delimited: string[] = [];
 
   if (payload && typeof payload === "object" && !Array.isArray(payload)) {
     for (const [key, value] of Object.entries(
@@ -372,11 +378,81 @@ function encodeFormBody(payload: unknown): string {
         continue;
       }
 
-      appendBracketPairs(params, key, withoutNullMembers(value));
+      const expanded = withoutNullMembers(value);
+      const encoded = encodeFormField(key, expanded, formFields?.[key]);
+
+      if (encoded === undefined) {
+        appendBracketPairs(params, key, expanded);
+      } else if (encoded !== "") {
+        delimited.push(encoded);
+      }
     }
   }
 
-  return params.toString();
+  return [params.toString(), ...delimited].filter(Boolean).join("&");
+}
+
+/** One form component, encoded the way `URLSearchParams` encodes a value. */
+function encodeFormComponent(value: string): string {
+  const params = new URLSearchParams();
+  params.set("v", value);
+  return params.toString().slice(2);
+}
+
+/**
+ * A form field whose `encoding` object names a style. `undefined` keeps the
+ * default bracket expansion. An empty string omits a field that expands to
+ * nothing.
+ */
+function encodeFormField(
+  name: string,
+  value: unknown,
+  rule: { explode?: boolean; style?: string } | undefined,
+): string | undefined {
+  if (!rule) {
+    return undefined;
+  }
+
+  const style = rule.style ?? "form";
+
+  if (style === "deepObject") {
+    return undefined;
+  }
+
+  if (
+    style !== "form" &&
+    style !== "spaceDelimited" &&
+    style !== "pipeDelimited"
+  ) {
+    return undefined;
+  }
+
+  const explode = rule.explode ?? style === "form";
+
+  if (style === "form" && explode) {
+    return undefined;
+  }
+
+  const parts = Array.isArray(value)
+    ? value
+    : value !== null && typeof value === "object"
+      ? Object.entries(value as Record<string, unknown>).flat()
+      : [value];
+
+  if (parts.length === 0) {
+    return "";
+  }
+
+  const separator =
+    style === "spaceDelimited"
+      ? "%20"
+      : style === "pipeDelimited"
+        ? "%7C"
+        : ",";
+
+  return `${encodeFormComponent(name)}=${parts
+    .map((part) => encodeFormComponent(serializeItem(part)))
+    .join(separator)}`;
 }
 
 /** RFC 6570 simple and form expansion escape everything except RFC 3986 unreserved characters. */
@@ -653,7 +729,7 @@ async function fetchResponse(
         headers.set("content-type", "application/x-www-form-urlencoded");
       }
 
-      body = encodeFormBody(payload);
+      body = encodeFormBody(payload, options.formFields);
     } else {
       if (!headers.has("content-type")) {
         headers.set(

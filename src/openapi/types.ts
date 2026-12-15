@@ -132,6 +132,17 @@ export interface HttpRoute {
   tags: string[];
 }
 
+/** Per-field serialization for a form request body. */
+export interface OpenApiEncoding {
+  explode?: boolean;
+  style?: string;
+}
+
+export interface OpenApiMediaType {
+  encoding?: Record<string, OpenApiEncoding>;
+  schema?: OpenApiSchema;
+}
+
 export interface OpenApiParameter {
   /** Preserve query-safe reserved characters and percent-encoded triples. */
   allowReserved?: boolean;
@@ -175,12 +186,12 @@ export interface OpenApiParameterRef {
 }
 
 export interface OpenApiRequestBody {
-  content?: Record<string, { schema?: OpenApiSchema }>;
+  content?: Record<string, OpenApiMediaType>;
   required?: boolean;
 }
 
 export interface OpenApiResponse {
-  content?: Record<string, { schema?: OpenApiSchema }>;
+  content?: Record<string, OpenApiMediaType>;
 }
 
 /**
