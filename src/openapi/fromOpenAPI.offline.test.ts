@@ -1303,6 +1303,59 @@ test.each([
   },
 );
 
+test.each([
+  {
+    label: "dependentRequired",
+    openapi: "3.1.0",
+    rules: { dependentRequired: { nullable: ["foo"] } },
+  },
+  {
+    label: "an OpenAPI 3.0 schema dependency",
+    openapi: "3.0.3",
+    rules: { dependencies: { nullable: { required: ["foo"] } } },
+  },
+])(
+  "a dependency on a property named nullable is still enforced ($label)",
+  async ({ openapi, rules }) => {
+    const spec = structuredClone(WIDGETS_SPEC);
+    spec.openapi = openapi;
+    const media: { schema: Record<string, unknown> } =
+      spec.paths["/widgets"].post.requestBody.content["application/json"];
+    media.schema = {
+      ...rules,
+      properties: {
+        foo: { type: "string" },
+        name: { type: "string" },
+        nullable: { type: "string" },
+      },
+      required: ["name"],
+      type: "object",
+    };
+
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+    try {
+      const missing = await client.callTool({
+        arguments: { body: { name: "lamp", nullable: "set" } },
+        name: "createWidget",
+      });
+      expect(missing.isError).toBe(true);
+      expect(fetchImpl).not.toHaveBeenCalled();
+
+      const result = await client.callTool({
+        arguments: { body: { foo: "bar", name: "lamp", nullable: "set" } },
+        name: "createWidget",
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
 test("keeps extra fields declared by unevaluatedProperties on a JSON request body", async () => {
   const spec = structuredClone(WIDGETS_SPEC);
   spec.openapi = "3.1.0";

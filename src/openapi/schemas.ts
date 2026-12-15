@@ -97,7 +97,7 @@ export interface ParameterMapping {
   style?: string;
 }
 
-type WalkMode = "data" | "schema" | "schemaMap";
+type WalkMode = "data" | "dependencyMap" | "schema" | "schemaMap";
 
 /**
  * Flattens a route's path/query/header/cookie parameters and request body
@@ -1190,6 +1190,8 @@ function requiredNameHasAnnotation(
  * - `"schemaMap"` — a name-to-schema map (`properties`, `$defs`, ...). Its
  *   keys are author-chosen names, so a property literally named `nullable`
  *   or `$ref` is a field, not a keyword, and must survive untouched.
+ * - `"dependencyMap"` — `dependencies` or `dependentRequired`. Keys are
+ *   property names. A schema value is rewritten; a name list is data.
  * - `"data"` — arbitrary values (`default`, `enum`, `example`, ...). Not
  *   schemas at all; passed through verbatim.
  *
@@ -1204,6 +1206,25 @@ function rewriteNode(
 ): unknown {
   if (mode === "data") {
     return value;
+  }
+
+  if (mode === "dependencyMap") {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return value;
+    }
+
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(
+        ([key, entryValue]) => [
+          key,
+          entryValue !== null &&
+          typeof entryValue === "object" &&
+          !Array.isArray(entryValue)
+            ? rewriteNode(entryValue, "schema", stripExamples)
+            : entryValue,
+        ],
+      ),
+    );
   }
 
   if (Array.isArray(value)) {
@@ -1229,6 +1250,10 @@ function rewriteNode(
         entryValue.startsWith("#/components/schemas/")
       ) {
         return [key, entryValue.replace("#/components/schemas/", "#/$defs/")];
+      }
+
+      if (key === "dependencies" || key === "dependentRequired") {
+        return [key, rewriteNode(entryValue, "dependencyMap", stripExamples)];
       }
 
       return [key, rewriteNode(entryValue, childMode(key), stripExamples)];

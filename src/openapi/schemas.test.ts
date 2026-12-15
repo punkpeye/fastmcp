@@ -718,6 +718,32 @@ test.each([
   },
 );
 
+test("a property named nullable keeps its dependency rules", () => {
+  expect(
+    rewriteComponentRefs({
+      dependencies: {
+        card: ["cvc"],
+        credit_card: {
+          properties: { billing: { nullable: true, type: "string" } },
+        },
+        nullable: { required: ["x"] },
+      },
+      dependentRequired: { card: ["cvc"], nullable: ["foo"] },
+      type: "object",
+    }),
+  ).toEqual({
+    dependencies: {
+      card: ["cvc"],
+      credit_card: {
+        properties: { billing: { type: ["string", "null"] } },
+      },
+      nullable: { required: ["x"] },
+    },
+    dependentRequired: { card: ["cvc"], nullable: ["foo"] },
+    type: "object",
+  });
+});
+
 test("boolean exclusive bounds are converted in nested and shared schemas, but not in property names", () => {
   const document: BundledOpenApiDocument = {
     components: {
