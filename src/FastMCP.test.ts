@@ -250,6 +250,31 @@ test("health endpoint returns ok", async () => {
   }
 });
 
+test("health endpoint sends its default body as utf-8", async () => {
+  const port = await getTestPort();
+
+  const server = new FastMCP({
+    name: "Test",
+    version: "1.0.0",
+  });
+
+  await server.start({
+    httpStream: { port },
+    transportType: "httpStream",
+  });
+
+  try {
+    const response = await fetch(`http://localhost:${port}/health`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe(
+      "text/plain; charset=utf-8",
+    );
+    expect(await response.text()).toBe("✓ Ok");
+  } finally {
+    await server.stop();
+  }
+});
+
 test("health and ready endpoints respect httpStream basePath", async () => {
   const port = await getTestPort();
 

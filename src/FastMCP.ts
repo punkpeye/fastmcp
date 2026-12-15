@@ -5412,7 +5412,9 @@ export class FastMCP<
         ) {
           res
             .writeHead(healthConfig.status ?? 200, {
-              "Content-Type": "text/plain",
+              // The default body "✓ Ok" is not ASCII, and text/plain without a
+              // charset is read as US-ASCII (RFC 2046) or Latin-1 by clients.
+              "Content-Type": "text/plain; charset=utf-8",
             })
             .end(
               req.method === "HEAD"
