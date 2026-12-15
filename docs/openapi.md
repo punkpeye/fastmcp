@@ -119,7 +119,7 @@ Query parameters with `allowReserved: true` preserve query-safe reserved charact
 
 For form-style query arrays and objects, `explode` defaults to `true`. Form-body encoding is unchanged by this flag.
 
-With `explode: false`, a comma inside an item is percent-encoded and the separator stays a comma. `["x,y", "z"]` is sent as `fields=x%2Cy,z`, and `{ "a,b": "c" }` as `color=a%2Cb,c`. Split on commas that are not percent-encoded, then decode each piece. `spaceDelimited` and `pipeDelimited` separators are `%20` and `%7C` in the query string, the same encoding a space or pipe inside a value receives, so those styles cannot keep a delimiter that appears in the data.
+With `explode: false`, a comma inside an item is percent-encoded and the separator stays a comma. `["x,y", "z"]` is sent as `fields=x%2Cy,z`, and `{ "a,b": "c" }` as `color=a%2Cb,c`. Split on commas that are not percent-encoded, then decode each piece. `spaceDelimited` and `pipeDelimited` separators are encoded exactly like a space or pipe inside a value, so those styles cannot tell a delimiter in the data from a separator.
 
 Form-style, `spaceDelimited` and `pipeDelimited` query objects support scalar property values; nested objects/arrays require `deepObject` serialization.
 
