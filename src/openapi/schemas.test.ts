@@ -718,6 +718,32 @@ test.each([
   },
 );
 
+test("a property named nullable keeps its dependency rules", () => {
+  expect(
+    rewriteComponentRefs({
+      dependencies: {
+        card: ["cvc"],
+        credit_card: {
+          properties: { billing: { nullable: true, type: "string" } },
+        },
+        nullable: { required: ["x"] },
+      },
+      dependentRequired: { card: ["cvc"], nullable: ["foo"] },
+      type: "object",
+    }),
+  ).toEqual({
+    dependencies: {
+      card: ["cvc"],
+      credit_card: {
+        properties: { billing: { type: ["string", "null"] } },
+      },
+      nullable: { required: ["x"] },
+    },
+    dependentRequired: { card: ["cvc"], nullable: ["foo"] },
+    type: "object",
+  });
+});
+
 test("boolean exclusive bounds are converted in nested and shared schemas, but not in property names", () => {
   const document: BundledOpenApiDocument = {
     components: {
@@ -2301,6 +2327,62 @@ test("application/json parameter content matches a media type with parameters", 
         {
           content: {
             "Application/JSON; charset=utf-8": { schema: FILTER_SCHEMA },
+          },
+          in: "query",
+          name: "filter",
+        },
+      ],
+    }),
+    undefined,
+  );
+
+  expect(flatSchema.properties).toEqual({ filter: FILTER_SCHEMA });
+  expect(parameterMap.filter).toMatchObject({ encoding: "json" });
+});
+
+test.each([
+  "application/vnd.api+json",
+  "application/vnd.api+json; charset=utf-8",
+  "Application/Merge-Patch+JSON",
+])(
+  "parameter content declared as %s keeps that schema and JSON encoding",
+  (contentType) => {
+    const { flatSchema, parameterMap } = buildFlatSchema(
+      route({
+        parameters: [
+          {
+            content: { [contentType]: { schema: FILTER_SCHEMA } },
+            in: "query",
+            name: "filter",
+            required: true,
+          },
+        ],
+      }),
+      undefined,
+    );
+
+    expect(flatSchema.properties).toEqual({ filter: FILTER_SCHEMA });
+    expect(flatSchema.required).toEqual(["filter"]);
+    expect(parameterMap.filter).toMatchObject({
+      encoding: "json",
+      in: "query",
+      name: "filter",
+    });
+  },
+);
+
+test("application/json parameter content wins over a vendor JSON type", () => {
+  const vendor = {
+    properties: { sku: { type: "string" } },
+    type: "object",
+  };
+  const { flatSchema, parameterMap } = buildFlatSchema(
+    route({
+      parameters: [
+        {
+          content: {
+            "application/json": { schema: FILTER_SCHEMA },
+            "application/vnd.api+json": { schema: vendor },
           },
           in: "query",
           name: "filter",

@@ -24,8 +24,10 @@ import {
 /**
  * Whether a header lists a media type. RFC 9110 compares type, subtype and
  * parameter names case-insensitively, so `Application/JSON` names the same
- * type as `application/json`. Parameters such as `q=0.9` are ignored: only
- * the ranges matter here, and `*` stays a wildcard rather than a match.
+ * type as `application/json`. A non-zero weight such as `q=0.9` is ignored:
+ * only the ranges matter here, and `*` stays a wildcard rather than a match.
+ * A range weighted `q=0` is left out, since RFC 9110 (section 12.4.2) reads
+ * that weight as "not acceptable".
  */
 export const listsMediaType = (
   header: null | string,
@@ -35,7 +37,17 @@ export const listsMediaType = (
   header
     .toLowerCase()
     .split(",")
-    .some((range) => range.split(";")[0].trim() === mediaType);
+    .some((range) => {
+      const [type, ...parameters] = range.split(";");
+
+      return (
+        type.trim() === mediaType &&
+        !parameters.some((parameter) => {
+          const [name, value = ""] = parameter.split("=");
+          return name.trim() === "q" && /^0(\.0{0,3})?$/.test(value.trim());
+        })
+      );
+    });
 
 /**
  * The error message for a request whose `MCP-Protocol-Version` header names a

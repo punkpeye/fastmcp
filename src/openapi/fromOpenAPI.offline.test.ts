@@ -955,7 +955,7 @@ test.each([
       const url = new URL(calledUrl);
       expect(url.pathname).toBe("/files/123");
       expect(url.search).toBe(
-        explode === false ? "?fields=id%2Cname" : "?fields=id&fields=name",
+        explode === false ? "?fields=id,name" : "?fields=id&fields=name",
       );
       expect(url.searchParams.getAll("fields")).toEqual(expected);
     } finally {
@@ -1037,7 +1037,7 @@ test.each([
       );
       expect(url.search).toBe(
         explode === false
-          ? "?filter=active%2Cfalse%2Ccount%2C0%2Cdisplay+name%2Ca%26b%3Dc%2B%E6%96%87+%E5%AD%97"
+          ? "?filter=active,false,count,0,display+name,a%26b%3Dc%2B%E6%96%87+%E5%AD%97"
           : "?active=false&count=0&display+name=a%26b%3Dc%2B%E6%96%87+%E5%AD%97",
       );
     } finally {
@@ -1296,6 +1296,59 @@ test.each([
           expect(fetchImpl).not.toHaveBeenCalled();
         }
       }
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
+test.each([
+  {
+    label: "dependentRequired",
+    openapi: "3.1.0",
+    rules: { dependentRequired: { nullable: ["foo"] } },
+  },
+  {
+    label: "an OpenAPI 3.0 schema dependency",
+    openapi: "3.0.3",
+    rules: { dependencies: { nullable: { required: ["foo"] } } },
+  },
+])(
+  "a dependency on a property named nullable is still enforced ($label)",
+  async ({ openapi, rules }) => {
+    const spec = structuredClone(WIDGETS_SPEC);
+    spec.openapi = openapi;
+    const media: { schema: Record<string, unknown> } =
+      spec.paths["/widgets"].post.requestBody.content["application/json"];
+    media.schema = {
+      ...rules,
+      properties: {
+        foo: { type: "string" },
+        name: { type: "string" },
+        nullable: { type: "string" },
+      },
+      required: ["name"],
+      type: "object",
+    };
+
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+    try {
+      const missing = await client.callTool({
+        arguments: { body: { name: "lamp", nullable: "set" } },
+        name: "createWidget",
+      });
+      expect(missing.isError).toBe(true);
+      expect(fetchImpl).not.toHaveBeenCalled();
+
+      const result = await client.callTool({
+        arguments: { body: { foo: "bar", name: "lamp", nullable: "set" } },
+        name: "createWidget",
+      });
+      expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+      expect(fetchImpl).toHaveBeenCalledOnce();
     } finally {
       await client.close();
       await server.stop();
@@ -2778,7 +2831,7 @@ test.each([
     path: "/search",
   },
   {
-    expectedPath: "/search?filter=owner%2Calice+%26+bob%2Cstatus%2Cactive",
+    expectedPath: "/search?filter=owner,alice+%26+bob,status,active",
     label: "unexploded form query",
     parameter: { explode: false, in: "query", style: "form" },
     path: "/search",
@@ -4658,6 +4711,73 @@ test("a query parameter declared with application/json content is advertised as 
     expect(new URL(calledUrl).searchParams.get("filter")).toBe(
       JSON.stringify(filter),
     );
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
+test("a query parameter declared with a +json content type is sent as one JSON value", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () =>
+      new Response("{}", { headers: { "content-type": "application/json" } }),
+  );
+  const filter = { id: "1", name: "lamp" };
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      info: { title: "Widgets API", version: "1.0.0" },
+      openapi: "3.1.0",
+      paths: {
+        "/widgets": {
+          get: {
+            operationId: "listWidgets",
+            parameters: [
+              {
+                content: {
+                  "application/vnd.api+json": {
+                    schema: {
+                      properties: {
+                        id: { type: "string" },
+                        name: { type: "string" },
+                      },
+                      required: ["id"],
+                      type: "object",
+                    },
+                  },
+                },
+                in: "query",
+                name: "filter",
+                required: true,
+              },
+            ],
+            responses: { 200: { description: "OK" } },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    const { tools } = await client.listTools();
+    expect(tools[0]?.inputSchema.properties).toMatchObject({
+      filter: {
+        properties: { id: { type: "string" }, name: { type: "string" } },
+        required: ["id"],
+        type: "object",
+      },
+    });
+
+    const result = await client.callTool({
+      arguments: { filter },
+      name: "listWidgets",
+    });
+    expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+    expect(
+      new URL(fetchImpl.mock.calls[0]![0]).searchParams.get("filter"),
+    ).toBe(JSON.stringify(filter));
   } finally {
     await client.close();
     await server.stop();

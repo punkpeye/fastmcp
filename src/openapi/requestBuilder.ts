@@ -184,9 +184,10 @@ function appendBracketPairs(
  * real, if less common, OpenAPI styles — Stripe alone uses `deepObject` 354
  * times across its filter/expand-style query params. The default `form`
  * style uses repeated keys for arrays and property pairs for objects unless
- * `explode: false` requests a single comma-separated value. Empty form-style
- * arrays and objects remain omitted. An array's object items are sent as JSON
- * (see `serializeItem`).
+ * `explode: false` requests a single comma-separated value, returned as its
+ * own query string so the separator comma is not encoded again. Empty
+ * form-style arrays and objects remain omitted. An array's object items are
+ * sent as JSON (see `serializeItem`).
  */
 function appendQueryValue(
   query: URLSearchParams,
@@ -194,12 +195,13 @@ function appendQueryValue(
   style: string | undefined,
   value: unknown,
   explode: boolean | undefined,
-): void {
+  allowReserved: boolean | undefined,
+): string | undefined {
   value = withoutNullMembers(value);
 
   if (style === "deepObject") {
     appendBracketPairs(query, name, value);
-    return;
+    return undefined;
   }
 
   if (style === "spaceDelimited" || style === "pipeDelimited") {
@@ -213,12 +215,12 @@ function appendQueryValue(
     // An empty array or object expands to nothing, as it does for the
     // form style below, instead of sending a bare `name=`.
     if (items.length === 0) {
-      return;
+      return undefined;
     }
 
     const separator = style === "spaceDelimited" ? " " : "|";
     query.append(name, items.map(serializeItem).join(separator));
-    return;
+    return undefined;
   }
 
   if (
@@ -230,19 +232,20 @@ function appendQueryValue(
     const entries = Object.entries(value as Record<string, unknown>);
 
     if (explode === false) {
-      if (entries.length > 0) {
-        query.append(
-          name,
-          entries.flatMap(([key, item]) => [key, String(item)]).join(","),
-        );
-      }
-    } else {
-      for (const [key, item] of entries) {
-        query.append(key, String(item));
-      }
+      return entries.length > 0
+        ? commaSeparatedQuery(
+            name,
+            entries.flatMap(([key, item]) => [key, item]),
+            allowReserved,
+          )
+        : undefined;
     }
 
-    return;
+    for (const [key, item] of entries) {
+      query.append(key, String(item));
+    }
+
+    return undefined;
   }
 
   if (
@@ -251,13 +254,14 @@ function appendQueryValue(
     Array.isArray(value) &&
     value.length > 0
   ) {
-    query.append(name, value.map(serializeItem).join(","));
-    return;
+    return commaSeparatedQuery(name, value, allowReserved);
   }
 
   for (const item of Array.isArray(value) ? value : [value]) {
     query.append(name, serializeItem(item));
   }
+
+  return undefined;
 }
 
 /**
@@ -285,6 +289,25 @@ function assertNoSubstitutedDotSegments(
       );
     }
   }
+}
+
+/**
+ * Form `explode: false`: encode each key, value, or array item, then join
+ * with a raw comma. `URLSearchParams` would encode that comma too, so a
+ * comma inside an item (`x,y`) could not be told from the separator.
+ */
+function commaSeparatedQuery(
+  name: string,
+  parts: unknown[],
+  allowReserved: boolean | undefined,
+): string {
+  const value = parts
+    .map((part) => encodeQueryComponent(serializeItem(part)))
+    .join(",");
+
+  return `${encodeQueryComponent(name)}=${
+    allowReserved ? expandReservedQueryValue(value) : value
+  }`;
 }
 
 /**
@@ -595,6 +618,26 @@ function encodePrefixedPathValue(
     .join("");
 }
 
+/** One query component, encoded the way `URLSearchParams` encodes a value. */
+function encodeQueryComponent(value: string): string {
+  const params = new URLSearchParams();
+  params.set("v", value);
+  return params.toString().slice(2);
+}
+
+/**
+ * Reserved expansion applies to one already-encoded query value. `+` is a
+ * space. A `%25XX` triple stays escaped. The listed reserved bytes are
+ * decoded; delimiters that would split the query stay encoded.
+ */
+function expandReservedQueryValue(value: string): string {
+  return value.replace(
+    /\+|%25([\da-f]{2})|%(21|24|27|28|29|2c|2f|3a|3b|3f|40|7e)/gi,
+    (match, triple: string | undefined) =>
+      triple ? `%${triple}` : match === "+" ? "%20" : decodeURIComponent(match),
+  );
+}
+
 async function fetchResponse(
   options: ExecuteRequestOptions,
 ): Promise<Response> {
@@ -662,7 +705,11 @@ async function fetchResponse(
           mapping.name,
           mapping.encoding === "json"
             ? JSON.stringify(value)
-            : serializeHeaderValue(value, mapping.style, mapping.explode),
+            : serializeHeaderValue(
+                withoutNullMembers(value),
+                mapping.style,
+                mapping.explode,
+              ),
         );
         break;
       case "path":
@@ -687,14 +734,18 @@ async function fetchResponse(
           break;
         }
 
-        appendQueryValue(
+        const commaSeparated = appendQueryValue(
           query,
           mapping.name,
           mapping.style,
           value,
           mapping.explode,
+          mapping.allowReserved,
         );
-        if (query.size > 0) {
+
+        if (commaSeparated) {
+          queryParts.push(commaSeparated);
+        } else if (query.size > 0) {
           queryParts.push(serializeQuery(query, mapping.allowReserved));
         }
         break;
@@ -835,7 +886,9 @@ async function resolveHeaders(
 /**
  * Flat simple-style header objects use alternating keys/values, or key=value
  * pairs when exploded, and arrays comma-separated items, an object item as
- * JSON (see `serializeItem`). Unlike a path value, a header is sent as given:
+ * JSON (see `serializeItem`). A null item or member is left out, as it is
+ * for a query or cookie value (see `withoutNullMembers`). Unlike a path value,
+ * a header is sent as given:
  * OpenAPI 3.2 rules out percent-encoding one, and scalar and array headers
  * are not encoded either. Other styles/shapes retain their existing string
  * conversion.
@@ -901,16 +954,7 @@ function serializeQuery(
     .split("&")
     .map((pair) => {
       const [name, value] = pair.split("=");
-      const expanded = value.replace(
-        /\+|%25([\da-f]{2})|%(21|24|27|28|29|2c|2f|3a|3b|3f|40|7e)/gi,
-        (match, triple: string | undefined) =>
-          triple
-            ? `%${triple}`
-            : match === "+"
-              ? "%20"
-              : decodeURIComponent(match),
-      );
-      return `${name}=${expanded}`;
+      return `${name}=${expandReservedQueryValue(value)}`;
     })
     .join("&");
 }

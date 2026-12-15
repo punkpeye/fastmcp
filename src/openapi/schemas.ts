@@ -91,9 +91,9 @@ export interface ParameterMapping {
   /** Only meaningful for `in: "query"` — see `OpenApiParameter.allowReserved`. */
   allowReserved?: boolean;
   /**
-   * Set when the parameter is declared with `content: application/json`
-   * instead of `schema`. The value is one JSON string; `style` and
-   * `explode` do not apply.
+   * Set when the parameter is declared with JSON `content` (`application/json`
+   * or a `+json` suffix) instead of `schema`. The value is one JSON string;
+   * `style` and `explode` do not apply.
    */
   encoding?: "json";
   explode?: boolean;
@@ -103,7 +103,7 @@ export interface ParameterMapping {
   style?: string;
 }
 
-type WalkMode = "data" | "schema" | "schemaMap";
+type WalkMode = "data" | "dependencyMap" | "schema" | "schemaMap";
 
 /**
  * Flattens a route's path/query/header/cookie parameters and request body
@@ -1065,12 +1065,13 @@ function omitRequiredByAnnotation(
  * serialized.
  *
  * `schema` and `content` are mutually exclusive. A parameter that only has
- * `content: application/json` takes that media type's schema and is sent as
- * one JSON value (not form or `deepObject` expansion). Any other media type
- * keeps the plain string input it always had, sent as given: a string can
- * carry text such as XML, so the operation stays usable instead of being
- * skipped. A `schema` wins when both are present: that document is not a
- * valid parameter, and this keeps the shape the module already carried.
+ * JSON content — `application/json`, or a media type with a `+json` suffix —
+ * takes that media type's schema and is sent as one JSON value (not form or
+ * `deepObject` expansion). Any other media type keeps the plain string input
+ * it always had, sent as given: a string can carry text such as XML, so the
+ * operation stays usable instead of being skipped. A `schema` wins when both
+ * are present: that document is not a valid parameter, and this keeps the
+ * shape the module already carried.
  */
 function parameterInput(param: OpenApiParameter): {
   encoding?: "json";
@@ -1078,7 +1079,7 @@ function parameterInput(param: OpenApiParameter): {
 } {
   const json =
     param.schema === undefined
-      ? findMediaType(param.content, "application/json")
+      ? findJsonContent(param.content)?.mediaType
       : undefined;
 
   if (!json) {
@@ -1231,6 +1232,8 @@ function requiredNameHasAnnotation(
  * - `"schemaMap"` — a name-to-schema map (`properties`, `$defs`, ...). Its
  *   keys are author-chosen names, so a property literally named `nullable`
  *   or `$ref` is a field, not a keyword, and must survive untouched.
+ * - `"dependencyMap"` — `dependencies` or `dependentRequired`. Keys are
+ *   property names. A schema value is rewritten; a name list is data.
  * - `"data"` — arbitrary values (`default`, `enum`, `example`, ...). Not
  *   schemas at all; passed through verbatim.
  *
@@ -1245,6 +1248,25 @@ function rewriteNode(
 ): unknown {
   if (mode === "data") {
     return value;
+  }
+
+  if (mode === "dependencyMap") {
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+      return value;
+    }
+
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(
+        ([key, entryValue]) => [
+          key,
+          entryValue !== null &&
+          typeof entryValue === "object" &&
+          !Array.isArray(entryValue)
+            ? rewriteNode(entryValue, "schema", stripExamples)
+            : entryValue,
+        ],
+      ),
+    );
   }
 
   if (Array.isArray(value)) {
@@ -1270,6 +1292,10 @@ function rewriteNode(
         entryValue.startsWith("#/components/schemas/")
       ) {
         return [key, entryValue.replace("#/components/schemas/", "#/$defs/")];
+      }
+
+      if (key === "dependencies" || key === "dependentRequired") {
+        return [key, rewriteNode(entryValue, "dependencyMap", stripExamples)];
       }
 
       return [key, rewriteNode(entryValue, childMode(key), stripExamples)];

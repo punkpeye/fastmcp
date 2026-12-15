@@ -1346,7 +1346,7 @@ test.each([
   expect([...query.keys()]).toEqual(expected.map(() => "fields"));
 });
 
-test("a form query array with explode: false encodes member commas like separators", async () => {
+test("a form query array with explode: false keeps a comma inside an item", async () => {
   const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
 
   await executeRequest({
@@ -1361,10 +1361,31 @@ test("a form query array with explode: false encodes member commas like separato
 
   const [calledUrl] = fetchImpl.mock.calls[0]!;
   const url = new URL(calledUrl);
-  expect(url.search).toBe("?fields=x%2Cy%2Cz");
-  // Decoding produces one value; splitting it on commas cannot recover
-  // the original array items. No item-level escaping is implemented.
+  // The comma inside "x,y" is encoded. The separator between items is not,
+  // so a receiver can split the raw value and then decode each item.
+  expect(url.search).toBe("?fields=x%2Cy,z");
   expect(url.searchParams.getAll("fields")).toEqual(["x,y,z"]);
+});
+
+test("explode: false encodes commas in object keys and values before joining", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+  const searchFor = async (value: unknown) => {
+    fetchImpl.mockClear();
+    await executeRequest({
+      args: { color: value },
+      fetchImpl,
+      parameterMap: {
+        color: { explode: false, in: "query", name: "color", style: "form" },
+      },
+      route: route({ path: "/files" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+    const [calledUrl] = fetchImpl.mock.calls[0]!;
+    return new URL(calledUrl).search;
+  };
+
+  expect(await searchFor({ "a,b": "c" })).toBe("?color=a%2Cb,c");
+  expect(await searchFor({ a: "b,c" })).toBe("?color=a,b%2Cc");
 });
 
 test("a spaceDelimited query parameter tolerates a caller passing a scalar instead of an array", async () => {
@@ -1494,7 +1515,7 @@ test.each([
     value: ["a", null, "b"],
   },
   {
-    expected: "?ids=a%2Cb",
+    expected: "?ids=a,b",
     label: "form array with explode: false",
     mapping: { explode: false },
     value: ["a", null, "b"],
@@ -1506,7 +1527,7 @@ test.each([
     value: { a: 1, b: null },
   },
   {
-    expected: "?ids=a%2C1",
+    expected: "?ids=a,1",
     label: "form object with explode: false",
     mapping: { explode: false },
     value: { a: 1, b: null },
@@ -1538,6 +1559,51 @@ test.each([
 
     const [calledUrl] = fetchImpl.mock.calls[0]!;
     expect(new URL(calledUrl).search).toBe(expected);
+  },
+);
+
+test.each([
+  {
+    expected: "a,b",
+    label: "array",
+    mapping: {},
+    value: ["a", null, "b"],
+  },
+  {
+    expected: "a,1",
+    label: "object",
+    mapping: {},
+    value: { a: 1, b: null },
+  },
+  {
+    expected: "a=1",
+    label: "object with explode: true",
+    mapping: { explode: true },
+    value: { a: 1, b: null },
+  },
+  {
+    expected: '{"G":200},b',
+    label: "array of objects",
+    mapping: {},
+    value: [{ G: 200, R: null }, null, "b"],
+  },
+])(
+  "a null member of a $label header value is left out",
+  async ({ expected, mapping, value }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+    await executeRequest({
+      args: { filter: value },
+      fetchImpl,
+      parameterMap: {
+        filter: { in: "header", name: "X-Filter", ...mapping },
+      },
+      route: route({ path: "/pets" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+
+    const headers = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
+    expect(headers.get("x-filter")).toBe(expected);
   },
 );
 
@@ -1700,7 +1766,7 @@ test.each([true, false])(
     expect(new URL(calledUrl).search).toBe(
       explode
         ? `?color=${encodedObjects[0]}&color=${encodedObjects[1]}`
-        : `?color=${encodedObjects.join("%2C")}`,
+        : `?color=${encodedObjects.join(",")}`,
     );
   },
 );

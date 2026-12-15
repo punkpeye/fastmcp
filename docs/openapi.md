@@ -41,7 +41,7 @@ Tool inputs combine path, query, header, cookie, and body fields. If a parameter
 
 A top-level parameter or flattened body property named `__proto__` also receives an alias, because the schema validator does not validate that literal property name. For example, a path parameter becomes `__proto____path` and a body property becomes `__proto____body`; occupied aliases receive the same numeric suffixes. The HTTP field name remains `__proto__`. This does not rename properties inside nested or whole-body schemas.
 
-A parameter declared with `content: application/json` instead of `schema` takes that media type's schema as its input and is sent as one JSON value: percent-encoded in a path, query or cookie, and as-is in a header. `style`, `explode` and `allowReserved` don't apply to it, and a `null` is sent as JSON `null`. A parameter declared with any other media type stays a plain string input, sent as given.
+A parameter declared with JSON `content` instead of `schema` takes that media type's schema as its input and is sent as one JSON value: percent-encoded in a path, query or cookie, and as-is in a header. JSON here is `application/json` or a `+json` suffix such as `application/vnd.api+json`; an exact `application/json` entry wins when both are present. `style`, `explode` and `allowReserved` don't apply to it, and a `null` is sent as JSON `null`. A parameter declared with any other media type, such as `application/xml` or `text/plain`, stays a plain string input, sent as given.
 
 HEAD operations become tools too. Like GET, they ignore any declared request body because `fetch` cannot send one. HEAD responses remain empty text results without an `outputSchema`, even when the spec declares a JSON response schema.
 
@@ -113,13 +113,13 @@ Query parameters are serialized according to their declared `style`:
 
 - `deepObject` (e.g. Stripe's `created[gte]=...`, `expand[]=...` filters) expands as bracket-notation pairs.
 - `spaceDelimited` / `pipeDelimited` array values join into a single space- or pipe-separated value, and object values join their keys and values in turn, such as `R|100|G|200` (decoded value).
-- `form` (the default when no style is declared) uses repeated keys for arrays — `tag=a&tag=b` — and property pairs for objects — `R=100&G=200`. With `explode: false`, arrays use a single comma-separated value, such as `fields=id%2Cname` (decoded value: `id,name`), and objects use alternating keys and values, such as `color=R%2C100%2CG%2C200` (decoded value: `R,100,G,200`). Values are URL-encoded; empty form-style arrays and objects are omitted.
+- `form` (the default when no style is declared) uses repeated keys for arrays — `tag=a&tag=b` — and property pairs for objects — `R=100&G=200`. With `explode: false`, arrays use a single comma-separated value, such as `fields=id,name`, and objects use alternating keys and values, such as `color=R,100,G,200`. Each item, key, and value is URL-encoded before the comma is added; empty form-style arrays and objects are omitted.
 
 Query parameters with `allowReserved: true` preserve query-safe reserved characters such as `/`, `:`, `?`, and `,`, plus existing percent-encoded triples (`%2F` stays `%2F`). Raw `[]#&=+` remain encoded to preserve the query structure and values; HTTP(S) URL serialization also encodes apostrophes. Other unsafe characters and Unicode are percent-encoded. Parameter names and query parameters with `allowReserved: false` or no flag keep their existing encoding.
 
 For form-style query arrays and objects, `explode` defaults to `true`. Form-body encoding is unchanged by this flag.
 
-With `explode: false`, commas inside individual array items or object keys/values are not escaped separately from the separators. For example, `["x,y", "z"]` is sent as `fields=x%2Cy%2Cz`; a server that URL-decodes and then splits on commas cannot distinguish the comma inside the first item from a separator.
+With `explode: false`, a comma inside an item is percent-encoded and the separator stays a comma. `["x,y", "z"]` is sent as `fields=x%2Cy,z`, and `{ "a,b": "c" }` as `color=a%2Cb,c`. Split on commas that are not percent-encoded, then decode each piece. `spaceDelimited` and `pipeDelimited` separators are encoded exactly like a space or pipe inside a value, so those styles cannot tell a delimiter in the data from a separator.
 
 Form-style, `spaceDelimited` and `pipeDelimited` query objects support scalar property values; nested objects/arrays require `deepObject` serialization.
 
