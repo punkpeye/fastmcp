@@ -955,7 +955,7 @@ test.each([
       const url = new URL(calledUrl);
       expect(url.pathname).toBe("/files/123");
       expect(url.search).toBe(
-        explode === false ? "?fields=id%2Cname" : "?fields=id&fields=name",
+        explode === false ? "?fields=id,name" : "?fields=id&fields=name",
       );
       expect(url.searchParams.getAll("fields")).toEqual(expected);
     } finally {
@@ -1037,7 +1037,7 @@ test.each([
       );
       expect(url.search).toBe(
         explode === false
-          ? "?filter=active%2Cfalse%2Ccount%2C0%2Cdisplay+name%2Ca%26b%3Dc%2B%E6%96%87+%E5%AD%97"
+          ? "?filter=active,false,count,0,display+name,a%26b%3Dc%2B%E6%96%87+%E5%AD%97"
           : "?active=false&count=0&display+name=a%26b%3Dc%2B%E6%96%87+%E5%AD%97",
       );
     } finally {
@@ -2778,7 +2778,7 @@ test.each([
     path: "/search",
   },
   {
-    expectedPath: "/search?filter=owner%2Calice+%26+bob%2Cstatus%2Cactive",
+    expectedPath: "/search?filter=owner,alice+%26+bob,status,active",
     label: "unexploded form query",
     parameter: { explode: false, in: "query", style: "form" },
     path: "/search",
