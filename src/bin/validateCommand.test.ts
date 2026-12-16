@@ -544,8 +544,13 @@ describe("formatCommandFailure", () => {
       (thrown: unknown) => thrown,
     );
 
-    expect(formatCommandFailure(error)).toBe(
-      "spawn fastmcp-missing-command-for-test ENOENT",
+    // On Windows, execa runs a command it cannot find through cmd.exe, which
+    // prints its own reason ("is not recognized as an internal or external
+    // command"), in the language of the system, so only the name is certain.
+    expect(formatCommandFailure(error)).toEqual(
+      process.platform === "win32"
+        ? expect.stringContaining("fastmcp-missing-command-for-test")
+        : "spawn fastmcp-missing-command-for-test ENOENT",
     );
   });
 
