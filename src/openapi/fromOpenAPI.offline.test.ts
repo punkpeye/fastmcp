@@ -3000,6 +3000,7 @@ test("a form field uses the encoding object instead of the default expansion", a
                   encoding: {
                     color: { style: "pipeDelimited" },
                     created: { explode: true, style: "deepObject" },
+                    filter: { explode: true, style: "form" },
                     id: { explode: false, style: "form" },
                   },
                   schema: {
@@ -3009,12 +3010,27 @@ test("a form field uses the encoding object instead of the default expansion", a
                         properties: { gte: { type: "integer" } },
                         type: "object",
                       },
+                      filter: {
+                        properties: {
+                          active: { type: "boolean" },
+                          name: { type: "string" },
+                          range: {
+                            properties: { gte: { type: "integer" } },
+                            type: "object",
+                          },
+                        },
+                        type: "object",
+                      },
                       id: { items: { type: "string" }, type: "array" },
                       metadata: {
                         properties: { orderId: { type: "string" } },
                         type: "object",
                       },
                       tags: { items: { type: "string" }, type: "array" },
+                      toString: {
+                        properties: { label: { type: "string" } },
+                        type: "object",
+                      },
                     },
                     type: "object",
                   },
@@ -3036,9 +3052,11 @@ test("a form field uses the encoding object instead of the default expansion", a
       arguments: {
         color: ["red", "blue"],
         created: { gte: 1 },
+        filter: { active: false, name: "A&B", range: { gte: 2 } },
         id: ["a,b", "c"],
         metadata: { orderId: "o_1" },
         tags: ["x", "y"],
+        toString: { label: "text" },
       },
       name: "submit",
     });
@@ -3048,8 +3066,13 @@ test("a form field uses the encoding object instead of the default expansion", a
     expect(body).toContain("id=a%2Cb,c");
     expect(params.get("color")).toBe("red|blue");
     expect(params.get("created[gte]")).toBe("1");
+    expect(params.get("active")).toBe("false");
+    expect(params.get("name")).toBe("A&B");
+    expect(params.get("range[gte]")).toBe("2");
+    expect(params.has("filter[name]")).toBe(false);
     expect(params.get("metadata[orderId]")).toBe("o_1");
     expect(params.getAll("tags")).toEqual(["x", "y"]);
+    expect(params.get("toString[label]")).toBe("text");
   } finally {
     await server.sessions[0]?.close();
     await client.close();

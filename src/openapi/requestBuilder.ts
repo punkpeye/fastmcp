@@ -446,7 +446,24 @@ function encodeFormField(
   const explode = rule.explode ?? style === "form";
 
   if (style === "form" && explode) {
-    return undefined;
+    if (value === null || typeof value !== "object" || Array.isArray(value)) {
+      return undefined;
+    }
+
+    // As in a form query, each property becomes its own field. OpenAPI
+    // leaves nested values undefined, so one is expanded under its own name
+    // the way a field of its own would be, such as `range[gte]=2`.
+    const pairs = new URLSearchParams();
+
+    for (const [key, item] of Object.entries(
+      value as Record<string, unknown>,
+    )) {
+      if (item !== undefined) {
+        appendBracketPairs(pairs, key, item);
+      }
+    }
+
+    return pairs.toString();
   }
 
   const parts = Array.isArray(value)
