@@ -5295,6 +5295,26 @@ test.each([
     env: { FASTMCP_STATELESS: "1" },
     error: `FASTMCP_STATELESS must be "true" or "false", got "1"`,
   },
+  {
+    args: ["--transport", "http-stream", "--port", "8080abc"],
+    env: {},
+    error: `--port must be a whole number from 0 to 65535, got "8080abc"`,
+  },
+  {
+    args: ["--transport", "http-stream", "--port=300O"],
+    env: {},
+    error: `--port must be a whole number from 0 to 65535, got "300O"`,
+  },
+  {
+    args: ["--transport", "http-stream"],
+    env: { FASTMCP_PORT: "3000.5" },
+    error: `FASTMCP_PORT must be a whole number from 0 to 65535, got "3000.5"`,
+  },
+  {
+    args: ["--transport", "http-stream"],
+    env: { FASTMCP_PORT: "70000" },
+    error: `FASTMCP_PORT must be a whole number from 0 to 65535, got "70000"`,
+  },
 ])(
   "start() rejects a config it cannot read: $error",
   async ({ args, env, error }) => {
