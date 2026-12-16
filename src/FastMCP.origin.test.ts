@@ -341,7 +341,9 @@ describe("httpStream answers only the origins it means to", () => {
     expect(message).toContain("\\u009b31mred\\u0009end.");
   });
 
-  it.each(["127.1", "0x7f.0.0.1"])(
+  // Windows cannot listen on these spellings at all: its resolver does not
+  // read them as addresses, so `listen` fails with ENOTFOUND.
+  it.skipIf(process.platform === "win32").each(["127.1", "0x7f.0.0.1"])(
     "applies to a loopback address however it is written (%s)",
     async (host) => {
       const { port } = await start({ host });
