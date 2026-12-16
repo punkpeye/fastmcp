@@ -451,18 +451,18 @@ function encodeFormField(
     }
 
     // As in a form query, each property becomes its own field. OpenAPI
-    // leaves nested values undefined, so keep bracket notation for those.
+    // leaves nested values undefined, so one is expanded under its own name
+    // the way a field of its own would be, such as `range[gte]=2`.
     const pairs = new URLSearchParams();
+
     for (const [key, item] of Object.entries(
       value as Record<string, unknown>,
     )) {
-      if (typeof item === "object") {
-        return undefined;
-      }
       if (item !== undefined) {
-        pairs.append(key, String(item));
+        appendBracketPairs(pairs, key, item);
       }
     }
+
     return pairs.toString();
   }
 
