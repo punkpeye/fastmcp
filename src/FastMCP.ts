@@ -3933,6 +3933,29 @@ function parseBooleanSetting(
 }
 
 /**
+ * Reads a port from a CLI argument or environment variable. An empty value
+ * counts as unset, and anything but a whole number from 0 to 65535 throws
+ * rather than being cut down by parseInt, which would read "8080abc" as 8080
+ * and "300O" as 300.
+ */
+function parsePortSetting(
+  value: string | undefined,
+  source: string,
+): number | undefined {
+  if (!value) {
+    return undefined;
+  }
+
+  if (!/^\d+$/.test(value) || Number(value) > 65535) {
+    throw new Error(
+      `${source} must be a whole number from 0 to 65535, got "${value}"`,
+    );
+  }
+
+  return Number(value);
+}
+
+/**
  * Reads the transport from a CLI argument or environment variable. An empty
  * value counts as unset, and an unknown one throws rather than falling back
  * to stdio.
@@ -6162,9 +6185,11 @@ export class FastMCP<
       "stdio";
 
     if (transportType === "httpStream") {
-      const port = parseInt(
-        overrides?.httpStream?.port?.toString() || portArg || envPort || "8080",
-      );
+      const port =
+        overrides?.httpStream?.port ??
+        parsePortSetting(portArg, "--port") ??
+        parsePortSetting(envPort, "FASTMCP_PORT") ??
+        8080;
       const host =
         overrides?.httpStream?.host || hostArg || envHost || "localhost";
       const endpoint =
