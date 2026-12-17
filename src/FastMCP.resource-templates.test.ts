@@ -222,6 +222,93 @@ describe("resource template matching", () => {
     }
   });
 
+  it("reads a reserved expansion that is followed by a literal and a variable", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    const load = vi.fn(
+      async ({ name, path }: { name: string; path: string }) => ({
+        text: `${path} | ${name}`,
+      }),
+    );
+    server.addResourceTemplate({
+      arguments: [
+        { name: "path", required: true },
+        { name: "name", required: true },
+      ],
+      load,
+      name: "Notes",
+      uriTemplate: "file:///{+path}/{name}.md",
+    });
+    const client = await connect(server);
+    try {
+      const result = await client.readResource({
+        uri: "file:///a/b/c.md",
+      });
+      expect(result.contents[0]).toMatchObject({ text: "a/b | c" });
+
+      // "%2F" is a "/" inside one {name} value, so this still names a file
+      // called "c/d" under "a".
+      const encoded = await client.readResource({
+        uri: "file:///a/c%2Fd.md",
+      });
+      expect(encoded.contents[0]).toMatchObject({ text: "a | c/d" });
+
+      await expect(
+        client.readResource({ uri: "file:///a/b/c.txt" }),
+      ).rejects.toEqual(
+        expect.objectContaining({ code: ErrorCode.InvalidParams }),
+      );
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  });
+
+  it("bounds the split match by expression count and URI length", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    const load = vi.fn(async (args: Record<string, string>) => ({
+      text: `${args.p}|${args.n}`,
+    }));
+    server.addResourceTemplate({
+      arguments: [{ name: "p" }, { name: "n" }],
+      load,
+      name: "Two",
+      uriTemplate: "two://{+p}/{n}.md",
+    });
+    server.addResourceTemplate({
+      arguments: [{ name: "p" }, { name: "n" }, { name: "k" }],
+      load,
+      name: "Three",
+      uriTemplate: "three://{+p}/{n}-{k}.md",
+    });
+    const client = await connect(server);
+    const refused = expect.objectContaining({ code: ErrorCode.InvalidParams });
+    try {
+      // Within both limits the split is found.
+      const long = `two://${"a/".repeat(900)}b/c.md`;
+      const found = await client.readResource({ uri: long });
+      expect(found.contents[0]).toMatchObject({
+        text: `${"a/".repeat(900)}b|c`,
+      });
+
+      // A third expression is left to the first answer, which refuses it.
+      await expect(
+        client.readResource({ uri: "three://a/b/c-d.md" }),
+      ).rejects.toEqual(refused);
+
+      // So is a URI longer than 2048 characters, and quickly.
+      const started = performance.now();
+      await expect(
+        client.readResource({ uri: `two://${"a/".repeat(1100)}b/c.md` }),
+      ).rejects.toEqual(refused);
+      expect(performance.now() - started).toBeLessThan(500);
+      expect(load).toHaveBeenCalledTimes(1);
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  });
+
   it.each([
     {
       expected: { path: "a,b/c" },
