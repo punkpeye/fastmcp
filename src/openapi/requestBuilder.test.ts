@@ -1253,6 +1253,33 @@ test("a deepObject query parameter falls back to a plain key=value when the call
   expect(new URL(calledUrl).searchParams.get("created")).toBe("not-an-object");
 });
 
+test("spaceDelimited query arrays and objects use %20 between items", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+  await executeRequest({
+    args: { color: { G: 0, R: 100 }, q: "a b", tags: ["C++", "x/y", "a&b"] },
+    fetchImpl,
+    parameterMap: {
+      color: {
+        allowReserved: false,
+        in: "query",
+        name: "color",
+        style: "spaceDelimited",
+      },
+      q: { in: "query", name: "q" },
+      tags: { in: "query", name: "tags", style: "spaceDelimited" },
+    },
+    route: route({ method: "get" }),
+    servers: [{ url: "https://api.example.com" }],
+  });
+
+  const [calledUrl] = fetchImpl.mock.calls[0]!;
+  // searchParams decodes both "+" and "%20" as a space.
+  expect(new URL(calledUrl).search).toBe(
+    "?color=G%200%20R%20100&q=a+b&tags=C%2B%2B%20x%2Fy%20a%26b",
+  );
+});
+
 test.each(["spaceDelimited", "pipeDelimited"] as const)(
   "a %s query parameter joins array values into a single value",
   async (style) => {

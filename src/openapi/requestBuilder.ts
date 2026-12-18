@@ -759,7 +759,9 @@ async function fetchResponse(
         if (commaSeparated) {
           queryParts.push(commaSeparated);
         } else if (query.size > 0) {
-          queryParts.push(serializeQuery(query, mapping.allowReserved));
+          queryParts.push(
+            serializeQuery(query, mapping.allowReserved, mapping.style),
+          );
         }
         break;
       }
@@ -956,10 +958,11 @@ function serializeItem(item: unknown): string {
 function serializeQuery(
   query: URLSearchParams,
   allowReserved: boolean | undefined,
+  style?: string,
 ): string {
   const encoded = query.toString();
 
-  if (!allowReserved) {
+  if (!allowReserved && style !== "spaceDelimited") {
     return encoded;
   }
 
@@ -967,7 +970,12 @@ function serializeQuery(
     .split("&")
     .map((pair) => {
       const [name, value] = pair.split("=");
-      return `${name}=${expandReservedQueryValue(value)}`;
+      // OpenAPI requires %20 for spaceDelimited separators. URLSearchParams
+      // uses + for spaces and has already escaped literal plus signs as %2B.
+      const serialized = allowReserved
+        ? expandReservedQueryValue(value)
+        : value.replaceAll("+", "%20");
+      return `${name}=${serialized}`;
     })
     .join("&");
 }
