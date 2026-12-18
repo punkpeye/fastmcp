@@ -252,12 +252,18 @@ describe("resource template matching", () => {
       });
       expect(encoded.contents[0]).toMatchObject({ text: "a | c/d" });
 
+      // A {+path} value is passed on as written, at any depth.
+      const reserved = await client.readResource({
+        uri: "file:///a%20b/c%2Fd/e.md",
+      });
+      expect(reserved.contents[0]).toMatchObject({ text: "a%20b/c%2Fd | e" });
+
       await expect(
         client.readResource({ uri: "file:///a/b/c.txt" }),
       ).rejects.toEqual(
         expect.objectContaining({ code: ErrorCode.InvalidParams }),
       );
-      expect(load).toHaveBeenCalledTimes(2);
+      expect(load).toHaveBeenCalledTimes(3);
     } finally {
       await client.close();
       await server.stop();

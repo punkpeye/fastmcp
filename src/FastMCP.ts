@@ -3830,6 +3830,7 @@ function matchSplitByExpansion(
   }
 
   const names: string[] = [];
+  const reservedNames = new Set<string>();
   let pattern = "";
   let last = 0;
 
@@ -3849,6 +3850,11 @@ function matchSplitByExpansion(
     pattern += escapeRegExp(template.template.slice(last, expression.index));
     pattern += reserved ? "([^?#]*)" : "([^/?#]*)";
     names.push(name);
+
+    if (reserved) {
+      reservedNames.add(name);
+    }
+
     last = expression.index + expression[0].length;
   }
 
@@ -3864,7 +3870,10 @@ function matchSplitByExpansion(
 
   try {
     names.forEach((name, index) => {
-      match[name] = decodeURIComponent(found[index + 1]);
+      const value = found[index + 1];
+      // As in the first answer, a `{+name}` value is kept as written:
+      // reserved expansion passes percent-encoded triples through.
+      match[name] = reservedNames.has(name) ? value : decodeURIComponent(value);
     });
   } catch {
     return undefined;
