@@ -3734,6 +3734,10 @@ function cookieHeaders(req: http.IncomingMessage): Record<string, string> {
   return req.headers.cookie ? { cookie: req.headers.cookie } : {};
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 /**
  * Whether the address a server is bound to is on this machine alone:
  * `localhost`, a name under it, or a loopback address, however it is spelled.
@@ -3806,6 +3810,86 @@ function joinPaths(basePath: "" | `/${string}`, path: string): `/${string}` {
 }
 
 /**
+ * `uri-templates` ends a variable at the first occurrence of the literal that
+ * follows it, so `file:///{+path}/{name}.md` reads `file:///a/b/c.md` as
+ * `path: "a"`, `name: "b/c"`. That is a split no expansion produces, because
+ * `{name}` percent-encodes its "/", so the read is refused although
+ * `path: "a/b"`, `name: "c"` expands to exactly this URI. For a template made
+ * of `{name}` and `{+name}` expressions only, look for the split by matching
+ * each `{name}` within one segment and each `{+name}` across segments.
+ */
+function matchSplitByExpansion(
+  template: ReturnType<typeof parseURITemplate>,
+  uri: string,
+): Record<string, string> | undefined {
+  // Matching backtracks, and each further expression multiplies the work, so
+  // bound it: a long URI or a template with more than two expressions is left
+  // to the first answer.
+  if (uri.length > MAX_SPLIT_MATCH_URI_LENGTH) {
+    return undefined;
+  }
+
+  const names: string[] = [];
+  const reservedNames = new Set<string>();
+  let pattern = "";
+  let last = 0;
+
+  for (const expression of template.template.matchAll(/\{([^}]*)\}/g)) {
+    const body = expression[1];
+    const reserved = body.startsWith("+");
+    const name = reserved ? body.slice(1) : body;
+
+    if (!/^\w+$/.test(name) || names.includes(name)) {
+      return undefined;
+    }
+
+    if (names.length === MAX_SPLIT_MATCH_EXPRESSIONS) {
+      return undefined;
+    }
+
+    pattern += escapeRegExp(template.template.slice(last, expression.index));
+    pattern += reserved ? "([^?#]*)" : "([^/?#]*)";
+    names.push(name);
+
+    if (reserved) {
+      reservedNames.add(name);
+    }
+
+    last = expression.index + expression[0].length;
+  }
+
+  pattern += escapeRegExp(template.template.slice(last));
+
+  const found = new RegExp(`^${pattern}$`).exec(uri);
+
+  if (!found) {
+    return undefined;
+  }
+
+  const match: Record<string, string> = {};
+
+  try {
+    names.forEach((name, index) => {
+      const value = found[index + 1];
+      // As in the first answer, a `{+name}` value is kept as written:
+      // reserved expansion passes percent-encoded triples through.
+      match[name] = reservedNames.has(name) ? value : decodeURIComponent(value);
+    });
+  } catch {
+    return undefined;
+  }
+
+  // Only a split that expands back to this URI's segments counts.
+  return template.fill(match).split(/[?#]/, 1)[0].split("/").length ===
+    uri.split(/[?#]/, 1)[0].split("/").length
+    ? match
+    : undefined;
+}
+
+const MAX_SPLIT_MATCH_EXPRESSIONS = 2;
+const MAX_SPLIT_MATCH_URI_LENGTH = 2048;
+
+/**
  * Matches `uri` against a parsed resource template. `uri-templates` matches
  * greedily, so `{id}` in `docs://{id}` also takes `x/history`, `x?a=1` or
  * `x#f`: values that simple expansion would percent-encode and so can never
@@ -3862,7 +3946,9 @@ function matchUriTemplate(
       checksFragment && value.includes("#"),
     ].join();
 
-  return shape(template.fill(match)) === shape(uri) ? match : undefined;
+  return shape(template.fill(match)) === shape(uri)
+    ? match
+    : matchSplitByExpansion(template, uri);
 }
 
 function normalizeBasePath(path: string | undefined): "" | `/${string}` {
