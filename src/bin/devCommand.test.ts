@@ -11,6 +11,37 @@ import {
   DEV_SERVER_NAME,
 } from "./devCommand.js";
 
+describe("fastmcp dev", () => {
+  it.each([
+    { args: ["--tool"] },
+    { args: ["--tool", ""] },
+    { args: ["-t", "  "] },
+    { args: ["--tool", "add", "-t", "subtract"] },
+  ])("rejects $args before starting mcp-cli", async ({ args }) => {
+    const result = await execa(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        join(import.meta.dirname, "fastmcp.ts"),
+        "dev",
+        "server.ts",
+        "--verbose",
+        ...args,
+      ],
+      {
+        // Keep npx out of reach even if the CLI regresses.
+        env: { PATH: "" },
+        reject: false,
+      },
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("--tool requires a single non-empty name");
+    expect(result.stdout).not.toContain("Starting server");
+  });
+});
+
 describe("buildDevCommand", () => {
   it("launches the interactive inspector when no tool is given", () => {
     expect(buildDevCommand({ file: "server.ts" })).toEqual([

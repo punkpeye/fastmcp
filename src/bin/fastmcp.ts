@@ -62,6 +62,18 @@ await yargs(hideBin(process.argv))
       let configDir: string | undefined;
 
       try {
+        // yargs gives us "" for a missing value and an array for repeated flags.
+        if (
+          argv.tool !== undefined &&
+          (typeof argv.tool !== "string" || !argv.tool.trim())
+        ) {
+          console.error(
+            "[FastMCP Error] --tool requires a single non-empty name",
+          );
+          process.exitCode = 1;
+          return;
+        }
+
         if (argv.args !== undefined && !argv.tool) {
           console.error("[FastMCP Error] --args requires --tool");
           process.exitCode = 1;
