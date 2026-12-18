@@ -731,13 +731,21 @@ export class OAuthProxy {
       });
     }
 
-    // A forwarded challenge needs the verifier from the client's token request.
-    const clientCode = await this.generateAuthorizationCode(
-      transaction,
-      transaction.forwardPkce
-        ? { code, scope: transaction.scope }
-        : await this.exchangeUpstreamCode(code, transaction),
-    );
+    let clientCode: string;
+    try {
+      // A forwarded challenge needs the verifier from the client's token request.
+      clientCode = await this.generateAuthorizationCode(
+        transaction,
+        transaction.forwardPkce
+          ? { code, scope: transaction.scope }
+          : await this.exchangeUpstreamCode(code, transaction),
+      );
+    } catch (error) {
+      return this.redirectToClient(
+        transaction,
+        this.toAuthorizationError(error),
+      );
+    }
 
     return this.redirectToClient(transaction, { code: clientCode });
   }
@@ -2413,6 +2421,34 @@ export class OAuthProxy {
     await this.tokenStorage.delete(key);
 
     return stored;
+  }
+
+  /**
+   * The authorization response error for a failure after the provider returned
+   * its code. Token endpoint codes such as `invalid_grant` aren't valid there
+   * (RFC 6749 section 4.1.2.1), so anything but `access_denied` becomes
+   * `server_error`, with the original code kept in the description.
+   */
+  private toAuthorizationError(
+    error: unknown,
+  ): Pick<OAuthError, "error_description" | "error"> {
+    if (!(error instanceof OAuthProxyError)) {
+      return { error: "server_error" };
+    }
+    const code =
+      error.code === "access_denied" ? "access_denied" : "server_error";
+    const description = [
+      error.code === code ? undefined : error.code,
+      error.description,
+    ]
+      .filter(Boolean)
+      .join(": ");
+    return {
+      error: code,
+      error_description: OAUTH_ERROR_TEXT.test(description)
+        ? description
+        : undefined,
+    };
   }
 
   /**
