@@ -51,6 +51,12 @@ describe("MemoryTokenStorage", () => {
       expect(value).toBeNull();
     });
 
+    it("should expire values saved with a TTL of 0 at once", async () => {
+      await storage.save("key0", "value0", 0);
+      expect(await storage.get("key0")).toBeNull();
+      expect(await storage.take("key0")).toBeNull();
+    });
+
     it("should not expire values without TTL", async () => {
       await storage.save("key4", "value4");
       await delay(200);

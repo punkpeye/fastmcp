@@ -106,6 +106,16 @@ describe("DiskStore", () => {
     store.destroy();
   });
 
+  it("should expire values saved with a TTL of 0 at once", async () => {
+    const store = new DiskStore({ directory: TEST_DIR });
+
+    await store.save("key", "value", 0);
+    expect(await store.get("key")).toBeNull();
+    expect(await store.take("key")).toBeNull();
+
+    store.destroy();
+  });
+
   it("should clean up expired entries", async () => {
     const store = new DiskStore({ directory: TEST_DIR });
     expect.soft(store["cleanupInterval"]?.hasRef()).toBe(false);
