@@ -701,10 +701,13 @@ class RedisTokenStorage implements TokenStorage {
 
   async save(key: string, value: unknown, ttl?: number): Promise<void> {
     const serialized = JSON.stringify(value);
-    if (ttl) {
+    if (ttl === undefined) {
+      await this.redis.set(key, serialized);
+    } else if (ttl > 0) {
       await this.redis.setex(key, ttl, serialized);
     } else {
-      await this.redis.set(key, serialized);
+      // A TTL of 0 or less has already run out.
+      await this.redis.del(key);
     }
   }
 

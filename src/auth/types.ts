@@ -522,7 +522,10 @@ export interface TokenStorage {
   delete(key: string): Promise<void>;
   /** Retrieve a value */
   get(key: string): Promise<null | unknown>;
-  /** Save a value with optional TTL */
+  /**
+   * Save a value. `ttl` is in seconds: without one the value never expires,
+   * and 0 or less expires it at once.
+   */
   save(key: string, value: unknown, ttl?: number): Promise<void>;
   /**
    * Atomically retrieve a value and delete it, returning `null` if the key was
