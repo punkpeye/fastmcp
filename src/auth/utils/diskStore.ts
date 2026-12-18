@@ -98,7 +98,7 @@ export class DiskStore implements TokenStorage {
           const content = await readFile(filePath, "utf-8");
           const entry: StorageEntry = JSON.parse(content);
 
-          if (entry.expiresAt < now) {
+          if (entry.expiresAt <= now) {
             await rm(filePath);
           }
         } catch (error) {
@@ -152,7 +152,7 @@ export class DiskStore implements TokenStorage {
         const entry: StorageEntry = JSON.parse(content);
 
         // Check if expired
-        if (entry.expiresAt < Date.now()) {
+        if (entry.expiresAt <= Date.now()) {
           await rm(filePath);
           return null;
         }
@@ -179,7 +179,8 @@ export class DiskStore implements TokenStorage {
     await this.ensureDirectory();
 
     const filePath = this.getFilePath(key);
-    const expiresAt = ttl ? Date.now() + ttl * 1000 : Number.MAX_SAFE_INTEGER;
+    const expiresAt =
+      ttl === undefined ? Number.MAX_SAFE_INTEGER : Date.now() + ttl * 1000;
 
     const entry: StorageEntry = {
       expiresAt,
@@ -266,7 +267,7 @@ export class DiskStore implements TokenStorage {
       const content = await readFile(claimPath, "utf-8");
       const entry: StorageEntry = JSON.parse(content);
 
-      return entry.expiresAt < Date.now() ? null : entry.value;
+      return entry.expiresAt <= Date.now() ? null : entry.value;
     } catch (error) {
       console.error(`Failed to read key ${key}:`, error);
       return null;
