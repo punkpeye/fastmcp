@@ -105,7 +105,7 @@ describe("OAuthProxy - tokenVerifier", () => {
     },
   );
 
-  it("refuses the callback when the verifier rejects the upstream access token", async () => {
+  it("returns access_denied to the client when the verifier rejects the upstream access token", async () => {
     const { verifier } = recordingVerifier("upstream-access-token");
     const proxy = new OAuthProxy({ ...baseConfig, tokenVerifier: verifier });
     mockUpstreamResponse({
@@ -115,10 +115,15 @@ describe("OAuthProxy - tokenVerifier", () => {
 
     try {
       const { callback } = await startAuthorization(proxy);
-      await expect(proxy.handleCallback(callback)).rejects.toMatchObject({
-        code: "access_denied",
-        description: "Upstream access token failed verification",
-      });
+      const response = await proxy.handleCallback(callback);
+      const location = new URL(response.headers.get("Location")!);
+      expect(response.status).toBe(302);
+      expect(location.origin + location.pathname).toBe(redirectUri);
+      expect(location.searchParams.has("code")).toBe(false);
+      expect(location.searchParams.get("error")).toBe("access_denied");
+      expect(location.searchParams.get("error_description")).toBe(
+        "Upstream access token failed verification",
+      );
     } finally {
       proxy.destroy();
     }

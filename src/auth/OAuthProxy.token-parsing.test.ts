@@ -467,67 +467,74 @@ describe("OAuthProxy - Token Response Parsing", () => {
       "authorization-code exchange",
       "passthrough refresh",
       "token-swap refresh",
-    ])(
-      "returns the same HTTP error for form and JSON during %s",
-      async (path) => {
-        const port = await getTestPort();
-        const baseUrl = `http://localhost:${port}`;
-        const proxy = new OAuthProxy({
-          ...baseConfig,
-          baseUrl,
-          enableTokenSwap: path === "token-swap refresh",
-        });
-        const server = new FastMCP({
-          name: "test",
-          oauth: {
-            authorizationServer: proxy.getAuthorizationServerMetadata(),
-            enabled: true,
-            proxy,
-          },
-          version: "1.0.0",
-        });
-        const clientFetch = globalThis.fetch;
-        const send = async () => {
-          if (path === "authorization-code exchange") {
-            const { transaction } = await registerTransaction(proxy);
-            return clientFetch(
-              `${baseUrl}/oauth/callback?code=test&state=${transaction.id}`,
-              { redirect: "manual" },
-            );
-          }
-          const request = await issueRefreshRequest(proxy, "upstream-refresh");
-          return clientFetch(`${baseUrl}/oauth/token`, {
-            body: new URLSearchParams(request),
-            method: "POST",
-          });
-        };
-        const error = {
-          error: "bad_verification_code",
-          error_description: "Grant rejected + expired.",
-        };
-        const payload = { ...error, error_uri: "https://provider.com/docs" };
-        const upstream = vi.spyOn(globalThis, "fetch");
-        try {
-          await server.start({
-            httpStream: { port },
-            transportType: "httpStream",
-          });
-          for (const body of [
-            Response.json(payload, { status: 400 }),
-            new Response(new URLSearchParams(payload), { status: 400 }),
-          ]) {
-            upstream.mockResolvedValue(body);
-            const response = await send();
-            expect(response.status).toBe(400);
-            expect(await response.text()).toBe(JSON.stringify(error));
-          }
-        } finally {
-          upstream.mockRestore();
-          proxy.destroy();
-          await server.stop();
+    ])("returns the same error for form and JSON during %s", async (path) => {
+      const port = await getTestPort();
+      const baseUrl = `http://localhost:${port}`;
+      const proxy = new OAuthProxy({
+        ...baseConfig,
+        baseUrl,
+        enableTokenSwap: path === "token-swap refresh",
+      });
+      const server = new FastMCP({
+        name: "test",
+        oauth: {
+          authorizationServer: proxy.getAuthorizationServerMetadata(),
+          enabled: true,
+          proxy,
+        },
+        version: "1.0.0",
+      });
+      const clientFetch = globalThis.fetch;
+      const send = async () => {
+        if (path === "authorization-code exchange") {
+          const { transaction } = await registerTransaction(proxy);
+          return clientFetch(
+            `${baseUrl}/oauth/callback?code=test&state=${transaction.id}`,
+            { redirect: "manual" },
+          );
         }
-      },
-    );
+        const request = await issueRefreshRequest(proxy, "upstream-refresh");
+        return clientFetch(`${baseUrl}/oauth/token`, {
+          body: new URLSearchParams(request),
+          method: "POST",
+        });
+      };
+      const error = {
+        error: "bad_verification_code",
+        error_description: "Grant rejected + expired.",
+      };
+      const payload = { ...error, error_uri: "https://provider.com/docs" };
+      const upstream = vi.spyOn(globalThis, "fetch");
+      try {
+        await server.start({
+          httpStream: { port },
+          transportType: "httpStream",
+        });
+        for (const body of [
+          Response.json(payload, { status: 400 }),
+          new Response(new URLSearchParams(payload), { status: 400 }),
+        ]) {
+          upstream.mockResolvedValue(body);
+          const response = await send();
+          if (path === "authorization-code exchange") {
+            // RFC 6749 section 4.1.2.1: the client gets it by redirect.
+            const location = new URL(response.headers.get("location")!);
+            expect(response.status).toBe(302);
+            expect(location.searchParams.get("error")).toBe("server_error");
+            expect(location.searchParams.get("error_description")).toBe(
+              `${error.error}: ${error.error_description}`,
+            );
+            continue;
+          }
+          expect(response.status).toBe(400);
+          expect(await response.text()).toBe(JSON.stringify(error));
+        }
+      } finally {
+        upstream.mockRestore();
+        proxy.destroy();
+        await server.stop();
+      }
+    });
 
     it("should handle non-JSON error from upstream token endpoint without crashing", async () => {
       // Disable token swap so exchangeRefreshToken goes through handlePassthroughRefresh
