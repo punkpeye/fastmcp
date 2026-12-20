@@ -524,6 +524,11 @@ describe("EdgeFastMCP", () => {
       required: undefined,
       version: "4 with a default",
     },
+    {
+      parameters: z.object({ name: z.string() }).meta({ type: ["object"] }),
+      required: ["name"],
+      version: "4 with a single-element type array",
+    },
   ])(
     "should list tools with Zod $version parameters",
     async ({ parameters, required }) => {
@@ -559,6 +564,7 @@ describe("EdgeFastMCP", () => {
       expect(body.result.tools).toHaveLength(1);
       expect(body.result.tools[0].name).toBe("greet");
       expect(body.result.tools[0].description).toBe("Greet someone");
+      expect(body.result.tools[0].inputSchema.type).toBe("object");
       expect(body.result.tools[0].inputSchema.properties.name).toMatchObject({
         type: "string",
       });
@@ -646,7 +652,7 @@ describe("EdgeFastMCP", () => {
     },
   );
 
-  it("omits only the tool whose parameters are not an object from tools/list", async () => {
+  it("omits only tools whose parameters exclude objects from tools/list", async () => {
     const logger = {
       debug: vi.fn(),
       error: vi.fn(),
@@ -665,6 +671,12 @@ describe("EdgeFastMCP", () => {
       execute: async () => "never called",
       name: "nonObject",
       parameters: z.string(),
+    });
+    server.addTool({
+      description: "Takes a string or number",
+      execute: async () => "never called",
+      name: "scalarUnion",
+      parameters: z3.union([z3.string(), z3.number()]),
     });
     server.addTool({
       description: "Echo input",

@@ -4,14 +4,16 @@ import { z } from "zod";
 
 /**
  * Gives a tool's input or output schema the `type: "object"` MCP requires at
- * its root, unless it states a type of its own. A union of objects converts to
- * a bare `anyOf` or `oneOf`, and the SDK client rejects a whole `tools/list`
- * that contains one, so a single such tool would hide every other. Arguments
- * and structured content are always objects, so this only rules out values a
- * tool can never be sent or return.
+ * its root. A union may omit the type (bare `anyOf` or `oneOf`) or list it
+ * in an array. Arguments and structured content are always objects, so keep
+ * just that alternative. Leave types that exclude objects for the caller to
+ * reject.
  */
 export function objectRootSchema(schema: JsonSchema): JsonSchema {
-  return schema.type === undefined ? { ...schema, type: "object" } : schema;
+  return schema.type === undefined ||
+    (Array.isArray(schema.type) && schema.type.includes("object"))
+    ? { ...schema, type: "object" }
+    : schema;
 }
 
 /**
@@ -48,8 +50,11 @@ export function strictInputSchema(
   schema: JsonSchema,
   nested = false,
 ): JsonSchema {
-  const strict = strictSchemaNode(schema, nested, false);
-  return nested ? strict : objectRootSchema(strict);
+  return strictSchemaNode(
+    nested ? schema : objectRootSchema(schema),
+    nested,
+    false,
+  );
 }
 
 /**
@@ -403,9 +408,6 @@ function strictSchemaNode(
   // `additionalProperties: false` is checked before `unevaluatedProperties`,
   // so adding it would reject keys that keyword is there to accept.
   const keepsUnevaluatedProperties = allowsUnevaluatedProperties(schema);
-  const isObjectSchema = nested
-    ? schema.type === "object"
-    : schema.type === undefined || schema.type === "object";
 
   const keepsAdditionalProperties =
     Object.keys(properties ?? {}).length === 0 &&
@@ -419,7 +421,7 @@ function strictSchemaNode(
   const closesNode =
     !operand &&
     !hasComposition &&
-    isObjectSchema &&
+    schema.type === "object" &&
     !keepsAdditionalProperties &&
     !keepsUnevaluatedProperties &&
     (!preserve || additionalProperties === undefined);

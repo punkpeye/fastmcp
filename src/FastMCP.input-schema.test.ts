@@ -23,7 +23,8 @@ const objectValues = [
 ];
 const repeatedBranch = z3.object({ kind: z3.literal("a"), n: z3.number() });
 
-// The adapter's descriptor type requires a type, but union roots omit it.
+// The adapter's descriptor type expects a string, but union roots can omit
+// the type or use an array of types.
 const unionAdapter = (
   schema: Omit<Parameters<typeof jsonSchemaAdapter>[0], "type">,
 ) => jsonSchemaAdapter(schema as Parameters<typeof jsonSchemaAdapter>[0]);
@@ -231,6 +232,47 @@ const listInputSchema = async (parameters: StandardSchemaV1) => {
 
 const acceptsArguments = (schema: object, args: unknown) =>
   new Ajv({ strict: false }).validate(schema, args);
+
+test("lists and calls a tool whose root type array includes object", async () => {
+  const fields = {
+    properties: { label: { type: ["string", "null"] } },
+    required: ["label"],
+  };
+  const schema = unionAdapter({ ...fields, type: ["null", "object"] });
+  const server = new FastMCP({ name: "Labels", version: "1.0.0" });
+  server.addTool({
+    execute: async () => ({ label: "ready" }),
+    name: "setLabel",
+    outputSchema: schema,
+    parameters: schema,
+  });
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "labels-client", version: "1.0.0" });
+
+  try {
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+    const { tools } = await client.listTools();
+    const result = await client.callTool({
+      arguments: { label: null },
+      name: "setLabel",
+    });
+    expect(result.structuredContent).toEqual({ label: "ready" });
+    expect(tools.map((tool) => tool.name)).toEqual(["setLabel"]);
+    expect(tools[0].inputSchema).toEqual({
+      ...fields,
+      additionalProperties: false,
+      type: "object",
+    });
+    expect(tools[0].outputSchema).toEqual({ ...fields, type: "object" });
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
 
 test.each([
   {
