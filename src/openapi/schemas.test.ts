@@ -335,6 +335,37 @@ test.each(["allOf", "anyOf", "oneOf"])(
   },
 );
 
+test("a JSON body with a reference and sibling properties keeps both schemas", () => {
+  const base = {
+    properties: { id: { type: "string" } },
+    required: ["id"],
+    type: "object",
+  };
+  const schema = {
+    $ref: "#/components/schemas/Base",
+    properties: { label: { type: "string" } },
+    required: ["label"],
+    type: "object",
+  };
+  const { flatSchema, parameterMap, wholeBodyKey } = buildFlatSchema(
+    route({
+      requestBody: {
+        content: { "application/json": { schema } },
+        required: true,
+      },
+    }),
+    { Base: base },
+  );
+
+  expect(wholeBodyKey).toBe("body");
+  expect(flatSchema.properties).toEqual({
+    body: { ...schema, $ref: "#/$defs/Base" },
+  });
+  expect(flatSchema.$defs).toEqual({ Base: base });
+  expect(flatSchema.required).toEqual(["body"]);
+  expect(parameterMap).toEqual({ body: { in: "body", name: "body" } });
+});
+
 test("a JSON body with not keeps that constraint on the whole body", () => {
   const schema = {
     not: { required: ["email", "username"] },

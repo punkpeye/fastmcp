@@ -1167,6 +1167,83 @@ test("a JSON request body with not rejects the forbidden combination before the 
   }
 });
 
+test.each([true, false])(
+  "preserves a JSON body's reference and sibling constraints, required=%s",
+  async (required) => {
+    const spec = {
+      ...structuredClone(WIDGETS_SPEC),
+      components: {
+        schemas: {
+          Base: {
+            properties: { id: { pattern: "^W[0-9]+$", type: "string" } },
+            required: ["id"],
+            type: "object",
+          },
+        },
+      },
+      openapi: "3.1.0",
+    };
+    Object.assign(spec.paths["/widgets"].post.requestBody, { required });
+    const media: { schema: Record<string, unknown> } =
+      spec.paths["/widgets"].post.requestBody.content["application/json"];
+    media.schema = {
+      $ref: "#/components/schemas/Base",
+      properties: { label: { minLength: 1, type: "string" } },
+      required: ["label"],
+      type: "object",
+    };
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+    try {
+      const { tools } = await client.listTools();
+      const advertised = jsonSchemaAdapter(tools[0].inputSchema);
+      for (const body of [
+        { id: "W1", label: "lamp" },
+        { label: "lamp" },
+        { id: "W1" },
+        { id: "invalid", label: "lamp" },
+        { id: "W1", label: "" },
+      ]) {
+        const valid = body.id === "W1" && body.label === "lamp";
+        const validation = await advertised["~standard"].validate({ body });
+        expect(Boolean(validation.issues)).toBe(!valid);
+        fetchImpl.mockClear();
+        const result = await client.callTool({
+          arguments: { body },
+          name: "createWidget",
+        });
+        expect(Boolean(result.isError)).toBe(!valid);
+        if (valid) {
+          expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+            "https://api.example.com/widgets",
+            expect.objectContaining({ body: JSON.stringify(body) }),
+          );
+        } else {
+          expect(fetchImpl).not.toHaveBeenCalled();
+        }
+      }
+      fetchImpl.mockClear();
+      const omitted = await client.callTool({
+        arguments: {},
+        name: "createWidget",
+      });
+      expect(Boolean(omitted.isError)).toBe(required);
+      if (required) {
+        expect(fetchImpl).not.toHaveBeenCalled();
+      } else {
+        expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+          "https://api.example.com/widgets",
+          expect.objectContaining({ body: undefined }),
+        );
+      }
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
 test.each([
   {
     dependentSchemas: {
