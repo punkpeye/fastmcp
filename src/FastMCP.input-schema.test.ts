@@ -233,15 +233,29 @@ const listInputSchema = async (parameters: StandardSchemaV1) => {
 const acceptsArguments = (schema: object, args: unknown) =>
   new Ajv({ strict: false }).validate(schema, args);
 
-test("lists and calls a tool whose root type array includes object", async () => {
-  const fields = {
-    properties: { label: { type: ["string", "null"] } },
-    required: ["label"],
-  };
-  const schema = unionAdapter({ ...fields, type: ["null", "object"] });
+test("lists type arrays with boolean property schemas", async () => {
+  const advertised = await listInputSchema(
+    unionAdapter({
+      properties: { allowed: true, forbidden: false },
+      type: ["object"],
+    }),
+  );
+  expect(acceptsArguments(advertised, { allowed: 1 })).toBe(true);
+  expect(acceptsArguments(advertised, { forbidden: 1 })).toBe(false);
+});
+
+test.each([
+  { field: { type: ["string", "null"] }, name: "a nullable field" },
+  { field: { $ref: "#" }, name: "a recursive field" },
+])("lists and calls a nullable object with $name", async ({ field }) => {
+  const schema = unionAdapter({
+    properties: { next: field },
+    required: ["next"],
+    type: ["null", "object"],
+  });
   const server = new FastMCP({ name: "Labels", version: "1.0.0" });
   server.addTool({
-    execute: async () => ({ label: "ready" }),
+    execute: async () => ({ next: null }),
     name: "setLabel",
     outputSchema: schema,
     parameters: schema,
@@ -257,17 +271,21 @@ test("lists and calls a tool whose root type array includes object", async () =>
     ]);
     const { tools } = await client.listTools();
     const result = await client.callTool({
-      arguments: { label: null },
+      arguments: { next: null },
       name: "setLabel",
     });
-    expect(result.structuredContent).toEqual({ label: "ready" });
+    expect(result.structuredContent).toEqual({ next: null });
     expect(tools.map((tool) => tool.name)).toEqual(["setLabel"]);
-    expect(tools[0].inputSchema).toEqual({
-      ...fields,
-      additionalProperties: false,
-      type: "object",
-    });
-    expect(tools[0].outputSchema).toEqual({ ...fields, type: "object" });
+    const { inputSchema, outputSchema } = tools[0];
+    for (const advertised of [inputSchema, outputSchema!]) {
+      expect(advertised.type).toBe("object");
+      expect(acceptsArguments(advertised, { next: null })).toBe(true);
+      expect(acceptsArguments(advertised, { next: 1 })).toBe(false);
+      expect(acceptsArguments(advertised, {})).toBe(false);
+    }
+    const extra = { extra: true, next: null };
+    expect(acceptsArguments(inputSchema, extra)).toBe(false);
+    expect(acceptsArguments(outputSchema!, extra)).toBe(true);
   } finally {
     await client.close();
     await server.stop();

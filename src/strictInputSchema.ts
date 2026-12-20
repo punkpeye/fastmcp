@@ -10,10 +10,34 @@ import { z } from "zod";
  * reject.
  */
 export function objectRootSchema(schema: JsonSchema): JsonSchema {
-  return schema.type === undefined ||
-    (Array.isArray(schema.type) && schema.type.includes("object"))
-    ? { ...schema, type: "object" }
-    : schema;
+  if (schema.type === undefined) return { ...schema, type: "object" };
+  if (!hasObjectAlternative(schema.type)) return schema;
+
+  // A recursive reference must still reach the original alternatives. Give
+  // the inner schema its own resource so that "#" resolves to it, not the
+  // object-only envelope. Keep the dialect on the document root.
+  if (schema.type.length > 1 && mayReferenceRoot(schema)) {
+    const { $id, $schema, ...inner } = schema;
+    return {
+      ...($schema && { $schema }),
+      allOf: [
+        { ...inner, $id: $id && $id !== "#" ? $id : "urn:fastmcp:tool-schema" },
+      ],
+      type: "object",
+    };
+  }
+
+  // The SDK requires object-valued schemas in the root properties map.
+  const result: JsonSchema = { ...schema, type: "object" };
+  if (schema.properties) {
+    result.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([key, property]) => [
+        key,
+        property === true ? {} : property === false ? { not: {} } : property,
+      ]),
+    );
+  }
+  return result;
 }
 
 /**
@@ -50,11 +74,8 @@ export function strictInputSchema(
   schema: JsonSchema,
   nested = false,
 ): JsonSchema {
-  return strictSchemaNode(
-    nested ? schema : objectRootSchema(schema),
-    nested,
-    false,
-  );
+  const strict = strictSchemaNode(schema, nested, false);
+  return nested ? strict : objectRootSchema(strict);
 }
 
 /**
@@ -305,6 +326,10 @@ function hasDependentSchema(schema: JsonSchema): boolean {
   });
 }
 
+function hasObjectAlternative(type: unknown): type is string[] {
+  return Array.isArray(type) && type.includes("object");
+}
+
 /** Keeps both declarations of a property two operands share. */
 function intersectSchema(left: unknown, right: unknown): unknown {
   if (JSON.stringify(left) === JSON.stringify(right)) return left;
@@ -318,6 +343,18 @@ function intersectSchema(left: unknown, right: unknown): unknown {
 
 function isSchemaRecord(value: unknown): value is JsonSchema {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Local JSON pointers name a child. Other references can name the root
+// directly or via its identifier or anchor.
+function mayReferenceRoot(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  return Object.entries(value).some(([key, child]) =>
+    typeof child === "string"
+      ? (key === "$ref" || key === "$recursiveRef" || key === "$dynamicRef") &&
+        !child.startsWith("#/")
+      : mayReferenceRoot(child),
+  );
 }
 
 function mergeClosedOperands(node: Record<string, unknown>): JsonSchema {
@@ -408,6 +445,10 @@ function strictSchemaNode(
   // `additionalProperties: false` is checked before `unevaluatedProperties`,
   // so adding it would reject keys that keyword is there to accept.
   const keepsUnevaluatedProperties = allowsUnevaluatedProperties(schema);
+  const isObjectSchema =
+    schema.type === "object" ||
+    (!nested &&
+      (schema.type === undefined || hasObjectAlternative(schema.type)));
 
   const keepsAdditionalProperties =
     Object.keys(properties ?? {}).length === 0 &&
@@ -421,7 +462,7 @@ function strictSchemaNode(
   const closesNode =
     !operand &&
     !hasComposition &&
-    schema.type === "object" &&
+    isObjectSchema &&
     !keepsAdditionalProperties &&
     !keepsUnevaluatedProperties &&
     (!preserve || additionalProperties === undefined);
