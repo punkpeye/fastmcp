@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "main": "dist/FastMCP.js",
   "scripts": {
-    "build": "tsup",
+    "build": "tsdown",
     "lint": "prettier --check . && eslint . && tsc --noEmit && jsr publish --dry-run",
     "test": "vitest run",
     "test:openapi": "OPENAPI_NETWORK=1 vitest run src/openapi/fromOpenAPI.benchmark.test.ts src/openapi/fromOpenAPI.live.test.ts",
@@ -139,29 +139,61 @@
     "jsr": "^0.13.5",
     "prettier": "^3.7.4",
     "semantic-release": "^25.0.2",
-    "tsup": "^8.5.1",
+    "tsdown": "^0.23.11",
     "tsx": "^4.21.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.48.1",
     "valibot": "^1.2.0",
     "vitest": "^4.0.15"
   },
-  "tsup": {
-    "entry": [
-      "src/FastMCP.ts",
-      "src/bin/fastmcp.ts",
-      "src/auth/index.ts",
-      "src/edge/index.ts",
-      "src/openapi/index.ts",
-      "src/examples/custom-routes.ts"
-    ],
-    "format": [
-      "esm",
-      "cjs"
-    ],
-    "dts": true,
-    "splitting": true,
-    "sourcemap": true,
-    "clean": true
-  }
+  "tsdown": [
+    {
+      "entry": [
+        "src/FastMCP.ts",
+        "src/bin/fastmcp.ts",
+        "src/auth/index.ts",
+        "src/edge/index.ts",
+        "src/openapi/index.ts",
+        "src/examples/custom-routes.ts"
+      ],
+      "format": [
+        "esm"
+      ],
+      "dts": false,
+      "fixedExtension": false,
+      "sourcemap": true,
+      "clean": true
+    },
+    {
+      "entry": [
+        "src/FastMCP.ts",
+        "src/auth/index.ts",
+        "src/edge/index.ts",
+        "src/openapi/index.ts",
+        "src/examples/custom-routes.ts"
+      ],
+      "format": [
+        "cjs"
+      ],
+      "dts": true,
+      "fixedExtension": false,
+      "sourcemap": true
+    },
+    {
+      "entry": [
+        "src/FastMCP.ts",
+        "src/auth/index.ts",
+        "src/edge/index.ts",
+        "src/openapi/index.ts",
+        "src/examples/custom-routes.ts"
+      ],
+      "format": [
+        "esm"
+      ],
+      "dts": {
+        "dtsOnly": true
+      },
+      "fixedExtension": false
+    }
+  ]
 }

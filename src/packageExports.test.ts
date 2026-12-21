@@ -11,7 +11,7 @@ const packageJson = JSON.parse(
 ) as { exports: Record<string, ConditionalExport> };
 
 // The package is "type": "module", so TypeScript reads a .d.ts as ESM. The
-// require condition needs the .d.cts that tsup emits next to each .cjs file,
+// require condition needs the .d.cts that tsdown emits next to each .cjs file,
 // or CommonJS consumers get types that describe an ES module.
 it.each(Object.entries(packageJson.exports))(
   "%s points each condition at its own declaration file",
