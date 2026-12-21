@@ -128,14 +128,24 @@ export class DiscoveryDocumentCache {
     generation: number,
     urlGeneration: number,
   ): Promise<unknown> {
-    // fetch fresh document, bounded by the configured timeout
-    let res: Response;
+    // fetch fresh document, bounded by the configured timeout across both
+    // headers and body reading
+    let data: unknown;
     try {
-      res = await fetch(url, {
+      const res = await fetch(url, {
         signal: AbortSignal.timeout(
           Math.min(this.#timeoutMs, MAX_TIMER_DELAY_MS),
         ),
       });
+
+      if (!res.ok) {
+        await cancelResponseBody(res);
+        throw new Error(
+          `Failed to fetch discovery document from ${url}: ${res.status} ${res.statusText}`,
+        );
+      }
+
+      data = await res.json();
     } catch (error) {
       if (
         error instanceof Error &&
@@ -148,14 +158,6 @@ export class DiscoveryDocumentCache {
       throw error;
     }
 
-    if (!res.ok) {
-      await cancelResponseBody(res);
-      throw new Error(
-        `Failed to fetch discovery document from ${url}: ${res.status} ${res.statusText}`,
-      );
-    }
-
-    const data = await res.json();
     // calculate expiration time AFTER fetch completes
     const expiresAt = Date.now() + this.#ttl;
 

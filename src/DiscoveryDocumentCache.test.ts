@@ -1,3 +1,6 @@
+import type { AddressInfo } from "net";
+
+import { createServer } from "http";
 import { setTimeout as delay } from "timers/promises";
 import { expect, test, vi } from "vitest";
 
@@ -522,6 +525,50 @@ test("cancels the unread body of a failed discovery fetch", async () => {
   );
 
   expect(cancel).toHaveBeenCalledOnce();
+
+  fetchSpy.mockRestore();
+});
+
+test("times out with a normalized message when the response body stalls after headers", async () => {
+  let sentHeaders = false;
+  const server = createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.write('{"issuer":');
+    sentHeaders = true;
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+
+  try {
+    const { port } = server.address() as AddressInfo;
+    const url = `http://127.0.0.1:${port}/.well-known/openid-configuration`;
+    const cache = new DiscoveryDocumentCache({ timeoutMs: 250 });
+
+    await expect(cache.get(url)).rejects.toThrow(
+      `Failed to fetch discovery document from ${url}: timed out after 250ms`,
+    );
+    expect(sentHeaders).toBe(true);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+});
+
+test("does not mask non-timeout JSON parse errors as timeouts", async () => {
+  const cache = new DiscoveryDocumentCache({ timeoutMs: 500 });
+  const testUrl = "https://auth.example.com/.well-known/openid-configuration";
+  const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValueOnce({
+    json: async () => {
+      throw new SyntaxError("Unexpected token < in JSON");
+    },
+    ok: true,
+  } as unknown as Response);
+
+  await expect(cache.get(testUrl)).rejects.toThrow(SyntaxError);
 
   fetchSpy.mockRestore();
 });
