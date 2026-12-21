@@ -1088,7 +1088,7 @@ Now a request to `http://localhost:8080/healthz` will return:
 
 ```
 HTTP/1.1 200 OK
-content-type: text/plain
+content-type: text/plain; charset=utf-8
 
 healthy
 ```
