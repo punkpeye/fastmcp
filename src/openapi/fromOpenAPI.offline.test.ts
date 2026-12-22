@@ -245,6 +245,70 @@ test("advertises parameter descriptions in tools/list", async () => {
   }
 });
 
+const widgetNames = { items: { type: "string" }, type: "array" };
+
+test.each([
+  [
+    widgetNames,
+    "Names to import.",
+    { ...widgetNames, description: "Names to import." },
+  ],
+  [widgetNames, "  ", widgetNames],
+  [
+    { ...widgetNames, description: "Widget names." },
+    "Names to import.",
+    { ...widgetNames, description: "Widget names." },
+  ],
+  [
+    { properties: { body: widgetNames }, type: "object" },
+    "Import options.",
+    widgetNames,
+  ],
+] as const)(
+  "advertises request body descriptions in tools/list: %j, %j",
+  async (schema, description, expected) => {
+    const requestBody = {
+      content: { "application/json": { schema } },
+      description,
+    };
+    const original = structuredClone(requestBody);
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+    const server = await fromOpenAPI({
+      fetch: fetchImpl,
+      spec: {
+        ...WIDGETS_SPEC,
+        paths: {
+          "/widgets": {
+            post: { ...WIDGETS_SPEC.paths["/widgets"].post, requestBody },
+          },
+        },
+      },
+    });
+    const client = await connect(server);
+    try {
+      const [tool] = (await client.listTools()).tools;
+      expect(tool.inputSchema.properties).toEqual({ body: expected });
+      expect(requestBody).toEqual(original);
+
+      const args = { body: ["lamp"] };
+      const result = await client.callTool({
+        arguments: args,
+        name: tool.name,
+      });
+      expect(result.isError).toBeFalsy();
+      expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+        "https://api.example.com/widgets",
+        expect.objectContaining({
+          body: JSON.stringify("properties" in schema ? args : args.body),
+        }),
+      );
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
 const JOB_SCHEMA = {
   properties: { label: { type: "string" } },
   type: "object",
