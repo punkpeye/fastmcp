@@ -690,14 +690,15 @@ function extractBodyProperties(
   const schemaProperties = schema.properties as
     | Record<string, OpenApiSchema>
     | undefined;
-  // Flattening only properties/required would discard a composition's
+  // Flattening only properties/required would discard a reference's or composition's
   // constraints, explicitly allowed extra fields, or the keys a condition or
   // dependent schema declares. Keep the whole JSON body. OpenAPI 3.0 writes
   // those dependencies as `dependencies`; 3.1 also uses `dependentRequired`
   // and `unevaluatedProperties`. A `not` schema applies to the same object.
   const wholeJsonBody =
     bodyEncoding === "json" &&
-    (["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key])) ||
+    (typeof schema.$ref === "string" ||
+      ["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key])) ||
       hasPatternProperties(schema) ||
       hasSchemaMap(schema.dependencies) ||
       hasSchemaMap(schema.dependentRequired) ||
