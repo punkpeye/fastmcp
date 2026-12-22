@@ -10,13 +10,22 @@ import { z } from "zod";
  * reject.
  */
 export function objectRootSchema(schema: JsonSchema): JsonSchema {
-  if (schema.type === undefined) return { ...schema, type: "object" };
-  if (!hasObjectAlternative(schema.type)) return schema;
+  if (
+    schema.type !== undefined &&
+    schema.type !== "object" &&
+    !hasObjectAlternative(schema.type)
+  ) {
+    return schema;
+  }
 
   // A recursive reference must still reach the original alternatives. Give
   // the inner schema its own resource so that "#" resolves to it, not the
   // object-only envelope. Keep the dialect on the document root.
-  if (schema.type.length > 1 && mayReferenceRoot(schema)) {
+  if (
+    Array.isArray(schema.type) &&
+    schema.type.length > 1 &&
+    mayReferenceRoot(schema)
+  ) {
     const { $id, $schema, ...inner } = schema;
     return {
       ...($schema && { $schema }),

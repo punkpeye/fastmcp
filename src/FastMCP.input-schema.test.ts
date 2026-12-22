@@ -233,16 +233,16 @@ const listInputSchema = async (parameters: StandardSchemaV1) => {
 const acceptsArguments = (schema: object, args: unknown) =>
   new Ajv({ strict: false }).validate(schema, args);
 
-test("lists type arrays with boolean property schemas", async () => {
-  const advertised = await listInputSchema(
-    unionAdapter({
-      properties: { allowed: true, forbidden: false },
-      type: ["object"],
-    }),
-  );
-  expect(acceptsArguments(advertised, { allowed: 1 })).toBe(true);
-  expect(acceptsArguments(advertised, { forbidden: 1 })).toBe(false);
-});
+test.each([{ type: "object" }, { type: ["object"] }])(
+  "lists boolean property schemas with type $type",
+  async ({ type }) => {
+    const advertised = await listInputSchema(
+      unionAdapter({ properties: { allowed: true, forbidden: false }, type }),
+    );
+    expect(acceptsArguments(advertised, { allowed: 1 })).toBe(true);
+    expect(acceptsArguments(advertised, { forbidden: 1 })).toBe(false);
+  },
+);
 
 test.each([
   { field: { type: ["string", "null"] }, name: "a nullable field" },
