@@ -1678,9 +1678,7 @@ server.addResource({
 await server.sendResourceUpdated("file:///logs/app.log");
 ```
 
-`sendResourceUpdated` only notifies clients that have subscribed to the given URI, so it is safe to call whenever your data changes. FastMCP also advertises the `listChanged` capability for tools, resources and prompts and emits `notifications/tools/list_changed` / `notifications/resources/list_changed` / `notifications/prompts/list_changed` automatically when you add or remove tools, resources, resource templates, or prompts at runtime.
-
-One session cannot be shown a kind of primitive it never negotiated. MCP settles capabilities during `initialize` and they hold for the life of the session, so a client that connected while the server had no resources at all will not see resources added later — FastMCP logs a warning naming the capability and leaves that session alone. Register one of each kind you intend to add before `start()`, or have the client reconnect; sessions that connect afterwards see everything.
+`sendResourceUpdated` only notifies clients that have subscribed to the given URI, so it is safe to call whenever your data changes. To change which resources exist, see [Adding and removing at runtime](#adding-and-removing-at-runtime).
 
 ### Resource templates
 
@@ -1973,6 +1971,33 @@ server.addPrompt({
   ],
 });
 ```
+
+### Adding and removing at runtime
+
+You can add or remove tools, resources, resource templates, and prompts while the server is running:
+
+```ts
+await server.start({ transportType: "stdio" });
+
+server.addTools([searchTool, exportTool]);
+
+server.removeTool("export");
+```
+
+| Kind               | Add                                           | Remove                                              |
+| ------------------ | --------------------------------------------- | --------------------------------------------------- |
+| Tools              | `addTool`, `addTools`                         | `removeTool`, `removeTools`                         |
+| Resources          | `addResource`, `addResources`                 | `removeResource`, `removeResources`                 |
+| Resource templates | `addResourceTemplate`, `addResourceTemplates` | `removeResourceTemplate`, `removeResourceTemplates` |
+| Prompts            | `addPrompt`, `addPrompts`                     | `removePrompt`, `removePrompts`                     |
+
+- Adding an item whose name is already registered replaces it. A resource also replaces one with the same `uri`.
+- The remove methods take names. This includes resources: `removeResource("file:///logs/app.log")` does nothing, use `removeResource("Application Logs")`. Names that are not registered are ignored.
+- `hasTool`, `hasResource`, and `hasResourceTemplate` tell you whether a name is registered.
+
+FastMCP advertises the `listChanged` capability for tools, resources and prompts, and every add or remove call emits `notifications/tools/list_changed`, `notifications/resources/list_changed` or `notifications/prompts/list_changed` to connected clients. The plural methods emit one notification for the whole batch.
+
+One session cannot be shown a kind of primitive it never negotiated. MCP settles capabilities during `initialize` and they hold for the life of the session, so a client that connected while the server had no resources at all will not see resources added later — FastMCP logs a warning naming the capability and leaves that session alone. Register one of each kind you intend to add before `start()`, or have the client reconnect; sessions that connect afterwards see everything.
 
 ### OpenAPI
 
