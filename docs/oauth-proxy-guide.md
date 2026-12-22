@@ -871,18 +871,18 @@ interface JWKSVerifierConfig {
   jwksUri: string;
 
   /**
-   * Expected token issuer
+   * Expected token issuer (checked only when set)
    */
-  issuer: string;
+  issuer?: string;
 
   /**
-   * Expected token audience
+   * Expected token audience (checked only when set)
    */
-  audience: string;
+  audience?: string;
 
   /**
    * How long to cache JWKS keys (milliseconds)
-   * @default 600000 (10 minutes)
+   * @default 3600000 (1 hour)
    */
   cacheDuration?: number;
 
