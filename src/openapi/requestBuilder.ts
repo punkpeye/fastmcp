@@ -241,8 +241,14 @@ function appendQueryValue(
         : undefined;
     }
 
+    // OpenAPI leaves nested values in an exploded form object undefined, so
+    // expand each property under its own name just like `encodeFormField`,
+    // e.g. `range: { gte: 2 }` -> `range[gte]=2` and `tags: ["a", "b"]` ->
+    // `tags=a&tags=b`.
     for (const [key, item] of entries) {
-      query.append(key, String(item));
+      if (item !== undefined) {
+        appendBracketPairs(query, key, item);
+      }
     }
 
     return undefined;
