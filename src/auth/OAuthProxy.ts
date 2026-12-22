@@ -2095,7 +2095,13 @@ export class OAuthProxy {
     }
 
     this.rejectUpstreamError(payload);
-    return tokenResponseSchema.parse(payload);
+    // A provider may send null for a field it has no value for, as Notion does
+    // for `refresh_token`. Read it as absent.
+    return tokenResponseSchema.parse(
+      Object.fromEntries(
+        Object.entries(payload ?? {}).filter(([, value]) => value !== null),
+      ),
+    );
   }
 
   private async parseTokenResponseBody(response: Response): Promise<unknown> {
