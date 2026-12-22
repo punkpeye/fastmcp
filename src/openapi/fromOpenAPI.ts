@@ -10,6 +10,7 @@ import {
   executeRequest,
   type ExecuteRequestResult,
   executeResourceRequest,
+  losesIntegerDigits,
 } from "./requestBuilder.js";
 import {
   buildResourceMapping,
@@ -210,6 +211,21 @@ function describeRoute(route: HttpRoute): string {
   );
 }
 
+/**
+ * Whether FastMCP may read `payload` as an explicit MCP result rather than as
+ * structured output. It does so only for a `content` array with no keys but
+ * these, so such a payload is left for it to decide.
+ */
+function mayBeContentResult(payload: object): boolean {
+  return (
+    "content" in payload &&
+    Array.isArray(payload.content) &&
+    Object.keys(payload).every((key) =>
+      ["_meta", "content", "isError", "structuredContent"].includes(key),
+    )
+  );
+}
+
 function registerResource(
   server: FastMCP,
   route: HttpRoute,
@@ -314,7 +330,11 @@ async function resolveToolResult(
     const validation = await outputSchema["~standard"].validate(json);
 
     if (!validation.issues) {
-      return json;
+      // FastMCP would write the text block from the parsed object, whose large
+      // integers are rounded. Send the text as the API wrote it instead.
+      return losesIntegerDigits(text) && !mayBeContentResult(json)
+        ? { content: [{ text, type: "text" }], structuredContent: json }
+        : json;
     }
   }
 
