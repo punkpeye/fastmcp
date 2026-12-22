@@ -311,10 +311,10 @@ const SUCCESS_STATUS_PATTERN = /^2(?:\d\d|XX)$/;
 const MAX_OUTPUT_SCHEMA_DEFS = 50;
 
 /**
- * Builds a tool's `outputSchema` from all declared success responses (explicit
- * status codes and the `2XX` range), combining object schemas with `anyOf`.
- * Returns `undefined` if any success response
- * lacks a usable JSON object schema, so valid successes stay plain text.
+ * Builds a tool's `outputSchema` from all JSON media types of all success
+ * responses (explicit status codes and the `2XX` range), combining object
+ * schemas with `anyOf`. If a success has no JSON representation or one of
+ * its JSON representations lacks a usable object schema, keep plain text.
  *
  * Requires the schema to resolve to an explicit `type: "object"` — a bare
  * `$ref` (very common; a response schema is often just
@@ -389,22 +389,38 @@ export function buildOutputSchema(
 
   const schemas: OpenApiSchema[] = [];
   for (const [, response] of successEntries) {
-    const declaredSchema = findJsonContent(response.content)?.mediaType.schema;
-
-    if (!declaredSchema) {
+    // A request sends one media type, but the server can return any declared
+    // JSON representation. Keep the exact-key preference for the same type.
+    const jsonTypes = new Set(
+      Object.keys(response.content ?? {})
+        .filter(isJsonMediaType)
+        .map(mediaTypeEssence),
+    );
+    if (jsonTypes.size === 0) {
       return undefined;
     }
 
-    const schema = resolveComponentRef(declaredSchema, sharedDefs);
-    const rewritten = rewriteComponentRefs(schema, true) as OpenApiSchema;
-
-    if (!isAdvertisedObject(rewritten, sharedDefs, new Set())) {
-      return undefined;
+    // Several media types can point to the same component.
+    const representations = new Set<OpenApiSchema>();
+    for (const type of jsonTypes) {
+      const schema = findMediaType(response.content, type)?.schema;
+      if (!schema) {
+        return undefined;
+      }
+      representations.add(resolveComponentRef(schema, sharedDefs));
     }
 
-    // The protocol requires the literal string "object", not an array — see
-    // the doc comment above for why dropping "null" here is safe.
-    schemas.push({ ...rewritten, type: "object" });
+    for (const schema of representations) {
+      const rewritten = rewriteComponentRefs(schema, true) as OpenApiSchema;
+
+      if (!isAdvertisedObject(rewritten, sharedDefs, new Set())) {
+        return undefined;
+      }
+
+      // The protocol requires the literal string "object", not an array — see
+      // the doc comment above for why dropping "null" here is safe.
+      schemas.push({ ...rewritten, type: "object" });
+    }
   }
 
   const normalized =

@@ -1727,10 +1727,58 @@ test.each(["202", "2XX"])(
   },
 );
 
+test("buildOutputSchema combines distinct +json types for one status and shares their definitions", () => {
+  const geo = {
+    properties: { features: { $ref: "#/$defs/Features" } },
+    required: ["features"],
+    type: "object",
+  };
+  const linked = {
+    properties: { "@graph": { $ref: "#/$defs/Graph" } },
+    required: ["@graph"],
+    type: "object",
+  };
+  const defs = { Features: { type: "array" }, Graph: { type: "array" } };
+  const content = {
+    "application/*+json": {},
+    "application/geo+json": {
+      schema: { $ref: "#/components/schemas/Collection" },
+    },
+    "application/ld+json": { schema: linked },
+    "application/vnd.map+json": {
+      schema: { $ref: "#/components/schemas/Collection" },
+    },
+    "text/plain": { schema: { type: "string" } },
+  };
+
+  expect(
+    buildOutputSchema(route({ responses: { "200": { content } } }), {
+      ...defs,
+      Collection: geo,
+    }),
+  ).toEqual({
+    $defs: defs,
+    anyOf: [geo, linked],
+    type: "object",
+  });
+});
+
 test.each<OpenApiResponse>([
   { content: {} },
   { content: { "application/json": { schema: { type: "array" } } } },
   { content: { "text/plain": { schema: { type: "string" } } } },
+  {
+    content: {
+      "application/json": { schema: { type: "object" } },
+      "application/vnd.list+json": { schema: { type: "array" } },
+    },
+  },
+  {
+    content: {
+      "application/json": { schema: { type: "object" } },
+      "application/vnd.summary+json": {},
+    },
+  },
 ])(
   "buildOutputSchema skips structured output if any success is incompatible: %j",
   (response) => {
