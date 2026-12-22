@@ -23,7 +23,8 @@ const objectValues = [
 ];
 const repeatedBranch = z3.object({ kind: z3.literal("a"), n: z3.number() });
 
-// The adapter's descriptor type requires a type, but union roots omit it.
+// The adapter's descriptor type expects a string, but union roots can omit
+// the type or use an array of types.
 const unionAdapter = (
   schema: Omit<Parameters<typeof jsonSchemaAdapter>[0], "type">,
 ) => jsonSchemaAdapter(schema as Parameters<typeof jsonSchemaAdapter>[0]);
@@ -231,6 +232,65 @@ const listInputSchema = async (parameters: StandardSchemaV1) => {
 
 const acceptsArguments = (schema: object, args: unknown) =>
   new Ajv({ strict: false }).validate(schema, args);
+
+test.each([{ type: "object" }, { type: ["object"] }])(
+  "lists boolean property schemas with type $type",
+  async ({ type }) => {
+    const advertised = await listInputSchema(
+      unionAdapter({ properties: { allowed: true, forbidden: false }, type }),
+    );
+    expect(acceptsArguments(advertised, { allowed: 1 })).toBe(true);
+    expect(acceptsArguments(advertised, { forbidden: 1 })).toBe(false);
+  },
+);
+
+test.each([
+  { field: { type: ["string", "null"] }, name: "a nullable field" },
+  { field: { $ref: "#" }, name: "a recursive field" },
+])("lists and calls a nullable object with $name", async ({ field }) => {
+  const schema = unionAdapter({
+    properties: { next: field },
+    required: ["next"],
+    type: ["null", "object"],
+  });
+  const server = new FastMCP({ name: "Labels", version: "1.0.0" });
+  server.addTool({
+    execute: async () => ({ next: null }),
+    name: "setLabel",
+    outputSchema: schema,
+    parameters: schema,
+  });
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "labels-client", version: "1.0.0" });
+
+  try {
+    await Promise.all([
+      server.connect(serverTransport),
+      client.connect(clientTransport),
+    ]);
+    const { tools } = await client.listTools();
+    const result = await client.callTool({
+      arguments: { next: null },
+      name: "setLabel",
+    });
+    expect(result.structuredContent).toEqual({ next: null });
+    expect(tools.map((tool) => tool.name)).toEqual(["setLabel"]);
+    const { inputSchema, outputSchema } = tools[0];
+    for (const advertised of [inputSchema, outputSchema!]) {
+      expect(advertised.type).toBe("object");
+      expect(acceptsArguments(advertised, { next: null })).toBe(true);
+      expect(acceptsArguments(advertised, { next: 1 })).toBe(false);
+      expect(acceptsArguments(advertised, {})).toBe(false);
+    }
+    const extra = { extra: true, next: null };
+    expect(acceptsArguments(inputSchema, extra)).toBe(false);
+    expect(acceptsArguments(outputSchema!, extra)).toBe(true);
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
 
 test.each([
   {
