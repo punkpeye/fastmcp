@@ -3302,6 +3302,52 @@ test.each([
   },
 );
 
+test("outputSchema: a 200 response can return either of two JSON media types", async () => {
+  const spec = structuredClone(WIDGETS_TYPED_SPEC);
+  const summary = "application/vnd.widget.summary+json";
+  Object.assign(spec.paths["/widgets/typed"].post.responses[200].content, {
+    [summary]: {
+      schema: {
+        properties: { count: { type: "integer" } },
+        required: ["count"],
+        type: "object",
+      },
+    },
+  });
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ id: "w1", name: "sprocket" }))
+    .mockResolvedValueOnce(
+      Response.json({ count: 3 }, { headers: { "content-type": summary } }),
+    )
+    .mockResolvedValueOnce(
+      Response.json(
+        { count: "three" },
+        { headers: { "content-type": summary } },
+      ),
+    );
+  const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+  const client = await connect(server);
+  try {
+    await client.listTools();
+    const call = () =>
+      client.callTool({
+        arguments: { name: "sprocket" },
+        name: "createTypedWidget",
+      });
+    expect((await call()).structuredContent).toEqual({
+      id: "w1",
+      name: "sprocket",
+    });
+    expect((await call()).structuredContent).toEqual({ count: 3 });
+    expect((await call()).isError).toBe(true);
+  } finally {
+    await Promise.all(server.sessions.map((session) => session.close()));
+    await client.close();
+    await server.stop();
+  }
+});
+
 test("outputSchema: an additional empty success keeps plain-text success results", async () => {
   const spec = structuredClone(WIDGETS_TYPED_SPEC);
   Object.assign(spec.paths["/widgets/typed"].post.responses, {
