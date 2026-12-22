@@ -419,6 +419,18 @@ describe("OAuthProxy - Token Response Parsing", () => {
       proxy.destroy();
     });
 
+    it("should throw validation error for a null access_token", async () => {
+      const proxy = new OAuthProxy(baseConfig);
+
+      await expect(
+        (proxy as any).parseTokenResponse(
+          Response.json({ access_token: null }),
+        ),
+      ).rejects.toThrow();
+
+      proxy.destroy();
+    });
+
     it("should throw validation error for wrong type of access_token", async () => {
       const proxy = new OAuthProxy(baseConfig);
 
@@ -460,6 +472,51 @@ describe("OAuthProxy - Token Response Parsing", () => {
 
       proxy.destroy();
     });
+  });
+
+  // Notion answers with `"refresh_token": null` when it issues none.
+  it("signs in when the upstream sends null for fields it has no value for", async () => {
+    const proxy = new OAuthProxy(baseConfig);
+    const { dcr, pkce, redirectUri, transaction } =
+      await registerTransaction(proxy);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({
+        access_token: "upstream-access-token",
+        expires_in: null,
+        id_token: null,
+        refresh_expires_in: null,
+        refresh_token: null,
+        scope: null,
+        token_type: "bearer",
+      }),
+    );
+
+    try {
+      const callback = await proxy.handleCallback(
+        new Request(
+          `https://proxy.example.com/oauth/callback?code=upstream-code&state=${transaction.id}`,
+        ),
+      );
+      const location = new URL(callback.headers.get("Location")!);
+      expect(location.searchParams.get("error")).toBeNull();
+
+      const tokens = await proxy.exchangeAuthorizationCode({
+        client_id: dcr.client_id,
+        client_secret: dcr.client_secret,
+        code: location.searchParams.get("code")!,
+        code_verifier: pkce.verifier,
+        grant_type: "authorization_code",
+        redirect_uri: redirectUri,
+      });
+
+      expect(tokens.refresh_token).toBeUndefined();
+      expect(await proxy.loadUpstreamTokens(tokens.access_token)).toMatchObject(
+        { accessToken: "upstream-access-token" },
+      );
+    } finally {
+      fetchSpy.mockRestore();
+      proxy.destroy();
+    }
   });
 
   describe("upstream error response handling", () => {
