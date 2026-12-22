@@ -277,6 +277,12 @@ interface OAuthProxyConfig {
   extraAuthorizationParams?: Record<string, string>; // provider-specific params
   transactionTtl?: number; // seconds, default: 600
   authorizationCodeTtl?: number; // seconds, default: 300
+  // default: "client_secret_basic"
+  upstreamTokenEndpointAuthMethod?:
+    | "client_secret_basic"
+    | "client_secret_post";
+  upstreamRequestTimeoutMs?: number; // milliseconds, default: 10000
+  customClaimsPassthrough?: boolean | CustomClaimsPassthroughConfig; // default: true
 
   // OPTIONAL: Token swap pattern (enabled by default)
   enableTokenSwap?: boolean; // default: true
@@ -286,6 +292,7 @@ interface OAuthProxyConfig {
 
   // OPTIONAL: Storage
   tokenStorage?: TokenStorage; // default: MemoryTokenStorage
+  encryptionKey?: false | string; // auto-generated if not provided; false disables encryption
   tokenVerifier?: TokenVerifier; // custom JWT verification
 }
 ```
