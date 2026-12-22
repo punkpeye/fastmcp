@@ -150,6 +150,12 @@ export function buildFlatSchema(
   );
 
   const wholeBody = wholeBodyKey && bodyProperties.get(wholeBodyKey);
+  // Check the original schema before it can become a $ref, but put the
+  // request body's description on the argument itself.
+  const bodyDescription =
+    wholeBody && wholeBody.schema.description === undefined
+      ? route.requestBody?.description
+      : undefined;
   if (
     wholeBody &&
     (hasPatternProperties(wholeBody.schema) ||
@@ -169,6 +175,13 @@ export function buildFlatSchema(
       [name]: rewriteComponentRefs(wholeBody.schema),
     };
     wholeBody.schema = { $ref: `#/$defs/${name}` };
+  }
+  if (
+    wholeBody &&
+    typeof bodyDescription === "string" &&
+    bodyDescription.trim()
+  ) {
+    wholeBody.schema = { ...wholeBody.schema, description: bodyDescription };
   }
 
   const properties: Record<string, OpenApiSchema> = Object.create(null);

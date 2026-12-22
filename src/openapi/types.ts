@@ -187,6 +187,7 @@ export interface OpenApiParameterRef {
 
 export interface OpenApiRequestBody {
   content?: Record<string, OpenApiMediaType>;
+  description?: string;
   required?: boolean;
 }
 
