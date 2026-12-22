@@ -65,6 +65,7 @@ export function zodInputSchema(
 ): JsonSchema {
   const jsonSchema = z.toJSONSchema(schema, {
     io: "input",
+    override: dropRegistryId,
     target,
   }) as Record<string, unknown>;
   const definitionsKey = target === "draft-7" ? "definitions" : "$defs";
@@ -200,6 +201,7 @@ export function zodOutputSchema(
 ): JsonSchema {
   const jsonSchema = z.toJSONSchema(schema, {
     io: "output",
+    override: dropRegistryId,
     target,
   }) as Record<string, unknown>;
 
@@ -220,6 +222,21 @@ function allowsUnevaluatedProperties(schema: JsonSchema): boolean {
       typeof unevaluated === "object" &&
       !Array.isArray(unevaluated))
   );
+}
+
+/**
+ * Zod before 4.4 copies the `id` of `.meta({ id })` into the JSON Schema, next
+ * to the definition it names. Draft-07 has no such keyword (it is `$id`), and
+ * the SDK client's Ajv throws on it while it compiles output schemas, so a
+ * single tool that used it would fail the whole `tools/list`. The `$ref`s point
+ * at the definition's key, which stays.
+ */
+function dropRegistryId({
+  jsonSchema,
+}: {
+  jsonSchema: z.core.JSONSchema.BaseSchema;
+}): void {
+  delete jsonSchema.id;
 }
 
 /** Merges the closed object operands of `allOf` into the object they describe. */

@@ -399,3 +399,27 @@ test("leaves a Zod 3 transform unconstrained but keeps a refinement's type", asy
   expect(result.isError).toBeFalsy();
   expect(result.structuredContent).toEqual({ n: 4, s: "x" });
 });
+
+test("lists a tool whose output schema has a Zod registry id", async () => {
+  const warehouse = z
+    .object({ id: z.string(), stock: z.number() })
+    .meta({ id: "OutputWarehouse" });
+  const output = {
+    from: { id: "a", stock: 1 },
+    to: { id: "b", stock: 2 },
+  };
+  const { result, schema } = await callDiscoveredTool(
+    z.object({ from: warehouse, to: warehouse }).meta({ id: "OutputTransfer" }),
+    output,
+  );
+
+  expect(result.isError).toBeFalsy();
+  expect(result.structuredContent).toEqual(output);
+  expect(schema).not.toHaveProperty("id");
+  // Only the keyword goes: a property named `id` is still described.
+  expect(schema).toMatchObject({
+    definitions: {
+      OutputWarehouse: { properties: { id: { type: "string" } } },
+    },
+  });
+});
