@@ -12,6 +12,8 @@ import {
 
 import type { TokenStorage } from "../types.js";
 
+import { usableTimerDelay } from "./timerDelay.js";
+
 interface StorageEntry {
   expiresAt: number;
   value: unknown;
@@ -144,7 +146,7 @@ export class MemoryTokenStorage implements TokenStorage {
     // Run cleanup every minute by default
     this.cleanupInterval = setInterval(
       () => void this.cleanup(),
-      cleanupIntervalMs,
+      usableTimerDelay(cleanupIntervalMs, 60000),
     );
     this.cleanupInterval.unref?.();
   }
