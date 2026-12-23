@@ -474,7 +474,7 @@ These features are server-side but Python-specific:
 
 ### 2. More Granular Token Swap Control
 
-**TypeScript:** Opt-in token swap with explicit configuration
+**TypeScript:** Token swap is enabled by default; set `enableTokenSwap: false` on `OAuthProxy` to switch to passthrough mode
 
 **Python:** Token swap is always enabled
 
