@@ -10,6 +10,7 @@ import { type CorsOptions } from "mcp-proxy";
 import http from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { OAuthProxy } from "./auth/OAuthProxy.js";
 import { FastMCP, type Logger } from "./FastMCP.js";
 import { getTestPort } from "./getTestPort.js";
 
@@ -558,5 +559,235 @@ describe("httpStream answers only the origins it means to", () => {
         .status,
     ).toBe(200);
     expect(logger.warn).not.toHaveBeenCalled();
+  });
+
+  describe("unhandled HTTP routes", () => {
+    const registration = {
+      redirect_uris: ["https://client.example.com/callback"],
+    };
+
+    const startRoutes = async (
+      httpStream: {
+        cors?: boolean | CorsOptions;
+        host?: string;
+      } = {},
+      baseUrl?: string,
+    ) => {
+      const port = await getTestPort();
+      const logger = createLogger();
+      const reads: string[] = [];
+      const proxy = new OAuthProxy({
+        allowedRedirectUriPatterns: ["https://client.example.com/*"],
+        baseUrl: baseUrl ?? `http://127.0.0.1:${port}`,
+        scopes: ["openid", "profile"],
+        upstreamAuthorizationEndpoint: "https://example.com/oauth/authorize",
+        upstreamClientId: "test-client-id",
+        upstreamClientSecret: "test-client-secret",
+        upstreamTokenEndpoint: "https://example.com/oauth/token",
+      });
+      const server = new FastMCP({
+        logger,
+        name: "Test",
+        oauth: {
+          authorizationServer: proxy.getAuthorizationServerMetadata(),
+          enabled: true,
+          proxy,
+        },
+        version: "1.0.0",
+      });
+
+      server.getApp().get("/secret", (context) => {
+        reads.push("secret");
+        return context.json({ secret: "value" });
+      });
+
+      await server.start({
+        httpStream: { host: "127.0.0.1", ...httpStream, port },
+        transportType: "httpStream",
+      });
+      servers.push(server);
+
+      return { logger, port, reads };
+    };
+
+    const rebound = (port: number) => `http://rebound.example:${port}`;
+
+    it.each([
+      ["a custom route", "/secret", "GET"],
+      ["the health endpoint", "/health", "GET"],
+      ["OAuth registration", "/oauth/register", "POST"],
+    ] as const)(
+      "refuses a page served from elsewhere on %s",
+      async (_, path, method) => {
+        const { port, reads } = await startRoutes();
+        const response = await send(port, {
+          body: method === "POST" ? registration : undefined,
+          headers: { Origin: FOREIGN },
+          method,
+          path,
+        });
+
+        expect(response.status).toBe(403);
+        expect(JSON.parse(response.body)).toEqual(refusal(FOREIGN));
+        expect(response.headers["access-control-allow-origin"]).toBeUndefined();
+        expect(reads).toEqual([]);
+      },
+    );
+
+    it.each([
+      ["a custom route", "/secret", "GET"],
+      ["the health endpoint", "/health", "GET"],
+      ["OAuth registration", "/oauth/register", "POST"],
+    ] as const)(
+      "refuses a page whose host name was re-pointed at the server on %s",
+      async (_, path, method) => {
+        const { port, reads } = await startRoutes();
+        const origin = rebound(port);
+        const response = await send(port, {
+          body: method === "POST" ? registration : undefined,
+          headers: {
+            Host: `rebound.example:${port}`,
+            Origin: origin,
+          },
+          method,
+          path,
+        });
+
+        expect(response.status).toBe(403);
+        expect(JSON.parse(response.body)).toEqual(refusal(origin));
+        expect(reads).toEqual([]);
+      },
+    );
+
+    it.each([
+      ["a custom route", "/secret", "GET", 200],
+      ["the health endpoint", "/health", "GET", 200],
+      ["OAuth registration", "/oauth/register", "POST", 201],
+    ] as const)(
+      "answers a page served from loopback on %s",
+      async (_, path, method, status) => {
+        const { logger, port, reads } = await startRoutes();
+        const origin = "http://localhost:6274";
+        const response = await send(port, {
+          body: method === "POST" ? registration : undefined,
+          headers: { Origin: origin },
+          method,
+          path,
+        });
+
+        expect(response.status).toBe(status);
+        expect(response.headers["access-control-allow-origin"]).toBe(origin);
+        expect(logger.warn).not.toHaveBeenCalled();
+
+        if (path === "/secret") {
+          expect(reads).toEqual(["secret"]);
+        }
+      },
+    );
+
+    it.each([
+      ["a custom route", "/secret", "GET", 200],
+      ["the health endpoint", "/health", "GET", 200],
+      ["OAuth registration", "/oauth/register", "POST", 201],
+    ] as const)(
+      "answers a client that is not a page on %s",
+      async (_, path, method, status) => {
+        const { port, reads } = await startRoutes();
+        const response = await send(port, {
+          body: method === "POST" ? registration : undefined,
+          method,
+          path,
+        });
+
+        expect(response.status).toBe(status);
+
+        if (path === "/secret") {
+          expect(reads).toEqual(["secret"]);
+        }
+      },
+    );
+
+    it.each<[string, CorsOptions | undefined]>([
+      ["by default", undefined],
+      ["when cors names other origins", { origin: "https://app.example" }],
+    ])(
+      "answers pages from the OAuth proxy's public base URL %s",
+      async (_, cors) => {
+        // Behind a tunnel or reverse proxy, the consent screen is served from
+        // the public origin and posts back from it.
+        const origin = "https://mcp.example.com";
+        const { port, reads } = await startRoutes({ cors }, `${origin}/`);
+
+        for (const [path, method, status] of [
+          ["/secret", "GET", 200],
+          ["/oauth/register", "POST", 201],
+        ] as const) {
+          const response = await send(port, {
+            body: method === "POST" ? registration : undefined,
+            headers: { Origin: origin },
+            method,
+            path,
+          });
+
+          expect(response.status).toBe(status);
+        }
+
+        const consent = await send(port, {
+          headers: { Origin: origin },
+          path: "/oauth/consent",
+        });
+        const foreign = await send(port, {
+          headers: { Origin: FOREIGN },
+          method: "GET",
+          path: "/secret",
+        });
+
+        expect(consent.status).not.toBe(403);
+        expect(foreign.status).toBe(403);
+        expect(reads).toEqual(["secret"]);
+      },
+    );
+
+    it("answers another origin on a custom route when cors names it", async () => {
+      const { port, reads } = await startRoutes({
+        cors: { origin: FOREIGN },
+      });
+      const response = await send(port, {
+        headers: { Origin: FOREIGN },
+        method: "GET",
+        path: "/secret",
+      });
+
+      expect(response.status).toBe(200);
+      expect(response.headers["access-control-allow-origin"]).toBe(FOREIGN);
+      expect(reads).toEqual(["secret"]);
+    });
+
+    it("refuses an origin cors does not name on a custom route", async () => {
+      const { port, reads } = await startRoutes({
+        cors: { origin: "https://app.example" },
+      });
+      const response = await send(port, {
+        headers: { Origin: FOREIGN },
+        method: "GET",
+        path: "/secret",
+      });
+
+      expect(response.status).toBe(403);
+      expect(reads).toEqual([]);
+    });
+
+    it("answers every origin on a custom route when it is not bound to loopback", async () => {
+      const { logger, port, reads } = await startRoutes({ host: "0.0.0.0" });
+      const response = await send(port, {
+        headers: { Origin: FOREIGN },
+        method: "GET",
+        path: "/secret",
+      });
+
+      expect(response.status).toBe(200);
+      expect(reads).toEqual(["secret"]);
+      expect(logger.warn).not.toHaveBeenCalled();
+    });
   });
 });
