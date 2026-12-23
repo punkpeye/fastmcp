@@ -32,7 +32,10 @@ export interface ExecuteRequestOptions {
 export interface ExecuteRequestResult {
   /** The response body, parsed, when the response's content-type indicated JSON and it parsed successfully. */
   json?: unknown;
-  /** The response body as text — pretty-printed if `json` is set. */
+  /**
+   * The response body as text — pretty-printed if `json` is set, unless that
+   * would round a number (see `losesIntegerDigits`).
+   */
   text: string;
 }
 
@@ -75,6 +78,37 @@ export async function executeResourceRequest(
   } catch {
     return { mimeType: "text/plain", text };
   }
+}
+
+/**
+ * Whether parsing `json` and writing it back spells an integer differently, as
+ * happens to most 64-bit IDs: a JavaScript number holds integers exactly only
+ * up to 2^53, so `1234567890123456789` comes back as `1234567890123456800`.
+ * Digits inside a string do not count, and a number written with an exponent
+ * is not checked.
+ */
+export function losesIntegerDigits(json: string): boolean {
+  if (!/\d{16}/.test(json)) {
+    return false;
+  }
+
+  let inString = false;
+
+  for (const [token] of json.matchAll(
+    /\\.|"|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?/gi,
+  )) {
+    if (token === '"') {
+      inString = !inString;
+    } else if (
+      !inString &&
+      /^-?\d{16,}$/.test(token) &&
+      String(Number(token)) !== token
+    ) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 /**
@@ -862,7 +896,10 @@ async function readTextResponse(
   if (mediaType?.toLowerCase().includes("json")) {
     try {
       const json: unknown = JSON.parse(text);
-      return { json, text: JSON.stringify(json, null, 2) };
+      return {
+        json,
+        text: losesIntegerDigits(text) ? text : JSON.stringify(json, null, 2),
+      };
     } catch {
       return { text };
     }
