@@ -114,7 +114,13 @@ type MediaContentInput =
   | { timeoutMs?: number; url: string };
 
 const isSvg = (buffer: Buffer): boolean => {
-  let text = buffer.toString("utf8").trimStart();
+  // Decode only for detection. The response must preserve the original bytes.
+  const bom = buffer.length >= 2 ? buffer.readUInt16BE(0) : 0;
+  let text = (
+    bom === 0xfeff || bom === 0xfffe
+      ? new TextDecoder(bom === 0xfeff ? "utf-16be" : "utf-16le").decode(buffer)
+      : buffer.toString("utf8")
+  ).trimStart();
   // XML declaration or other processing instruction, comment, or doctype with
   // an optional internal subset (Illustrator declares entities there).
   const preamble =
