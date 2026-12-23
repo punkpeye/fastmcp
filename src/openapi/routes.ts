@@ -12,10 +12,11 @@ import type {
 const HTTP_METHODS: HttpMethod[] = [
   "get",
   "head",
-  "put",
+  "options",
   "post",
-  "delete",
+  "put",
   "patch",
+  "delete",
 ];
 
 /**

@@ -253,6 +253,34 @@ describe("extractRoutes structural $ref chains", () => {
   });
 });
 
+test("extracts OpenAPI OPTIONS operations alongside ordinary HTTP methods", () => {
+  const document = {
+    openapi: "3.1.0",
+    paths: {
+      "/health": {
+        get: {
+          operationId: "getHealth",
+          responses: { "200": { description: "OK" } },
+        },
+        options: {
+          operationId: "optionsHealth",
+          responses: { "204": { description: "No Content" } },
+        },
+      },
+    },
+  } as unknown as BundledOpenApiDocument;
+
+  expect(
+    extractRoutes(document).map(({ method, operationId }) => [
+      method,
+      operationId,
+    ]),
+  ).toEqual([
+    ["get", "getHealth"],
+    ["options", "optionsHealth"],
+  ]);
+});
+
 test("an operation header parameter overrides a path-level one whatever the casing", () => {
   const document = {
     openapi: "3.1.0",

@@ -110,7 +110,14 @@ export interface FromOpenAPIOptions {
   version?: `${number}.${number}.${number}`;
 }
 
-export type HttpMethod = "delete" | "get" | "head" | "patch" | "post" | "put";
+export type HttpMethod =
+  | "delete"
+  | "get"
+  | "head"
+  | "options"
+  | "patch"
+  | "post"
+  | "put";
 
 export interface HttpRoute {
   deprecated: boolean;

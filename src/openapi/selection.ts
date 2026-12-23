@@ -13,19 +13,20 @@ import type {
 export const DEFAULT_MAX_OPERATIONS = 40;
 
 const METHOD_PRIORITY: Record<HttpMethod, number> = {
-  delete: 5,
+  delete: 6,
   get: 0,
   head: 1,
-  patch: 4,
-  post: 2,
-  put: 3,
+  options: 2,
+  patch: 5,
+  post: 3,
+  put: 4,
 };
 
 /**
  * Filters and orders routes into the set that becomes tools.
  *
  * Deprecated operations are excluded by default. Ordering is deterministic
- * (method priority GET→HEAD→POST→PUT→PATCH→DELETE, then path) so that, combined
+ * (method priority GET→HEAD→OPTIONS→POST→PUT→PATCH→DELETE, then path) so that, combined
  * with `maxTools`, truncation is legible rather than arbitrary.
  */
 export function selectRoutes(

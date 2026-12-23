@@ -34,7 +34,7 @@ const TEMPLATE_SYNTAX = /[\s{},*:=&#]|^[+./;?!@|]/;
 /**
  * Converts an OpenAPI 3.x document into an MCP server, one tool (or, with
  * `resources: true`, resource/resource template for an eligible `GET`) per
- * operation.
+ * supported operation.
  *
  * See docs/openapi.md for the full option reference and known limitations.
  */

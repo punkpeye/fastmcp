@@ -48,19 +48,32 @@ test("exclude is applied after include", () => {
   expect(selected.map((r) => r.operationId)).toEqual(["read"]);
 });
 
-test("orders by method priority (GET, POST, PUT, PATCH, DELETE), then path", () => {
+test("orders by method priority (GET, HEAD, OPTIONS, POST, PUT, PATCH, DELETE), then path", () => {
   const routes = [
-    route({ method: "delete", operationId: "d", path: "/b" }),
-    route({ method: "post", operationId: "c", path: "/b" }),
-    route({ method: "get", operationId: "a", path: "/z" }),
-    route({ method: "get", operationId: "b", path: "/a" }),
+    route({ method: "delete", operationId: "delete" }),
+    route({ method: "post", operationId: "post" }),
+    route({ method: "options", operationId: "options" }),
+    route({ method: "get", operationId: "get-z", path: "/z" }),
+    route({ method: "get", operationId: "get-a", path: "/a" }),
+    route({ method: "head", operationId: "head" }),
+    route({ method: "put", operationId: "put" }),
+    route({ method: "patch", operationId: "patch" }),
   ];
   expect(selectRoutes(routes, {}).map((r) => r.operationId)).toEqual([
-    "b",
-    "a",
-    "c",
-    "d",
+    "get-a",
+    "get-z",
+    "head",
+    "options",
+    "post",
+    "put",
+    "patch",
+    "delete",
   ]);
+  expect(
+    selectRoutes(routes, {
+      include: (operation) => operation.method === "options",
+    }).map((r) => r.operationId),
+  ).toEqual(["options"]);
 });
 
 test("throws instead of silently generating a huge tool list when no selection was made", () => {

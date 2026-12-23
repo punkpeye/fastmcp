@@ -1,6 +1,6 @@
 # OpenAPI to MCP
 
-`fromOpenAPI()` (`fastmcp/openapi`) converts an OpenAPI 3.x document into a FastMCP server, turning each operation into a tool.
+`fromOpenAPI()` (`fastmcp/openapi`) converts an OpenAPI 3.x document into a FastMCP server, exposing supported operations as tools (or eligible GET operations as resources when `resources: true`). Supported HTTP methods are GET, HEAD, OPTIONS, POST, PUT, PATCH, and DELETE.
 
 ## Table of Contents
 

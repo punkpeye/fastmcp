@@ -142,6 +142,49 @@ async function connect(server: FastMCP) {
   return client;
 }
 
+test("exposes an OpenAPI OPTIONS operation as a callable tool", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("ok"));
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      info: { title: "Health API", version: "1.0.0" },
+      openapi: "3.1.0",
+      paths: {
+        "/health": {
+          get: {
+            operationId: "getHealth",
+            responses: { "200": { description: "OK" } },
+          },
+          options: {
+            operationId: "optionsHealth",
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    expect((await client.listTools()).tools.map((tool) => tool.name)).toEqual([
+      "getHealth",
+      "optionsHealth",
+    ]);
+
+    const result = await client.callTool({ name: "optionsHealth" });
+
+    expect(result.isError).toBeFalsy();
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://api.example.com/health",
+      expect.objectContaining({ method: "OPTIONS" }),
+    );
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
 const widgetDescription = "Create a widget in the **current catalog**.";
 
 test.each([
