@@ -121,7 +121,7 @@ For form-style query arrays and objects, `explode` defaults to `true`. Form-body
 
 With `explode: false`, a comma inside an item is percent-encoded and the separator stays a comma. `["x,y", "z"]` is sent as `fields=x%2Cy,z`, and `{ "a,b": "c" }` as `color=a%2Cb,c`. Split on commas that are not percent-encoded, then decode each piece. `spaceDelimited` and `pipeDelimited` separators are encoded exactly like a space or pipe inside a value, so those styles cannot tell a delimiter in the data from a separator.
 
-Form-style, `spaceDelimited` and `pipeDelimited` query objects support scalar property values; nested objects/arrays require `deepObject` serialization.
+Nested values inside an exploded `form` query object are expanded under their own property name, matching exploded form bodies: `range: { gte: 2 }` becomes `range[gte]=2`, `tags: ["a", "b"]` becomes `tags=a&tags=b`, and an empty nested array is omitted. With `explode: false`, `spaceDelimited`, or `pipeDelimited`, nested object or array property values are sent as JSON. Use `deepObject` when the top-level parameter name itself must wrap every key (`filter[range][gte]=2`).
 
 OpenAPI defines no style serialization for an array of objects, so each object item is sent as JSON, as Swagger UI does. `[{ "R": 100 }, { "R": 150 }]` becomes `color={"R":100}&color={"R":150}` in a form query (decoded value), and `{"R":100},{"R":150}` in a simple-style path (percent-encoded) or header. `deepObject` keeps its bracket notation.
 

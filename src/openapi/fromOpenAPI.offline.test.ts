@@ -1113,6 +1113,88 @@ test.each([
 );
 
 test.each([
+  { explode: true, style: undefined },
+  { explode: true, style: "form" },
+  { explode: undefined, style: undefined },
+  { explode: undefined, style: "form" },
+])(
+  "an exploded form query object expands nested objects and arrays with style=$style, explode=$explode",
+  async ({ explode, style }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+    const server = await fromOpenAPI({
+      fetch: fetchImpl,
+      spec: {
+        info: { title: "Widgets API", version: "1.0.0" },
+        openapi: "3.0.3",
+        paths: {
+          "/widgets": {
+            get: {
+              operationId: "findWidgetsNested",
+              parameters: [
+                {
+                  explode,
+                  in: "query",
+                  name: "filter",
+                  schema: {
+                    properties: {
+                      empty: { items: { type: "string" }, type: "array" },
+                      range: {
+                        properties: {
+                          gte: { type: "integer" },
+                          lte: { nullable: true, type: "integer" },
+                        },
+                        type: "object",
+                      },
+                      status: { type: "string" },
+                      tags: { items: { type: "string" }, type: "array" },
+                    },
+                    type: "object",
+                  },
+                  style,
+                },
+              ],
+              responses: { 200: { description: "OK" } },
+            },
+          },
+        },
+        servers: [{ url: "https://api.example.com" }],
+      },
+    });
+    const client = await connect(server);
+
+    try {
+      const result = await client.callTool({
+        arguments: {
+          filter: {
+            empty: [],
+            range: { gte: 2, lte: null },
+            status: "open",
+            tags: ["a", "b"],
+          },
+        },
+        name: "findWidgetsNested",
+      });
+      expect(result.isError).toBeFalsy();
+      expect(fetchImpl).toHaveBeenCalledOnce();
+      const [calledUrl] = fetchImpl.mock.calls[0]!;
+      const url = new URL(calledUrl);
+      expect(url.pathname).toBe("/widgets");
+      expect([...url.searchParams]).toEqual([
+        ["range[gte]", "2"],
+        ["status", "open"],
+        ["tags", "a"],
+        ["tags", "b"],
+      ]);
+      expect(url.search).not.toContain("object+Object");
+    } finally {
+      await server.sessions[0]?.close();
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
+test.each([
   { additionalProperties: false, type: "object" },
   { additionalProperties: undefined, type: "object" },
   { additionalProperties: false, type: ["object", "null"] },
