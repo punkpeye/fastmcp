@@ -8,3 +8,4 @@ node_modules
 .idea
 CLAUDE.local.md
 .claude/settings.local.json
+/src/examples/queued-report/first-job/

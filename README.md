@@ -1708,6 +1708,8 @@ Like plain resources, `load` also receives `auth` and `context` as its second an
 
 A `{name}` expression matches within one path segment, as in RFC 6570, so `file:///logs/a/b.log` does not match the template above. Use `{+name}` for a value that spans segments, e.g. `file:///{+path}`. Values arrive percent-decoded (`file:///logs/..%2Fsecret.log` gives `name: "../secret"`), so validate them before using them as paths.
 
+The [queued report example](src/examples/queued-report) returns a `resource_link` from a tool and uses a resource template to read the result after the stdio server restarts.
+
 #### Resource template argument auto-completion
 
 Provide `complete` functions for resource template arguments to enable automatic completion.
