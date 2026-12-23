@@ -5056,6 +5056,7 @@ export class FastMCP<
               httpConfig.host,
               streamEndpoint,
               httpConfig.basePath,
+              originPolicy,
             );
           },
           port: httpConfig.port,
@@ -5138,6 +5139,7 @@ export class FastMCP<
               httpConfig.host,
               streamEndpoint,
               httpConfig.basePath,
+              originPolicy,
             );
           },
           port: httpConfig.port,
@@ -5453,11 +5455,20 @@ export class FastMCP<
   #handleUnhandledRequest = async (
     req: http.IncomingMessage,
     res: http.ServerResponse,
-    isStateless = false,
+    isStateless: boolean,
     host: string,
-    streamEndpoint?: string,
-    basePath: "" | `/${string}` = "",
+    streamEndpoint: string | undefined,
+    basePath: "" | `/${string}`,
+    originPolicy: OriginPolicy,
   ) => {
+    // Health, custom routes, and the OAuth proxy never reach `beforeDispatch`.
+    const refusal = this.#originRefusal(req, originPolicy);
+
+    if (refusal) {
+      await this.#writeRouteResponse(res, refusal);
+      return;
+    }
+
     const url = new URL(req.url || "", `http://${urlHost(host)}`);
     const basePathRelativePath = stripBasePath(url.pathname, basePath);
     // A 404 from a matched custom route, sent if no endpoint below answers.
@@ -6150,8 +6161,9 @@ export class FastMCP<
   /**
    * The 403 MCP asks for, for a request a browser sent on behalf of a page
    * the server does not answer (see `resolveOriginPolicy`). Checked before a
-   * session is created, and for every message posted to one that exists. A
-   * request without an `Origin` header does not come from a page, and passes.
+   * session is created, for every message posted to one that exists, and for
+   * health, custom routes, and the OAuth proxy. A request without an `Origin`
+   * header does not come from a page, and passes.
    */
   #originRefusal(
     request: http.IncomingMessage,
