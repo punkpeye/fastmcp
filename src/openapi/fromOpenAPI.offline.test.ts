@@ -5243,3 +5243,92 @@ test.each([true, false])(
     }
   },
 );
+
+test("enforces both referenced base and sibling requirements on an OpenAPI 3.1 response $ref", async () => {
+  const bodies = [{ id: "W1", label: "lamp" }, { id: "W1" }, { label: "lamp" }];
+  let index = 0;
+  const fetchImpl = vi.fn(
+    async () =>
+      new Response(JSON.stringify(bodies[index++]), {
+        headers: { "content-type": "application/json" },
+      }),
+  );
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      components: {
+        schemas: {
+          Base: {
+            properties: { id: { type: "string" } },
+            required: ["id"],
+            type: "object",
+          },
+        },
+      },
+      info: { title: "Widgets", version: "1.0.0" },
+      openapi: "3.1.0",
+      paths: {
+        "/widgets": {
+          get: {
+            operationId: "getWidget",
+            responses: {
+              "200": {
+                content: {
+                  "application/json": {
+                    schema: {
+                      $ref: "#/components/schemas/Base",
+                      description: "Widget response",
+                      properties: { label: { type: "string" } },
+                      required: ["label"],
+                    },
+                  },
+                },
+                description: "OK",
+              },
+            },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    const { tools } = await client.listTools();
+    expect(tools[0]?.outputSchema).toEqual({
+      $defs: {
+        Base: {
+          properties: { id: { type: "string" } },
+          required: ["id"],
+          type: "object",
+        },
+      },
+      allOf: [{ $ref: "#/$defs/Base" }],
+      description: "Widget response",
+      properties: { label: { type: "string" } },
+      required: ["label"],
+      type: "object",
+    });
+
+    const valid = await client.callTool({ arguments: {}, name: "getWidget" });
+    expect(valid.isError).toBeFalsy();
+    expect(valid.structuredContent).toEqual({ id: "W1", label: "lamp" });
+
+    const missingSibling = await client.callTool({
+      arguments: {},
+      name: "getWidget",
+    });
+    expect(missingSibling.isError).toBe(true);
+
+    const missingBase = await client.callTool({
+      arguments: {},
+      name: "getWidget",
+    });
+    expect(missingBase.isError).toBe(true);
+  } finally {
+    await server.sessions[0]?.close();
+    await client.close();
+    await server.stop();
+  }
+});

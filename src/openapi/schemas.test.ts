@@ -2577,3 +2577,175 @@ test.each<NonNullable<OpenApiParameter["content"]>>([
     expect(parameterMap.filter).not.toHaveProperty("encoding");
   },
 );
+
+test("a response schema with a `$ref` and sibling keywords keeps both", () => {
+  const base = {
+    properties: { id: { type: "string" } },
+    required: ["id"],
+    type: "object",
+  };
+  const outputSchema = buildOutputSchema(
+    route({
+      responses: {
+        "200": {
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/Base",
+                description: "Widget response",
+                properties: { label: { type: "string" } },
+                required: ["label"],
+              },
+            },
+          },
+        },
+      },
+    }),
+    { Base: base },
+  );
+
+  expect(outputSchema).toEqual({
+    $defs: { Base: base },
+    allOf: [{ $ref: "#/$defs/Base" }],
+    description: "Widget response",
+    properties: { label: { type: "string" } },
+    required: ["label"],
+    type: "object",
+  });
+});
+
+test("a response schema whose `$ref` points at a schema with sibling keywords stops at that schema", () => {
+  const base = {
+    properties: { id: { type: "string" } },
+    required: ["id"],
+    type: "object",
+  };
+  const extended = {
+    $ref: "#/$defs/Base",
+    properties: { label: { type: "string" } },
+    required: ["label"],
+  };
+  const outputSchema = buildOutputSchema(
+    route({
+      responses: {
+        "200": {
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/Extended" },
+            },
+          },
+        },
+      },
+    }),
+    { Base: base, Extended: extended },
+  );
+
+  expect(outputSchema).toEqual({
+    $defs: { Base: base },
+    allOf: [{ $ref: "#/$defs/Base" }],
+    properties: { label: { type: "string" } },
+    required: ["label"],
+    type: "object",
+  });
+});
+
+test("a response schema `$ref` whose only sibling is `nullable` or `example` still resolves cleanly", () => {
+  const base = {
+    properties: { id: { type: "string" } },
+    required: ["id"],
+    type: "object",
+  };
+  const outputSchema = buildOutputSchema(
+    route({
+      responses: {
+        "200": {
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/Base",
+                example: { id: "1" },
+                nullable: true,
+              },
+            },
+          },
+        },
+      },
+    }),
+    { Base: base },
+  );
+
+  expect(outputSchema).toEqual(base);
+});
+
+test("a response schema `$ref` with sibling `allOf` keeps all branches", () => {
+  const base = {
+    properties: { id: { type: "string" } },
+    type: "object",
+  };
+  const outputSchema = buildOutputSchema(
+    route({
+      responses: {
+        "200": {
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/Base",
+                allOf: [{ required: ["id"] }],
+              },
+            },
+          },
+        },
+      },
+    }),
+    { Base: base },
+  );
+
+  expect(outputSchema).toEqual({
+    $defs: { Base: base },
+    allOf: [{ $ref: "#/$defs/Base" }, { required: ["id"] }],
+    type: "object",
+  });
+});
+
+test("a response schema `$ref` with sibling `required` still drops a `writeOnly` property defined on the referenced base", () => {
+  const outputSchema = buildOutputSchema(
+    route({
+      responses: {
+        "200": {
+          content: {
+            "application/json": {
+              schema: {
+                $ref: "#/components/schemas/Base",
+                required: ["secret", "label"],
+              },
+            },
+          },
+        },
+      },
+    }),
+    {
+      Base: {
+        properties: {
+          label: { type: "string" },
+          secret: { type: "string", writeOnly: true },
+        },
+        type: "object",
+      },
+    },
+  );
+
+  expect(outputSchema).toEqual({
+    $defs: {
+      Base: {
+        properties: {
+          label: { type: "string" },
+          secret: { type: "string", writeOnly: true },
+        },
+        type: "object",
+      },
+    },
+    allOf: [{ $ref: "#/$defs/Base" }],
+    required: ["label"],
+    type: "object",
+  });
+});
