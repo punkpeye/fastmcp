@@ -126,6 +126,7 @@ type WalkMode = "data" | "dependencyMap" | "schema" | "schemaMap";
 export function buildFlatSchema(
   route: HttpRoute,
   sharedDefs: Record<string, OpenApiSchema> | undefined,
+  openapiVersion?: string,
 ): FlatSchemaResult {
   const byName = new Map<string, OpenApiParameter[]>();
 
@@ -147,6 +148,7 @@ export function buildFlatSchema(
       ? undefined
       : route.requestBody,
     sharedDefs,
+    openapiVersion,
   );
 
   const wholeBody = wholeBodyKey && bodyProperties.get(wholeBodyKey);
@@ -484,11 +486,13 @@ export function isJsonMediaType(value: string): boolean {
  * Follows a bare `$ref` into `components.schemas` — or its rewritten
  * `#/$defs/` form, which is what `sharedDefs` entries themselves carry —
  * until it reaches a concrete schema. A dangling or cyclic reference is
- * returned as-is rather than failing the whole conversion.
+ * returned as-is rather than failing the whole conversion. Pass `references`
+ * to inspect the schemas along the way for fields declared beside a `$ref`.
  */
 export function resolveComponentRef(
   schema: OpenApiSchema,
   sharedDefs: Record<string, OpenApiSchema> | undefined,
+  references?: OpenApiSchema[],
 ): OpenApiSchema {
   const seen = new Set<string>();
   let current = schema;
@@ -502,6 +506,7 @@ export function resolveComponentRef(
       break;
     }
 
+    references?.push(current);
     seen.add(name);
     current = target;
     ref = current.$ref;
@@ -668,6 +673,7 @@ function declaresAnnotation(
 function extractBodyProperties(
   requestBody: OpenApiRequestBody | undefined,
   sharedDefs: Record<string, OpenApiSchema> | undefined,
+  openapiVersion: string | undefined,
 ): {
   bodyEncoding?: "form" | "json";
   bodyMediaType?: string;
@@ -711,14 +717,27 @@ function extractBodyProperties(
 
   const formFields =
     bodyEncoding === "form" ? readFormFields(form?.encoding) : undefined;
+  const formRefs: OpenApiSchema[] = [];
   const schema =
     bodyEncoding === "form"
-      ? resolveComponentRef(declaredSchema, sharedDefs)
+      ? resolveComponentRef(declaredSchema, sharedDefs, formRefs)
       : declaredSchema;
 
   const schemaProperties = schema.properties as
     | Record<string, OpenApiSchema>
     | undefined;
+  // OpenAPI 3.1 applies fields next to a $ref as well as the target's.
+  // Flattening just the target would lose them, even on an intermediate ref.
+  const wholeFormBody =
+    !openapiVersion?.startsWith("3.0.") &&
+    schema.type === "object" &&
+    schema.$ref === undefined &&
+    formRefs.some(
+      (ref) =>
+        hasSchemaMap(ref.properties) ||
+        (Array.isArray(ref.required) && ref.required.length > 0),
+    );
+
   // Flattening only properties/required would discard a reference's or composition's
   // constraints, explicitly allowed extra fields, or the keys a condition or
   // dependent schema declares. Keep the whole JSON body. OpenAPI 3.0 writes
@@ -743,6 +762,7 @@ function extractBodyProperties(
   // still need the whole-body path when additional properties are allowed.
   if (
     !wholeJsonBody &&
+    !wholeFormBody &&
     schema.type === "object" &&
     schemaProperties &&
     (bodyEncoding === "form" ||
@@ -763,21 +783,26 @@ function extractBodyProperties(
     return { bodyEncoding, bodyMediaType, formFields, properties };
   }
 
-  if (bodyEncoding === "form") {
+  if (bodyEncoding === "form" && !wholeFormBody) {
     return {
       properties,
       unsupportedBodyContentType: "application/x-www-form-urlencoded",
     };
   }
 
-  // JSON bodies without flattenable properties (arrays, dictionaries,
-  // compositions, bare $refs, etc.) are exposed as a single "body" property.
+  // Keep the declared schema intact when flattening would lose constraints.
   properties.set("body", {
     required: requestBody?.required ?? false,
-    schema,
+    schema: declaredSchema,
   });
 
-  return { bodyEncoding, bodyMediaType, properties, wholeBodyKey: "body" };
+  return {
+    bodyEncoding,
+    bodyMediaType,
+    formFields,
+    properties,
+    wholeBodyKey: "body",
+  };
 }
 
 /**
