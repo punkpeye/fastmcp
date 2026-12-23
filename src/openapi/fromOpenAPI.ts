@@ -86,7 +86,7 @@ export async function fromOpenAPI(
       parameterMap,
       unsupportedBodyContentType,
       wholeBodyKey,
-    } = buildFlatSchema(route, sharedDefs);
+    } = buildFlatSchema(route, sharedDefs, document.openapi);
 
     const execOptions = {
       baseUrlOverride: options.baseUrl,

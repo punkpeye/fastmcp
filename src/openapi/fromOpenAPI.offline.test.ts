@@ -1313,9 +1313,13 @@ test("a JSON request body with not rejects the forbidden combination before the 
   }
 });
 
-test.each([true, false])(
-  "preserves a JSON body's reference and sibling constraints, required=%s",
-  async (required) => {
+test.each(
+  ["application/json", FORM_CONTENT_TYPE].flatMap((contentType) =>
+    [true, false].map((required) => ({ contentType, required })),
+  ),
+)(
+  "preserves the body reference and sibling constraints for $contentType, required=$required",
+  async ({ contentType, required }) => {
     const spec = {
       ...structuredClone(WIDGETS_SPEC),
       components: {
@@ -1329,15 +1333,16 @@ test.each([true, false])(
       },
       openapi: "3.1.0",
     };
-    Object.assign(spec.paths["/widgets"].post.requestBody, { required });
-    const media: { schema: Record<string, unknown> } =
-      spec.paths["/widgets"].post.requestBody.content["application/json"];
-    media.schema = {
+    const schema = {
       $ref: "#/components/schemas/Base",
       properties: { label: { minLength: 1, type: "string" } },
       required: ["label"],
       type: "object",
     };
+    Object.assign(spec.paths["/widgets"].post.requestBody, {
+      content: { [contentType]: { schema } },
+      required,
+    });
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
     const server = await fromOpenAPI({ fetch: fetchImpl, spec });
     const client = await connect(server);
@@ -1363,8 +1368,18 @@ test.each([true, false])(
         if (valid) {
           expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
             "https://api.example.com/widgets",
-            expect.objectContaining({ body: JSON.stringify(body) }),
+            expect.objectContaining({
+              body:
+                contentType === FORM_CONTENT_TYPE
+                  ? "id=W1&label=lamp"
+                  : JSON.stringify(body),
+            }),
           );
+          expect(
+            (fetchImpl.mock.calls[0]![1]!.headers as Headers).get(
+              "content-type",
+            ),
+          ).toBe(contentType);
         } else {
           expect(fetchImpl).not.toHaveBeenCalled();
         }

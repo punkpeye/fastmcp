@@ -1414,6 +1414,47 @@ test("a form-urlencoded `$ref` is followed through an alias chain to the object 
   expect(flatSchema.properties).toEqual({ username: { type: "string" } });
 });
 
+test.each([
+  { properties: { label: { type: "string" } } },
+  { required: ["id"] },
+])(
+  "a form body keeps %j on an intermediate reference in OpenAPI 3.1",
+  (sibling) => {
+    const defs = buildSharedDefs({
+      components: {
+        schemas: {
+          Base: { properties: { id: { type: "string" } }, type: "object" },
+          Login: { $ref: "#/components/schemas/Base", ...sibling },
+        },
+      },
+    });
+    const form = route({
+      requestBody: {
+        content: {
+          "application/x-www-form-urlencoded": {
+            schema: { $ref: "#/components/schemas/Login" },
+          },
+        },
+        required: true,
+      },
+    });
+
+    const { bodyEncoding, flatSchema, wholeBodyKey } = buildFlatSchema(
+      form,
+      defs,
+      "3.1.0",
+    );
+    expect(bodyEncoding).toBe("form");
+    expect(wholeBodyKey).toBe("body");
+    expect(flatSchema.properties).toEqual({ body: { $ref: "#/$defs/Login" } });
+    expect(flatSchema.$defs).toEqual(defs);
+
+    const legacy = buildFlatSchema(form, defs, "3.0.3");
+    expect(legacy.wholeBodyKey).toBeUndefined();
+    expect(legacy.flatSchema.properties).toEqual({ id: { type: "string" } });
+  },
+);
+
 test("a form-urlencoded `$ref` that resolves to a non-object schema is still reported unsupported", () => {
   const document: BundledOpenApiDocument = {
     components: {
