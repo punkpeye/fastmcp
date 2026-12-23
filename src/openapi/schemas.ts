@@ -413,26 +413,49 @@ export function buildOutputSchema(
       return undefined;
     }
 
-    // Several media types can point to the same component.
-    const representations = new Set<OpenApiSchema>();
+    // Several media types can point to the same component. Follow bare `$ref`s
+    // only, so OpenAPI 3.1 sibling keywords on a response `$ref` (or on an
+    // intermediate ref in the chain) are kept.
+    const seenRepresentations = new Set<string>();
+    const representations: OpenApiSchema[] = [];
     for (const type of jsonTypes) {
       const schema = findMediaType(response.content, type)?.schema;
       if (!schema) {
         return undefined;
       }
-      representations.add(resolveComponentRef(schema, sharedDefs));
+      const rewritten = resolveOutputSchema(schema, sharedDefs);
+      const key = JSON.stringify(rewritten);
+      if (seenRepresentations.has(key)) {
+        continue;
+      }
+      seenRepresentations.add(key);
+      representations.push(rewritten);
     }
 
-    for (const schema of representations) {
-      const rewritten = rewriteComponentRefs(schema, true) as OpenApiSchema;
-
+    for (const rewritten of representations) {
       if (!isAdvertisedObject(rewritten, sharedDefs, new Set())) {
         return undefined;
       }
 
-      // The protocol requires the literal string "object", not an array — see
-      // the doc comment above for why dropping "null" here is safe.
-      schemas.push({ ...rewritten, type: "object" });
+      // Draft-07 (which the MCP SDK client compiles output schemas with)
+      // ignores sibling keywords next to `$ref`. Moving the reference into
+      // `allOf` keeps both the target schema and its siblings enforced in
+      // draft-07 and 2020-12.
+      if (
+        typeof rewritten.$ref === "string" &&
+        Object.keys(rewritten).length > 1
+      ) {
+        const { $ref, allOf, ...rest } = rewritten;
+        schemas.push({
+          ...rest,
+          allOf: [{ $ref }, ...(Array.isArray(allOf) ? allOf : [])],
+          type: "object",
+        });
+      } else {
+        // The protocol requires the literal string "object", not an array — see
+        // the doc comment above for why dropping "null" here is safe.
+        schemas.push({ ...rewritten, type: "object" });
+      }
     }
   }
 
@@ -1256,6 +1279,36 @@ function requiredNameHasAnnotation(
         ),
     )
   );
+}
+
+/**
+ * Follows bare `$ref`s in a response schema chain, stopping at the first node
+ * that carries sibling keywords (after rewriting drops `nullable` and
+ * `example`/`examples`).
+ */
+function resolveOutputSchema(
+  schema: OpenApiSchema,
+  sharedDefs: Record<string, OpenApiSchema> | undefined,
+): OpenApiSchema {
+  const seen = new Set<string>();
+  let current = rewriteComponentRefs(schema, true) as OpenApiSchema;
+
+  while (
+    typeof current.$ref === "string" &&
+    Object.keys(current).length === 1
+  ) {
+    const name = componentSchemaName(current.$ref);
+    const target = name === undefined ? undefined : sharedDefs?.[name];
+
+    if (name === undefined || target === undefined || seen.has(name)) {
+      break;
+    }
+
+    seen.add(name);
+    current = rewriteComponentRefs(target, true) as OpenApiSchema;
+  }
+
+  return current;
 }
 
 /**
