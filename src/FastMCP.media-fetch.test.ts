@@ -94,6 +94,34 @@ describe("imageContent MIME detection", () => {
     expect(console.warn).not.toHaveBeenCalled();
   });
 
+  it.each(["LE", "BE"])(
+    "detects a UTF-16%s SVG without changing its bytes",
+    async (order) => {
+      const buffer = Buffer.from(
+        `\uFEFF<?xml version="1.0" encoding="UTF-16"?>${svg}`,
+        "utf16le",
+      );
+      if (order === "BE") buffer.swap16();
+      const data = buffer.toString("base64");
+
+      expect(await imageContent({ buffer })).toEqual({
+        data,
+        mimeType: "image/svg+xml",
+        type: "image",
+      });
+      expect(buffer.toString("base64")).toBe(data);
+    },
+  );
+
+  it("does not treat a UTF-16 XML document as SVG", async () => {
+    const buffer = Buffer.from(
+      '\uFEFF<?xml version="1.0" encoding="UTF-16"?><note/>',
+      "utf16le",
+    );
+
+    expect((await imageContent({ buffer })).mimeType).not.toBe("image/svg+xml");
+  });
+
   it("imageContent detects SVG from a path", async () => {
     const directory = await mkdtemp(join(tmpdir(), "fastmcp-svg-"));
     const path = join(directory, "icon.svg");
