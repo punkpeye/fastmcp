@@ -601,6 +601,36 @@ test.each([
 );
 
 test.each([
+  { type: ["null", "object"] },
+  { type: ["object"] },
+  { type: ["object", "null"] },
+])("closes a nested object whose type is $type", async ({ type }) => {
+  const advertised = await listInputSchema(
+    unionAdapter({
+      properties: {
+        address: {
+          properties: { city: { type: "string" } },
+          required: ["city"],
+          type,
+        },
+      },
+      type: "object",
+    }),
+  );
+
+  expect(advertised.properties?.address).toMatchObject({
+    additionalProperties: false,
+  });
+  expect(acceptsArguments(advertised, { address: { city: "X" } })).toBe(true);
+  expect(
+    acceptsArguments(advertised, { address: { city: "X", extra: true } }),
+  ).toBe(false);
+  expect(acceptsArguments(advertised, { address: null })).toBe(
+    type.includes("null"),
+  );
+});
+
+test.each([
   {
     acceptsExtra: true,
     name: "allOf",

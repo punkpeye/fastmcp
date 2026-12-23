@@ -471,10 +471,11 @@ function strictSchemaNode(
   // `additionalProperties: false` is checked before `unevaluatedProperties`,
   // so adding it would reject keys that keyword is there to accept.
   const keepsUnevaluatedProperties = allowsUnevaluatedProperties(schema);
+  // OpenAPI 3.0 `nullable` objects arrive as `type: ["object", "null"]`.
   const isObjectSchema =
     schema.type === "object" ||
-    (!nested &&
-      (schema.type === undefined || hasObjectAlternative(schema.type)));
+    hasObjectAlternative(schema.type) ||
+    (!nested && schema.type === undefined);
 
   const keepsAdditionalProperties =
     Object.keys(properties ?? {}).length === 0 &&
