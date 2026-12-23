@@ -571,13 +571,14 @@ describe("httpStream answers only the origins it means to", () => {
         cors?: boolean | CorsOptions;
         host?: string;
       } = {},
+      baseUrl?: string,
     ) => {
       const port = await getTestPort();
       const logger = createLogger();
       const reads: string[] = [];
       const proxy = new OAuthProxy({
         allowedRedirectUriPatterns: ["https://client.example.com/*"],
-        baseUrl: `http://127.0.0.1:${port}`,
+        baseUrl: baseUrl ?? `http://127.0.0.1:${port}`,
         scopes: ["openid", "profile"],
         upstreamAuthorizationEndpoint: "https://example.com/oauth/authorize",
         upstreamClientId: "test-client-id",
@@ -703,6 +704,47 @@ describe("httpStream answers only the origins it means to", () => {
         if (path === "/secret") {
           expect(reads).toEqual(["secret"]);
         }
+      },
+    );
+
+    it.each<[string, CorsOptions | undefined]>([
+      ["by default", undefined],
+      ["when cors names other origins", { origin: "https://app.example" }],
+    ])(
+      "answers pages from the OAuth proxy's public base URL %s",
+      async (_, cors) => {
+        // Behind a tunnel or reverse proxy, the consent screen is served from
+        // the public origin and posts back from it.
+        const origin = "https://mcp.example.com";
+        const { port, reads } = await startRoutes({ cors }, `${origin}/`);
+
+        for (const [path, method, status] of [
+          ["/secret", "GET", 200],
+          ["/oauth/register", "POST", 201],
+        ] as const) {
+          const response = await send(port, {
+            body: method === "POST" ? registration : undefined,
+            headers: { Origin: origin },
+            method,
+            path,
+          });
+
+          expect(response.status).toBe(status);
+        }
+
+        const consent = await send(port, {
+          headers: { Origin: origin },
+          path: "/oauth/consent",
+        });
+        const foreign = await send(port, {
+          headers: { Origin: FOREIGN },
+          method: "GET",
+          path: "/secret",
+        });
+
+        expect(consent.status).not.toBe(403);
+        expect(foreign.status).toBe(403);
+        expect(reads).toEqual(["secret"]);
       },
     );
 

@@ -4170,10 +4170,15 @@ function printable(text: string): string {
  * unless `cors` says which origins the server means to answer, one bound to
  * loopback answers pages served from loopback and no others. A server bound
  * to another address is open to whoever can reach it, and is left as it was.
+ *
+ * Pages from `ownOrigin`, the OAuth proxy's base URL, are the server's own,
+ * so they are always answered. Behind a tunnel or reverse proxy it is not a
+ * loopback address, and the consent screen posts back from it.
  */
 function resolveOriginPolicy(
   host: string,
   cors: boolean | CorsOptions | undefined,
+  ownOrigin?: string,
 ): OriginPolicy {
   // `true` asks for the CORS defaults, which answer every origin.
   if (!isLoopbackHost(host) || cors === true) {
@@ -4188,19 +4193,22 @@ function resolveOriginPolicy(
       return { cors };
     }
 
+    const named =
+      typeof origin === "function"
+        ? origin
+        : (candidate: string) =>
+            (Array.isArray(origin) ? origin : [origin]).includes(candidate);
+
     return {
-      allows:
-        typeof origin === "function"
-          ? origin
-          : (candidate) =>
-              (Array.isArray(origin) ? origin : [origin]).includes(candidate),
+      allows: (candidate) => candidate === ownOrigin || named(candidate),
       cors,
       refusal: "It is not one of the origins httpStream.cors.origin allows.",
     };
   }
 
   return {
-    allows: isLoopbackOrigin,
+    allows: (candidate) =>
+      candidate === ownOrigin || isLoopbackOrigin(candidate),
     cors:
       cors === false
         ? false
@@ -4985,6 +4993,7 @@ export class FastMCP<
       const originPolicy = resolveOriginPolicy(
         httpConfig.host,
         httpConfig.cors,
+        this.#oauthProxyOrigin(),
       );
 
       if (httpConfig.stateless) {
@@ -6155,6 +6164,25 @@ export class FastMCP<
         headers,
         method,
       });
+    }
+  }
+
+  /**
+   * The origin of the OAuth proxy's base URL (its issuer), which serves the
+   * consent screen.
+   */
+  #oauthProxyOrigin(): string | undefined {
+    const oauth = this.#options.oauth;
+
+    if (!oauth?.enabled || !oauth.proxy) {
+      return undefined;
+    }
+
+    try {
+      return new URL(oauth.proxy.getAuthorizationServerMetadata().issuer)
+        .origin;
+    } catch {
+      return undefined;
     }
   }
 
