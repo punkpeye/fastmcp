@@ -249,6 +249,9 @@ const server = new FastMCP({
 - `User.Read` - Read user profile
 - `Mail.Read` - Read user's mail
 
+`AzureProvider` adds `offline_access` to the scopes it requests, so that Entra ID
+issues a refresh token. You don't need to list it in `scopes`.
+
 ## Configuration Options
 
 ### OAuthProxyConfig
@@ -275,6 +278,7 @@ interface OAuthProxyConfig {
   authorizationResponseIss?: boolean; // default: true — RFC 9207 `iss`
   enableCimd?: boolean; // default: false — accept Client ID Metadata Documents
   extraAuthorizationParams?: Record<string, string>; // provider-specific params
+  additionalUpstreamScopes?: string[]; // requested upstream, not advertised to clients
   transactionTtl?: number; // seconds, default: 600
   authorizationCodeTtl?: number; // seconds, default: 300
   // default: "client_secret_basic"

@@ -268,6 +268,40 @@ describe("AzureProvider", () => {
     ]);
   });
 
+  it("requests offline_access so Entra ID issues a refresh token", async () => {
+    const provider = new AzureProvider({
+      ...baseConfig,
+      allowedRedirectUriPatterns: ["https://client.example.com/*"],
+      consentRequired: false,
+      scopes: ["openid", "User.Read"],
+    });
+
+    const url = await upstreamAuthorizationUrl(provider);
+
+    expect(url.searchParams.get("scope")).toBe(
+      "openid User.Read offline_access",
+    );
+    // It is between the proxy and Entra ID, so clients are not told about it.
+    expect(provider.getOAuthConfig().protectedResource.scopesSupported).toEqual(
+      ["openid", "User.Read"],
+    );
+    provider.getProxy().destroy();
+  });
+
+  it("requests offline_access once when it is also in scopes", async () => {
+    const provider = new AzureProvider({
+      ...baseConfig,
+      allowedRedirectUriPatterns: ["https://client.example.com/*"],
+      consentRequired: false,
+      scopes: ["openid", "offline_access"],
+    });
+
+    const url = await upstreamAuthorizationUrl(provider);
+
+    expect(url.searchParams.get("scope")).toBe("openid offline_access");
+    provider.getProxy().destroy();
+  });
+
   it("should allow custom tenant ID", () => {
     const provider = new AzureProvider({
       ...baseConfig,
