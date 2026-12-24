@@ -1,5 +1,7 @@
 import { StandardSchemaV1 } from "@standard-schema/spec";
 
+import { rewriteComponentRefs } from "./openapi/schemas.js";
+
 /**
  * A plain JSON Schema object descriptor.
  */
@@ -77,12 +79,13 @@ type AjvValidateFunction = {
  * });
  * ```
  *
- * @param schema - A plain JSON Schema object
- * @returns A Standard Schema that validates against `schema`
+ * @param declaredSchema - A plain JSON Schema object
+ * @returns A Standard Schema that validates against `declaredSchema`
  */
 export function jsonSchemaAdapter(
-  schema: JsonSchemaObject,
+  declaredSchema: JsonSchemaObject,
 ): JsonSchemaStandardSchema {
+  const schema = fromDraft04(declaredSchema);
   // Compiling a schema makes AJV generate and evaluate JavaScript, so it has
   // to happen once rather than per call. The promise is memoised, not just the
   // result, so concurrent first calls share a single compilation.
@@ -193,6 +196,28 @@ async function compileSchema(
       ? { ...(withUniqueMembers(schema) as object), $schema: metaSchema }
       : schema,
   );
+}
+
+/**
+ * Draft-04 writes `exclusiveMaximum` and `exclusiveMinimum` as booleans beside
+ * `maximum` and `minimum`. AJV has no draft-04 meta-schema, and the MCP SDK
+ * client compiles output schemas with an AJV that rejects the boolean form, so
+ * a draft-04 schema is rewritten to draft-07 with the walker that already
+ * converts OpenAPI 3.0 bounds, and both validated and advertised in that form.
+ */
+function fromDraft04(schema: JsonSchemaObject): JsonSchemaObject {
+  const dialect = schema.$schema
+    ?.replace(/^http:\/\//, "https://")
+    .replace(/#$/, "");
+
+  if (dialect !== "https://json-schema.org/draft-04/schema") {
+    return schema;
+  }
+
+  return {
+    ...rewriteComponentRefs(schema),
+    $schema: "http://json-schema.org/draft-07/schema#",
+  };
 }
 
 function toIssue(error: AjvErrorObject): StandardSchemaV1.Issue {
