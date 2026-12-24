@@ -62,10 +62,11 @@ export interface FlatSchemaResult {
   bodyMediaType?: string;
   flatSchema: JsonSchemaObject;
   /**
-   * Form-body fields whose media type `encoding` object sets `style` or
-   * `explode`. Absent fields keep the default bracket expansion.
+   * Form-body fields whose media type `encoding` object sets `style`,
+   * `explode` or a JSON `contentType`. Absent fields keep the default bracket
+   * expansion.
    */
-  formFields?: Record<string, { explode?: boolean; style?: string }>;
+  formFields?: Record<string, FormFieldRule>;
   parameterMap: Record<string, ParameterMapping>;
   /**
    * Set when `route.requestBody` declares a body this module can't carry:
@@ -85,6 +86,14 @@ export interface FlatSchemaResult {
    * properties.
    */
   wholeBodyKey?: string;
+}
+
+/** How one form-body field is serialized, from its `encoding` object. */
+export interface FormFieldRule {
+  /** Set when `contentType` is JSON: an object is sent as JSON text. */
+  encoding?: "json";
+  explode?: boolean;
+  style?: string;
 }
 
 export interface ParameterMapping {
@@ -700,7 +709,7 @@ function extractBodyProperties(
 ): {
   bodyEncoding?: "form" | "json";
   bodyMediaType?: string;
-  formFields?: Record<string, { explode?: boolean; style?: string }>;
+  formFields?: Record<string, FormFieldRule>;
   properties: Map<string, { required: boolean; schema: OpenApiSchema }>;
   unsupportedBodyContentType?: string;
   wholeBodyKey?: string;
@@ -1204,18 +1213,18 @@ function parameterInput(param: OpenApiParameter): {
 }
 
 /**
- * The `encoding` entries of a form body that set `style` or `explode`, keyed
- * by field name. Other entries, such as a `contentType`, are not used.
+ * The `encoding` entries of a form body that set `style`, `explode` or a JSON
+ * `contentType`, keyed by field name. OpenAPI ignores `contentType` once
+ * `style`, `explode` or `allowReserved` is set. Other entries are not used.
  */
 function readFormFields(
   encoding: Record<string, OpenApiEncoding> | undefined,
-): Record<string, { explode?: boolean; style?: string }> | undefined {
+): Record<string, FormFieldRule> | undefined {
   if (!encoding) {
     return undefined;
   }
 
-  const fields: Record<string, { explode?: boolean; style?: string }> =
-    Object.create(null);
+  const fields: Record<string, FormFieldRule> = Object.create(null);
 
   for (const [name, rule] of Object.entries(encoding)) {
     if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
@@ -1227,6 +1236,14 @@ function readFormFields(
       typeof rule.explode === "boolean" ? rule.explode : undefined;
 
     if (style === undefined && explode === undefined) {
+      if (
+        rule.allowReserved === undefined &&
+        typeof rule.contentType === "string" &&
+        isJsonMediaType(rule.contentType)
+      ) {
+        fields[name] = { encoding: "json" };
+      }
+
       continue;
     }
 

@@ -3,7 +3,7 @@ import type {
   LoadContext,
   ResourceResult,
 } from "../FastMCP.js";
-import type { ParameterMapping } from "./schemas.js";
+import type { FormFieldRule, ParameterMapping } from "./schemas.js";
 import type { FromOpenAPIOptions, HttpRoute, OpenApiServer } from "./types.js";
 
 import { UserError } from "../FastMCP.js";
@@ -19,7 +19,7 @@ export interface ExecuteRequestOptions {
   context?: LoadContext<FastMCPSessionAuth>;
   fetchImpl: typeof fetch;
   /** Form fields with an OpenAPI `encoding` rule. Other fields stay bracket-expanded. */
-  formFields?: Record<string, { explode?: boolean; style?: string }>;
+  formFields?: Record<string, FormFieldRule>;
   headers?: FromOpenAPIOptions["headers"];
   origin?: string;
   parameterMap: Record<string, ParameterMapping>;
@@ -426,7 +426,7 @@ function encodeCookieValue(
  */
 function encodeFormBody(
   payload: unknown,
-  formFields?: Record<string, { explode?: boolean; style?: string }>,
+  formFields?: Record<string, FormFieldRule>,
 ): string {
   const params = new URLSearchParams();
   const delimited: string[] = [];
@@ -441,8 +441,22 @@ function encodeFormBody(
         continue;
       }
 
+      const rule = formFields?.[key];
+
+      // One value per array item, as OpenAPI encodes an array field. A null
+      // inside an object is part of its JSON and stays.
+      if (rule?.encoding === "json") {
+        for (const item of Array.isArray(value) ? value : [value]) {
+          if (item !== null) {
+            params.append(key, serializeItem(item));
+          }
+        }
+
+        continue;
+      }
+
       const expanded = withoutNullMembers(value);
-      const encoded = encodeFormField(key, expanded, formFields?.[key]);
+      const encoded = encodeFormField(key, expanded, rule);
 
       if (encoded === undefined) {
         appendBracketPairs(params, key, expanded);
@@ -463,7 +477,7 @@ function encodeFormBody(
 function encodeFormField(
   name: string,
   value: unknown,
-  rule: { explode?: boolean; style?: string } | undefined,
+  rule: FormFieldRule | undefined,
 ): string | undefined {
   if (!rule) {
     return undefined;

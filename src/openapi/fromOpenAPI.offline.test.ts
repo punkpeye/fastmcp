@@ -3318,6 +3318,101 @@ test("a form field uses the encoding object instead of the default expansion", a
   }
 });
 
+test("a form field whose encoding declares a JSON contentType is sent as JSON text", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+  const object = { type: "object" };
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      info: { title: "Forms", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/forms": {
+          post: {
+            operationId: "submit",
+            requestBody: {
+              content: {
+                "application/x-www-form-urlencoded": {
+                  encoding: {
+                    address: { contentType: "application/json; charset=utf-8" },
+                    blocks: { contentType: "application/json" },
+                    empty: { contentType: "application/json" },
+                    filter: { contentType: "application/json", explode: true },
+                    links: { contentType: "application/hal+json" },
+                    metadata: { contentType: "text/plain" },
+                    omitted: { contentType: "application/json" },
+                    raw: { contentType: "application/json" },
+                    reserved: {
+                      allowReserved: true,
+                      contentType: "application/json",
+                    },
+                  },
+                  schema: {
+                    properties: {
+                      address: object,
+                      blocks: {
+                        items: { nullable: true, type: "object" },
+                        type: "array",
+                      },
+                      empty: { items: object, type: "array" },
+                      filter: object,
+                      links: object,
+                      metadata: object,
+                      omitted: { nullable: true, type: "object" },
+                      raw: { type: "string" },
+                      reserved: object,
+                    },
+                    type: "object",
+                  },
+                },
+              },
+              required: true,
+            },
+            responses: { 200: { description: "OK" } },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    await client.callTool({
+      arguments: {
+        address: { city: "A&B", geo: { lat: 1.5 }, unit: null },
+        blocks: [{ type: "text" }, null, { type: "image" }],
+        empty: [],
+        filter: { active: false },
+        links: { self: "/a" },
+        metadata: { orderId: "o_1" },
+        omitted: null,
+        raw: '{"a":1}',
+        reserved: { path: "a/b" },
+      },
+      name: "submit",
+    });
+
+    const params = new URLSearchParams(
+      String(fetchImpl.mock.calls[0]![1]?.body),
+    );
+    expect([...params]).toEqual([
+      ["address", '{"city":"A&B","geo":{"lat":1.5},"unit":null}'],
+      ["blocks", '{"type":"text"}'],
+      ["blocks", '{"type":"image"}'],
+      ["links", '{"self":"/a"}'],
+      ["metadata[orderId]", "o_1"],
+      ["raw", '{"a":1}'],
+      ["reserved[path]", "a/b"],
+      ["active", "false"],
+    ]);
+  } finally {
+    await server.sessions[0]?.close();
+    await client.close();
+    await server.stop();
+  }
+});
+
 test.each([false, true])(
   "an explicit non-nullable input keeps its type validation (explicit=$0)",
   async (explicit) => {
