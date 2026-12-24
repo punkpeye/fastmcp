@@ -32,6 +32,7 @@ import {
   LATEST_PROTOCOL_VERSION,
   McpError,
   SUPPORTED_PROTOCOL_VERSIONS,
+  ToolAnnotations,
 } from "@modelcontextprotocol/sdk/types.js";
 import { StandardSchemaV1 } from "@standard-schema/spec";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
@@ -124,6 +125,10 @@ export interface EdgeResource {
  * Tool definition for EdgeFastMCP
  */
 export interface EdgeTool<TParams = unknown> {
+  /**
+   * Hints about the tool's behavior, advertised to clients in `tools/list`.
+   */
+  annotations?: ToolAnnotations;
   description: string;
   execute: (params: TParams) => Promise<
     | {
@@ -1015,6 +1020,7 @@ export class EdgeFastMCP {
 
           return [
             {
+              annotations: tool.annotations,
               description: tool.description,
               inputSchema,
               name: tool.name,

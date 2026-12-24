@@ -830,6 +830,33 @@ describe("EdgeFastMCP", () => {
     });
   });
 
+  it("lists a tool's annotations, as FastMCP does", async () => {
+    const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
+    const annotations = {
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+      readOnlyHint: true,
+      title: "Get Weather",
+    };
+
+    server.addTool({
+      annotations,
+      description: "Get the weather",
+      execute: async () => "Sunny",
+      name: "getWeather",
+    });
+    server.addTool({
+      description: "Say hello",
+      execute: async () => "Hello",
+      name: "hello",
+    });
+
+    const { tools } = await postResult(server, "tools/list");
+    expect(tools[0].annotations).toEqual(annotations);
+    expect(tools[1]).not.toHaveProperty("annotations");
+  });
+
   it("should call a tool", async () => {
     const server = new EdgeFastMCP({
       name: "TestServer",
