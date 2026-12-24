@@ -2,7 +2,8 @@ import { execa } from "execa";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -40,6 +41,63 @@ describe("fastmcp dev", () => {
     expect(result.stderr).toContain("--tool requires a single non-empty name");
     expect(result.stdout).not.toContain("Starting server");
   });
+
+  // The fake npx below is a script with a shebang, which Windows cannot spawn.
+  it.skipIf(process.platform === "win32")(
+    "gives the server the caller's environment, but keeps it on stdio",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "fastmcp-dev-"));
+      const output = join(dir, "env.json");
+      const mcpCli = createRequire(import.meta.url).resolve(
+        "@wong2/mcp-cli/src/cli.js",
+      );
+
+      try {
+        // Runs the installed mcp-cli, and records the environment of the
+        // server that mcp-cli starts through npx in turn.
+        await writeFile(
+          join(dir, "npx"),
+          `#!/usr/bin/env node
+if (process.argv[2] === "@wong2/mcp-cli") {
+  process.argv.splice(1, 2, ${JSON.stringify(mcpCli)});
+  import(${JSON.stringify(pathToFileURL(mcpCli).href)});
+} else {
+  require("node:fs").writeFileSync(${JSON.stringify(output)}, JSON.stringify(process.env));
+}
+`,
+          { mode: 0o755 },
+        );
+        await execa(
+          process.execPath,
+          [
+            "--import",
+            "tsx",
+            join(import.meta.dirname, "fastmcp.ts"),
+            "dev",
+            "server.ts",
+          ],
+          {
+            env: {
+              FASTMCP_TRANSPORT: "httpStream",
+              PATH: `${dir}${delimiter}${process.env.PATH}`,
+              USER_ID: "admin001",
+              XDG_CONFIG_HOME: dir,
+            },
+            reject: false,
+            timeout: 15_000,
+          },
+        );
+
+        const env = JSON.parse(await readFile(output, "utf8"));
+
+        expect(env.USER_ID).toBe("admin001");
+        expect(env.FASTMCP_TRANSPORT).not.toBe("httpStream");
+      } finally {
+        await rm(dir, { force: true, recursive: true });
+      }
+    },
+    20_000,
+  );
 });
 
 describe("buildDevCommand", () => {
@@ -47,6 +105,7 @@ describe("buildDevCommand", () => {
     expect(buildDevCommand({ file: "server.ts" })).toEqual([
       "npx",
       "@wong2/mcp-cli",
+      "--pass-env",
       "--",
       "npx",
       "tsx",
@@ -58,6 +117,7 @@ describe("buildDevCommand", () => {
     expect(buildDevCommand({ file: "server.ts", watch: true })).toEqual([
       "npx",
       "@wong2/mcp-cli",
+      "--pass-env",
       "--",
       "npx",
       "tsx",
