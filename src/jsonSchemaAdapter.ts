@@ -1,7 +1,5 @@
 import { StandardSchemaV1 } from "@standard-schema/spec";
 
-import { rewriteComponentRefs } from "./openapi/schemas.js";
-
 /**
  * A plain JSON Schema object descriptor.
  */
@@ -202,8 +200,9 @@ async function compileSchema(
  * Draft-04 writes `exclusiveMaximum` and `exclusiveMinimum` as booleans beside
  * `maximum` and `minimum`. AJV has no draft-04 meta-schema, and the MCP SDK
  * client compiles output schemas with an AJV that rejects the boolean form, so
- * a draft-04 schema is rewritten to draft-07 with the walker that already
- * converts OpenAPI 3.0 bounds, and both validated and advertised in that form.
+ * a draft-04 schema is rewritten to draft-07, and both validated and
+ * advertised in that form. The bounds are the only change it needs: draft-06
+ * and draft-07 only add keywords.
  */
 function fromDraft04(schema: JsonSchemaObject): JsonSchemaObject {
   const dialect = schema.$schema
@@ -215,7 +214,7 @@ function fromDraft04(schema: JsonSchemaObject): JsonSchemaObject {
   }
 
   return {
-    ...rewriteComponentRefs(schema),
+    ...(withNumericBounds(schema) as JsonSchemaObject),
     $schema: "http://json-schema.org/draft-07/schema#",
   };
 }
@@ -283,6 +282,67 @@ function unwrapDefault(value: unknown): unknown {
   return typeof value === "object" && value !== null && "default" in value
     ? (value as { default: unknown }).default
     : value;
+}
+
+/**
+ * `exclusiveMaximum: true` moves the `maximum` into the keyword, and `false`
+ * is dropped, as is a flag without a bound.
+ */
+function withNumericBound(
+  schema: Record<string, unknown>,
+  exclusiveKey: "exclusiveMaximum" | "exclusiveMinimum",
+  boundKey: "maximum" | "minimum",
+): Record<string, unknown> {
+  const { [exclusiveKey]: exclusive, ...rest } = schema;
+
+  if (typeof exclusive !== "boolean") {
+    return schema;
+  }
+
+  if (!exclusive || typeof rest[boundKey] !== "number") {
+    return rest;
+  }
+
+  const { [boundKey]: bound, ...unbounded } = rest;
+
+  return { ...unbounded, [exclusiveKey]: bound };
+}
+
+/**
+ * Converts every draft-04 boolean bound in a schema and its subschemas into
+ * the draft-06 number form, and returns the copy. A `dependencies` entry is a
+ * schema, or a list of names that passes through as it is.
+ */
+function withNumericBounds(value: unknown, isSchemaMap = false): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => withNumericBounds(item));
+  }
+
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+
+  const schema = Object.fromEntries(
+    Object.entries(value).map(([key, child]) => [
+      key,
+      isSchemaMap
+        ? withNumericBounds(child)
+        : DATA_KEYS.has(key)
+          ? child
+          : withNumericBounds(
+              child,
+              key === "dependencies" || SCHEMA_MAP_KEYS.has(key),
+            ),
+    ]),
+  );
+
+  return isSchemaMap
+    ? schema
+    : withNumericBound(
+        withNumericBound(schema, "exclusiveMaximum", "maximum"),
+        "exclusiveMinimum",
+        "minimum",
+      );
 }
 
 /** Keys whose values are name-to-schema maps rather than schema keywords. */

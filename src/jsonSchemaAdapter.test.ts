@@ -234,6 +234,62 @@ test.each([
   }
 });
 
+test("converts draft-04 bounds in subschemas, not in fields or data named like them", async () => {
+  const schema = jsonSchemaAdapter({
+    $schema: "http://json-schema.org/draft-04/schema#",
+    definitions: {
+      percent: {
+        exclusiveMinimum: true,
+        maximum: 100,
+        minimum: 0,
+        type: "number",
+      },
+    },
+    properties: {
+      exclusiveMaximum: { $ref: "#/definitions/percent" },
+      mode: { enum: [{ exclusiveMaximum: true }] },
+      pair: {
+        items: [
+          { exclusiveMaximum: true, maximum: 1, type: "number" },
+          { type: "string" },
+        ],
+        type: "array",
+      },
+    },
+    type: "object",
+  });
+
+  await expect(toJsonSchema(schema)).resolves.toEqual({
+    $schema: "http://json-schema.org/draft-07/schema#",
+    definitions: {
+      percent: { exclusiveMinimum: 0, maximum: 100, type: "number" },
+    },
+    properties: {
+      exclusiveMaximum: { $ref: "#/definitions/percent" },
+      mode: { enum: [{ exclusiveMaximum: true }] },
+      pair: {
+        items: [{ exclusiveMaximum: 1, type: "number" }, { type: "string" }],
+        type: "array",
+      },
+    },
+    type: "object",
+  });
+
+  const valid = {
+    exclusiveMaximum: 100,
+    mode: { exclusiveMaximum: true },
+    pair: [0.5, "a"],
+  };
+  await expect(schema["~standard"].validate(valid)).resolves.toEqual({
+    value: valid,
+  });
+
+  for (const input of [{ exclusiveMaximum: 0 }, { pair: [1, "a"] }]) {
+    const invalid = await schema["~standard"].validate(input);
+    expect(invalid.issues?.length).toBeGreaterThan(0);
+  }
+});
+
 test("lists and calls a tool whose output schema is draft-04", async () => {
   const draft04 = {
     $schema: "http://json-schema.org/draft-04/schema#",
