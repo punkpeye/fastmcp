@@ -3634,6 +3634,16 @@ export class FastMCPSession<
         } catch (error) {
           // A synchronous execute throw skips the race's cleanup.
           toolSettled = true;
+
+          // The client needs the code and the elicitations in `data` to send
+          // the user to the URL, and a tool error carries neither.
+          if (
+            error instanceof McpError &&
+            error.code === ErrorCode.UrlElicitationRequired
+          ) {
+            throw error;
+          }
+
           if (error instanceof UserError) {
             let structuredContent = error.extras;
             if (structuredContent && tool.outputSchema) {

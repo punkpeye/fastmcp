@@ -1558,6 +1558,31 @@ server.addTool({
 
 The response `action` is `"accept"`, `"decline"`, or `"cancel"`; on accept, `content` holds the user's answers matching `requestedSchema`. Elicitation is also available outside of tools via [`session.requestElicitation`](#requestelicitation).
 
+When the client supports `url` elicitation, a tool that cannot run until the user has visited a URL can throw the SDK's `UrlElicitationRequiredError` instead of waiting for an answer. The client gets it as a JSON-RPC error with code `-32042` and the list of URLs, and can call the tool again once the user is done. This also works in `stateless` mode:
+
+```js
+import { UrlElicitationRequiredError } from "@modelcontextprotocol/sdk/types.js";
+
+server.addTool({
+  name: "list-files",
+  description: "List files in the connected account",
+  execute: async () => {
+    if (!(await isAccountConnected())) {
+      throw new UrlElicitationRequiredError([
+        {
+          mode: "url",
+          elicitationId: "550e8400-e29b-41d4-a716-446655440000",
+          url: "https://mcp.example.com/connect",
+          message: "Connect your account to continue.",
+        },
+      ]);
+    }
+
+    return await listFiles();
+  },
+});
+```
+
 #### Tool Annotations
 
 As of the MCP Specification (2025-03-26), tools can include annotations that provide richer context and control by adding metadata about a tool's behavior:
