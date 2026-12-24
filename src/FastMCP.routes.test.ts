@@ -2,6 +2,11 @@ import type { Context } from "hono";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+import { once } from "node:events";
+import http from "node:http";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
+import { setTimeout as delay } from "timers/promises";
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
 
@@ -1129,6 +1134,185 @@ test("custom route stream stops when a quiet client disconnects", async () => {
 
     await vi.waitFor(() => expect(cancelled).toBe(true), { timeout: 3000 });
   } finally {
+    await server.stop();
+  }
+});
+
+test("custom route stream waits for a client that is not reading", async () => {
+  const port = await getTestPort();
+
+  const server = new FastMCP({
+    name: "Test",
+    version: "1.0.0",
+  });
+
+  // 64 MiB, far more than the socket buffers between the two ends hold.
+  const chunk = new Uint8Array(64 * 1024);
+  const totalChunks = 1024;
+  let produced = 0;
+
+  server.getApp().get("/download", () => {
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (produced === totalChunks) {
+          controller.close();
+          return;
+        }
+
+        produced += 1;
+        controller.enqueue(chunk);
+      },
+    });
+
+    return new Response(body);
+  });
+
+  await server.start({
+    httpStream: {
+      port,
+    },
+    transportType: "httpStream",
+  });
+
+  let response: http.IncomingMessage | undefined;
+
+  try {
+    // Node leaves the response paused until something reads it.
+    response = await new Promise<http.IncomingMessage>((resolve, reject) => {
+      http
+        .get(`http://localhost:${port}/download`, resolve)
+        .on("error", reject);
+    });
+
+    let before: number;
+
+    do {
+      before = produced;
+      await delay(200);
+    } while (produced !== before);
+
+    expect(produced).toBeLessThan(totalChunks);
+
+    // Once the client reads, the rest of the body follows.
+    let received = 0;
+
+    for await (const data of response) {
+      received += (data as Buffer).length;
+    }
+
+    expect(received).toBe(totalChunks * chunk.length);
+  } finally {
+    response?.destroy();
+    await server.stop();
+  }
+});
+
+test("custom route streams a request body back to a client that sends it all first", async () => {
+  const port = await getTestPort();
+
+  const server = new FastMCP({
+    name: "Test",
+    version: "1.0.0",
+  });
+
+  server.getApp().post("/echo", (c) => new Response(c.req.raw.body));
+
+  await server.start({
+    httpStream: {
+      port,
+    },
+    transportType: "httpStream",
+  });
+
+  // 32 MiB, far more than the socket buffers between the two ends hold.
+  const upload = Buffer.alloc(32 * 1024 * 1024, 1);
+  const request = http.request({
+    headers: { "Content-Length": upload.length },
+    host: "localhost",
+    method: "POST",
+    path: "/echo",
+    port,
+  });
+
+  try {
+    // Node leaves the response paused until something reads it.
+    const responded = once(request, "response");
+    const sent = once(request, "finish");
+    request.end(upload);
+    await sent;
+    const [response] = (await responded) as [http.IncomingMessage];
+
+    let received = 0;
+
+    for await (const data of response) {
+      received += (data as Buffer).length;
+    }
+
+    expect(received).toBe(upload.length);
+  } finally {
+    request.destroy();
+    await server.stop();
+  }
+});
+
+test("custom route stream does not keep the chunks it has sent", async () => {
+  const port = await getTestPort();
+
+  const server = new FastMCP({
+    name: "Test",
+    version: "1.0.0",
+  });
+
+  const sent: WeakRef<Uint8Array>[] = [];
+
+  server.getApp().get("/events", () => {
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent.length === 10) {
+          // Open, but with nothing more to say.
+          await new Promise(() => {});
+        }
+
+        const chunk = new Uint8Array(1024);
+        sent.push(new WeakRef(chunk));
+        controller.enqueue(chunk);
+      },
+    });
+
+    return new Response(body);
+  });
+
+  await server.start({
+    httpStream: {
+      port,
+    },
+    transportType: "httpStream",
+  });
+
+  const abortController = new AbortController();
+
+  try {
+    const response = await fetch(`http://localhost:${port}/events`, {
+      signal: abortController.signal,
+    });
+    const reader = response.body!.getReader();
+    let received = 0;
+
+    while (received < 10 * 1024) {
+      received += (await reader.read()).value!.length;
+    }
+
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+
+    // The last chunk may still be in use while the next read is pending.
+    await vi.waitFor(() => {
+      gc();
+      const kept = sent.slice(0, -1).filter((chunk) => chunk.deref());
+      expect(kept).toHaveLength(0);
+    });
+  } finally {
+    abortController.abort();
     await server.stop();
   }
 });
