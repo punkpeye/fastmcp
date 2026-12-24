@@ -2842,7 +2842,7 @@ npx fastmcp dev server.js
 npx fastmcp dev server.ts
 ```
 
-This will run your server with [`mcp-cli`](https://github.com/wong2/mcp-cli) for testing and debugging your MCP server in the terminal. The server gets the environment variables of your shell, except `FASTMCP_TRANSPORT`, because `mcp-cli` talks to it over stdio.
+This will run your server with [`mcp-cli`](https://github.com/wong2/mcp-cli) for testing and debugging your MCP server in the terminal. The server gets the environment variables of your shell, except `FASTMCP_TRANSPORT`, because `mcp-cli` talks to it over stdio. If your server switches to HTTP because of a variable of its own, unset that variable for this command.
 
 To call a tool non-interactively (for example, in scripts or automated tests), pass `--tool` and optional JSON `--args`:
 
