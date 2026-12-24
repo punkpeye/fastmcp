@@ -236,9 +236,18 @@ Try these endpoints:
 - Health: http://localhost:${PORT}/health
 
 Test with curl:
-curl -H "Authorization: Bearer admin-token" \\
+curl -i -H "Authorization: Bearer admin-token" \\
+     -H "Accept: application/json, text/event-stream" \\
      -H "Content-Type: application/json" \\
-     -d '{"method":"tools/call","params":{"name":"whoami","arguments":{}}}' \\
+     -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0.0"}}}' \\
+     http://localhost:${PORT}/mcp
+
+# Then call tools (use the Mcp-Session-Id from the initialize response)
+curl -H "Authorization: Bearer admin-token" \\
+     -H "Mcp-Session-Id: YOUR_SESSION_ID" \\
+     -H "Accept: application/json, text/event-stream" \\
+     -H "Content-Type: application/json" \\
+     -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"whoami","arguments":{}}}' \\
      http://localhost:${PORT}/mcp
 `);
 } else {
