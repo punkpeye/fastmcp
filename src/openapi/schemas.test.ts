@@ -1455,6 +1455,69 @@ test.each([
   },
 );
 
+test.each([
+  { label: "no type", schema: {} },
+  { label: "a type array", schema: { type: ["object", "null"] } },
+  {
+    label: "a nullable component",
+    schema: { nullable: true, type: "object" },
+  },
+])("a form body whose schema has $label keeps its fields", ({ schema }) => {
+  const defs = buildSharedDefs({
+    components: {
+      schemas: {
+        Login: {
+          properties: {
+            password: { type: "string" },
+            user: { type: "string" },
+          },
+          required: ["user"],
+          ...schema,
+        },
+      },
+    },
+  });
+  const result = buildFlatSchema(
+    route({
+      requestBody: {
+        content: {
+          "application/x-www-form-urlencoded": {
+            schema: { $ref: "#/components/schemas/Login" },
+          },
+        },
+        required: true,
+      },
+    }),
+    defs,
+  );
+
+  expect(result.unsupportedBodyContentType).toBeUndefined();
+  expect(result.bodyEncoding).toBe("form");
+  expect(result.flatSchema.properties).toEqual({
+    password: { type: "string" },
+    user: { type: "string" },
+  });
+  expect(result.flatSchema.required).toEqual(["user"]);
+});
+
+test.each([
+  { properties: { id: { type: "string" } }, type: "string" },
+  { allOf: [{ required: ["id"] }], properties: { id: { type: "string" } } },
+  { description: "Anything" },
+])("a form body declared as %j is still reported unsupported", (schema) => {
+  const { flatSchema, unsupportedBodyContentType } = buildFlatSchema(
+    route({
+      requestBody: {
+        content: { "application/x-www-form-urlencoded": { schema } },
+      },
+    }),
+    undefined,
+  );
+
+  expect(unsupportedBodyContentType).toBe("application/x-www-form-urlencoded");
+  expect(flatSchema.properties).toEqual({});
+});
+
 test("a form-urlencoded `$ref` that resolves to a non-object schema is still reported unsupported", () => {
   const document: BundledOpenApiDocument = {
     components: {

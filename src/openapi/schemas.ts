@@ -758,11 +758,13 @@ function extractBodyProperties(
   const schemaProperties = schema.properties as
     | Record<string, OpenApiSchema>
     | undefined;
+  const isObject =
+    bodyEncoding === "form" ? isFormObject(schema) : schema.type === "object";
   // OpenAPI 3.1 applies fields next to a $ref as well as the target's.
   // Flattening just the target would lose them, even on an intermediate ref.
   const wholeFormBody =
     !openapiVersion?.startsWith("3.0.") &&
-    schema.type === "object" &&
+    isObject &&
     schema.$ref === undefined &&
     formRefs.some(
       (ref) =>
@@ -795,7 +797,7 @@ function extractBodyProperties(
   if (
     !wholeJsonBody &&
     !wholeFormBody &&
-    schema.type === "object" &&
+    isObject &&
     schemaProperties &&
     (bodyEncoding === "form" ||
       schema.additionalProperties === false ||
@@ -1038,6 +1040,28 @@ function isAdvertisedObject(
   }
 
   return sawComposition;
+}
+
+/**
+ * Whether a form body's schema describes an object. A form is always a set of
+ * fields, so `type` may be left out next to `properties`, or also allow null.
+ * A composed schema without the plain type is not one: flattening it would
+ * lose the fields its branches declare.
+ */
+function isFormObject(schema: OpenApiSchema): boolean {
+  const { type } = schema;
+
+  if (type === "object") {
+    return true;
+  }
+
+  return (
+    (Array.isArray(type)
+      ? type.includes("object")
+      : type === undefined && schema.properties !== undefined) &&
+    schema.$ref === undefined &&
+    !["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key]))
+  );
 }
 
 function mediaTypeEssence(value: string): string {
