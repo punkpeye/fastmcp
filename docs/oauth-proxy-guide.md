@@ -1339,7 +1339,7 @@ npm test
 npm test -- auth/
 
 # Specific test file
-npm test -- src/auth/OAuthProxy.test.ts
+npm test -- src/auth/OAuthProxy.token-swap.test.ts
 ```
 
 ### Manual Testing Flow
