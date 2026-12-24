@@ -117,6 +117,9 @@ await yargs(hideBin(process.argv))
         }
 
         await execa(command, commandArgs, {
+          // mcp-cli talks to the server over stdio, so a transport set for
+          // running the server directly must not reach it.
+          env: { FASTMCP_TRANSPORT: "stdio" },
           stderr: "inherit",
           stdin: "inherit",
           stdout: "inherit",
