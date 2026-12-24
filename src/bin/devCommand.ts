@@ -64,6 +64,8 @@ export const buildDevConfig = (file: string): string =>
  *
  * - Without `tool`: launches the interactive @wong2/mcp-cli inspector
  *   against an inline `npx tsx <file>` server (existing behaviour).
+ *   mcp-cli starts a server with only a few variables such as PATH and HOME
+ *   unless it gets `--pass-env`.
  * - With `tool`: runs @wong2/mcp-cli in non-interactive mode against a
  *   generated config file, calling the named tool and forwarding `--args`.
  */
@@ -93,6 +95,7 @@ export const buildDevCommand = (
   return [
     "npx",
     "@wong2/mcp-cli",
+    "--pass-env",
     "--",
     "npx",
     "tsx",
