@@ -2527,7 +2527,9 @@ export class FastMCPSession<
             this.#logger.warn(
               "[FastMCP warning] server is not responding to ping",
             );
-          } else if (logLevel === "error") {
+          } else if (
+            LOGGING_LEVEL_SEVERITY[logLevel] >= LOGGING_LEVEL_SEVERITY.error
+          ) {
             this.#logger.error(
               "[FastMCP error] server is not responding to ping",
             );

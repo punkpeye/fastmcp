@@ -327,4 +327,25 @@ describe("stdio diagnostics", () => {
       );
     },
   );
+
+  it.each(["critical", "alert", "emergency"] as const)(
+    "reports later ping failures at %s level as errors",
+    async (logLevel) => {
+      vi.useFakeTimers({ toFake: ["clearInterval", "setInterval"] });
+      await withStdioSession(
+        { ping: { enabled: true, intervalMs: 10, logLevel } },
+        false,
+        async (client) => {
+          client.setRequestHandler(PingRequestSchema, () => {
+            throw new Error("ping failed");
+          });
+          await vi.advanceTimersByTimeAsync(10);
+        },
+      );
+      expect(stdoutCalls()).toEqual([]);
+      expect(console.error).toHaveBeenCalledExactlyOnceWith(
+        "[FastMCP error] server is not responding to ping",
+      );
+    },
+  );
 });
