@@ -6504,29 +6504,35 @@ export class FastMCP<
       // own (SSE, a proxied upstream). The client going away is then the
       // only thing that ends it, and such a stream may well be quiet at
       // that moment, so waiting on `read()` alone would keep pumping
-      // until a chunk that may never arrive. Race every read against the
-      // response closing instead.
-      let resolveClosed!: () => void;
-      const closed = new Promise<undefined>((resolve) => {
-        resolveClosed = () => resolve(undefined);
-      });
-      res.once("close", resolveClosed);
-      if (res.writableEnded || res.destroyed) {
-        resolveClosed();
-      }
+      // until a chunk that may never arrive. Cancel the body when the
+      // response closes instead, which settles a pending read. (Racing
+      // every read against one promise for the close makes Node.js 24
+      // hold on to every chunk until the response ends.)
+      let resume = () => {};
+      const stop = () => {
+        reader.cancel().catch(() => {});
+        resume();
+      };
+      res.once("close", stop);
 
       try {
         while (!res.writableEnded && !res.destroyed) {
-          const read = reader.read();
-          // `closed` may win the race, leaving this promise to settle
-          // with nobody observing it.
-          read.catch(() => {});
-          const result = await Promise.race([read, closed]);
-          if (!result || result.done) break;
+          const result = await reader.read();
+          if (result.done) break;
           res.write(result.value);
+          // The client reads more slowly than the route produces. Wait for the
+          // socket, or the rest of the body piles up in memory. Not while the
+          // request is still arriving: a client may send all of it before it
+          // reads, and a route that echoes it would then never finish.
+          if (res.writableNeedDrain && res.req.complete) {
+            await new Promise<void>((resolve) => {
+              resume = resolve;
+              res.once("drain", resolve);
+            });
+          }
         }
       } finally {
-        res.off("close", resolveClosed);
+        res.off("close", stop);
         // `releaseLock` detaches this reader but leaves the body itself
         // unread and its source running; only `cancel` tells the route
         // to stop producing and release what it holds.
