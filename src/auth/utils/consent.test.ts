@@ -44,3 +44,29 @@ describe("ConsentManager.validateConsentCookie", () => {
     ).toBeNull();
   });
 });
+
+describe("ConsentManager.generateConsentScreen", () => {
+  const manager = new ConsentManager("test-secret-key");
+
+  it.each([
+    ["__proto__", "  proto  "],
+    ["constructor", "constructor"],
+    ["hasOwnProperty", "hasOwnProperty"],
+    ["toString", "toString"],
+    ["valueOf", "valueOf"],
+  ])(
+    "renders Object.prototype member %s as an ordinary scope name",
+    (scopeName, expectedText) => {
+      const html = manager.generateConsentScreen({
+        clientName: "MCP Client",
+        provider: "github",
+        scope: ["email", scopeName],
+        timestamp: Date.now(),
+        transactionId: "txn-proto",
+      });
+
+      expect(html).toContain("<li>Access your email address</li>");
+      expect(html).toContain(`<li>${expectedText}</li>`);
+    },
+  );
+});

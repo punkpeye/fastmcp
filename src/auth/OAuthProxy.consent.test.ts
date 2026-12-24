@@ -211,4 +211,27 @@ describe("OAuthProxy consent action handling", () => {
       description: "Invalid or expired transaction",
     });
   });
+
+  it("renders the consent screen when a requested scope matches an Object.prototype key", async () => {
+    const tokenStorage = new MemoryTokenStorage();
+    storages.push(tokenStorage);
+
+    const proxy = new OAuthProxy({ ...baseConfig, tokenStorage });
+    proxies.push(proxy);
+
+    const dcr = await proxy.registerClient({ redirect_uris: [CALLBACK_URL] });
+    const response = await proxy.authorize({
+      client_id: dcr.client_id,
+      redirect_uri: CALLBACK_URL,
+      response_type: "code",
+      scope: "email toString constructor",
+      state: "client-state",
+    });
+
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain("<li>Access your email address</li>");
+    expect(html).toContain("<li>toString</li>");
+    expect(html).toContain("<li>constructor</li>");
+  });
 });
