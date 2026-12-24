@@ -962,6 +962,14 @@ export class EdgeFastMCP {
         result: toolResult,
       } as JSONRPCMessage;
     } catch (error) {
+      // As in the Node path, the client needs the code and the elicitations.
+      if (
+        error instanceof McpError &&
+        error.code === ErrorCode.UrlElicitationRequired
+      ) {
+        return this.#rpcError(id, error.code, error.message, error.data);
+      }
+
       // A tool that throws is a tool execution error: the MCP specification
       // reports it in the result with `isError`, so the model can read it,
       // as the Node FastMCP path does.
