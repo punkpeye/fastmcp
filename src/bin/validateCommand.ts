@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, parse } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /**
@@ -22,6 +22,14 @@ export const DEFAULT_TYPE_CHECK_OPTIONS = [
   "--target",
   "es2022",
 ];
+
+/**
+ * Whether tsc needs `allowJs` to read `file`. Set for these files only: under
+ * a TypeScript server, `allowJs` would also change how the JavaScript files it
+ * imports are typed.
+ */
+const isJavaScriptFile = (file: string): boolean =>
+  /\.(?:[cm]?js|jsx)$/i.test(file);
 
 /**
  * The script that `fastmcp validate` runs to check a server file can be
@@ -75,7 +83,13 @@ export const buildTypeCheckCommand = (
   "tsc",
   "--noEmit",
   ...(strict ? ["--strict"] : []),
-  ...(project ? ["--project", project] : [...DEFAULT_TYPE_CHECK_OPTIONS, file]),
+  ...(project
+    ? ["--project", project]
+    : [
+        ...DEFAULT_TYPE_CHECK_OPTIONS,
+        ...(isJavaScriptFile(file) ? ["--allowJs"] : []),
+        file,
+      ]),
 ];
 
 /**
@@ -90,10 +104,22 @@ export const buildTypeCheckCommand = (
  * switched off: validating a file should leave the project untouched. Disable
  * declaration output options too, since they may rely on composite's implicit
  * `declaration: true`; `declarationDir` takes a path, so `null` unsets it.
+ *
+ * A JavaScript file needs `allowJs`, which tsc refuses together with
+ * `isolatedDeclarations`. It may also be the build output of the project,
+ * outside its `rootDir`, so that becomes the root of the filesystem: with
+ * `null`, TypeScript 6 and later would take the folder of the config instead.
  */
 export const buildTypeCheckProject = (tsconfig: string, file: string): string =>
   JSON.stringify({
     compilerOptions: {
+      ...(isJavaScriptFile(file)
+        ? {
+            allowJs: true,
+            isolatedDeclarations: false,
+            rootDir: parse(file).root,
+          }
+        : {}),
       composite: false,
       declarationDir: null,
       declarationMap: false,
