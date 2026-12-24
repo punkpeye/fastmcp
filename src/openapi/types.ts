@@ -134,6 +134,8 @@ export interface HttpRoute {
 
 /** Per-field serialization for a form request body. */
 export interface OpenApiEncoding {
+  allowReserved?: boolean;
+  contentType?: string;
   explode?: boolean;
   style?: string;
 }
