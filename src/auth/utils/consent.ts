@@ -10,6 +10,20 @@ import type { ConsentData, OAuthTransaction } from "../types.js";
 import { equalsConstantTime } from "./constantTime.js";
 
 /**
+ * Human-readable labels for well-known OAuth scopes. Stored in a Map rather
+ * than a plain object so scopes matching `Object.prototype` keys (`toString`,
+ * `constructor`, `__proto__`, …) do not resolve to inherited properties and
+ * crash `escapeHtml`.
+ */
+const SCOPE_DESCRIPTIONS = new Map<string, string>([
+  ["email", "Access your email address"],
+  ["openid", "Verify your identity"],
+  ["profile", "View your basic profile information"],
+  ["read:user", "Read your user information"],
+  ["write:user", "Modify your user information"],
+]);
+
+/**
  * Manages consent screens and cookie signing
  */
 export class ConsentManager {
@@ -372,16 +386,10 @@ ${
    * Format scope for display
    */
   private formatScope(scope: string): string {
-    // Convert scope names to readable format
-    const scopeMap: Record<string, string> = {
-      email: "Access your email address",
-      openid: "Verify your identity",
-      profile: "View your basic profile information",
-      "read:user": "Read your user information",
-      "write:user": "Modify your user information",
-    };
-
-    return scopeMap[scope] || scope.replace(/_/g, " ").replace(/:/g, " - ");
+    return (
+      SCOPE_DESCRIPTIONS.get(scope) ??
+      scope.replace(/_/g, " ").replace(/:/g, " - ")
+    );
   }
 
   /**
