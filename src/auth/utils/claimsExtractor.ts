@@ -107,10 +107,15 @@ export class ClaimsExtractor {
       return claims;
     }
 
-    // Apply prefix to all claim names
+    // Apply prefix to all claim names, skipping any prefixed key that collides
+    // with a protected proxy JWT claim (e.g. prefix "client_" + claim "id").
     const result: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(claims)) {
-      result[`${prefix}${key}`] = value;
+      const prefixedKey = `${prefix}${key}`;
+      if (this.PROTECTED_CLAIMS.has(prefixedKey)) {
+        continue;
+      }
+      result[prefixedKey] = value;
     }
 
     return result;
