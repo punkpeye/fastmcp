@@ -201,8 +201,9 @@ async function compileSchema(
  * `maximum` and `minimum`. AJV has no draft-04 meta-schema, and the MCP SDK
  * client compiles output schemas with an AJV that rejects the boolean form, so
  * a draft-04 schema is rewritten to draft-07, and both validated and
- * advertised in that form. The bounds are the only change it needs: draft-06
- * and draft-07 only add keywords.
+ * advertised in that form. Draft-04 also names a schema with `id`, which is
+ * `$id` since draft-06 and which both AJVs refuse to compile. Those are the
+ * only changes it needs: draft-06 and draft-07 otherwise only add keywords.
  */
 function fromDraft04(schema: JsonSchemaObject): JsonSchemaObject {
   const dialect = schema.$schema
@@ -214,9 +215,59 @@ function fromDraft04(schema: JsonSchemaObject): JsonSchemaObject {
   }
 
   return {
-    ...(withNumericBounds(schema) as JsonSchemaObject),
+    ...(withDollarIds(
+      withNumericBounds(schema),
+      // A pointer from the root resolves without the root's own `id`.
+      refersToId({ ...schema, id: undefined }),
+    ) as JsonSchemaObject),
     $schema: "http://json-schema.org/draft-07/schema#",
   };
+}
+
+/**
+ * Whether a `$ref` in the schema needs an `id`: it names one, or it is a pointer
+ * (`#` or `#/...`) to something in `base`, the nearest subschema around it that
+ * has an `id`.
+ */
+function refersToId(value: unknown, base?: object): boolean {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+
+  const { $ref, id } = value as Record<string, unknown>;
+
+  if (typeof $ref === "string") {
+    if ($ref !== "#" && !$ref.startsWith("#/")) {
+      return true;
+    }
+
+    try {
+      const target =
+        base &&
+        decodeURIComponent($ref)
+          .split("/")
+          .slice(1)
+          // JSON Pointer escapes, per RFC 6901.
+          .map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"))
+          .reduce<unknown>(
+            (node, key) =>
+              Object.hasOwn(Object(node), key)
+                ? (node as Record<string, unknown>)[key]
+                : undefined,
+            base,
+          );
+
+      if (target !== undefined) {
+        return true;
+      }
+    } catch {
+      // A pointer that cannot be decoded, such as `#/100%`, leads to nothing.
+    }
+  } else if (typeof id === "string" && !id.startsWith("#")) {
+    base = value;
+  }
+
+  return Object.values(value).some((child) => refersToId(child, base));
 }
 
 function toIssue(error: AjvErrorObject): StandardSchemaV1.Issue {
@@ -282,6 +333,48 @@ function unwrapDefault(value: unknown): unknown {
   return typeof value === "object" && value !== null && "default" in value
     ? (value as { default: unknown }).default
     : value;
+}
+
+/**
+ * Removes the draft-04 `id` of a schema and its subschemas, or renames it to
+ * `$id` when `keepIds` is set, and returns the copy. The SDK client keeps the
+ * `$id`s of all tools in one registry, so one that nothing refers to could only
+ * clash. An `id` under a keyword that holds no schema, such as `x-examples`, is
+ * data and stays. An `id` beside a `$ref` always goes: draft-04 ignores it, and
+ * a `$id` there would change what the `$ref` means.
+ */
+function withDollarIds(
+  value: unknown,
+  keepIds: boolean,
+  isSchemaMap = false,
+): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => withDollarIds(item, keepIds));
+  }
+
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+
+  const node = Object.fromEntries(
+    Object.entries(value).map(([key, child]) => {
+      if (isSchemaMap || SUBSCHEMA_KEYS.has(key)) {
+        return [key, withDollarIds(child, keepIds)];
+      }
+
+      return key === "dependencies" || SCHEMA_MAP_KEYS.has(key)
+        ? [key, withDollarIds(child, keepIds, true)]
+        : [key, child];
+    }),
+  );
+
+  if (isSchemaMap || typeof node.id !== "string") {
+    return node;
+  }
+
+  const { id, ...rest } = node;
+
+  return keepIds && typeof rest.$ref !== "string" ? { ...rest, $id: id } : rest;
 }
 
 /**
@@ -352,6 +445,22 @@ const SCHEMA_MAP_KEYS = new Set([
   "dependentSchemas",
   "patternProperties",
   "properties",
+]);
+
+/** Keys whose values are a schema or a list of schemas. */
+const SUBSCHEMA_KEYS = new Set([
+  "additionalItems",
+  "additionalProperties",
+  "allOf",
+  "anyOf",
+  "contains",
+  "else",
+  "if",
+  "items",
+  "not",
+  "oneOf",
+  "propertyNames",
+  "then",
 ]);
 
 /** Keys whose values are instance data rather than schemas. */
