@@ -775,6 +775,39 @@ test("a property named nullable keeps its dependency rules", () => {
   });
 });
 
+test.each([
+  // Anchore's published spec: a colon needs no backslash.
+  [String.raw`^\d{2}:\d{2}(?:\:\d+)?$`, String.raw`^\d{2}:\d{2}(?::\d+)?$`],
+  // Threat Jammer's published spec: neither does an underscore.
+  [String.raw`^([A-Z0-9\_]+)$`, "^([A-Z0-9_]+)$"],
+  // A hyphen keeps its backslash inside a class, where it could form a range.
+  [String.raw`^[a\-z\@]+\-\d$`, String.raw`^[a\-z@]+-\d$`],
+  // Escaped backslashes and brackets do not open or close anything.
+  [String.raw`^\\\[\-\]\:$`, String.raw`^\\\[-\]:$`],
+  // Already valid patterns are left exactly as written.
+  [String.raw`^[\w.\-]+\/\u00e9$`, String.raw`^[\w.\-]+\/\u00e9$`],
+])("a pattern loses the escapes AJV rejects: %s", (pattern, expected) => {
+  expect(rewriteComponentRefs({ pattern, type: "string" })).toEqual({
+    pattern: expected,
+    type: "string",
+  });
+});
+
+test("a pattern that is not a JavaScript regular expression is dropped, but a property named pattern is kept", () => {
+  expect(
+    rewriteComponentRefs({
+      properties: {
+        name: { pattern: "(?i)^[a-z]+$", type: "string" },
+        pattern: { type: "string" },
+      },
+      type: "object",
+    }),
+  ).toEqual({
+    properties: { name: { type: "string" }, pattern: { type: "string" } },
+    type: "object",
+  });
+});
+
 test("boolean exclusive bounds are converted in nested and shared schemas, but not in property names", () => {
   const document: BundledOpenApiDocument = {
     components: {
