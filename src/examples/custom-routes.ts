@@ -14,10 +14,9 @@
  * - Integrate custom routes with MCP tools
  *
  * Run with:
- *   npx fastmcp dev src/examples/custom-routes.ts
- *   npx fastmcp inspect src/examples/custom-routes.ts
+ *   npx tsx src/examples/custom-routes.ts
  *
- * Or directly:
+ * Or, after a build:
  *   node dist/examples/custom-routes.js --transport=http-stream --port=8080
  */
 
@@ -500,7 +499,9 @@ MCP Tools available:
 - get_stats
 
 Test with MCP Inspector:
-npx fastmcp inspect src/examples/custom-routes.ts
+npx @modelcontextprotocol/inspector --cli http://localhost:${PORT}/mcp \\
+    --transport http --method tools/list \\
+    --header "Authorization: Bearer user-token"
   `);
   })
   .catch((error) => {
