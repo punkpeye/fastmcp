@@ -3337,7 +3337,24 @@ export class FastMCPSession<
         let args: unknown = request.params.arguments ?? {};
 
         if (tool.parameters) {
-          const parsed = await tool.parameters["~standard"].validate(args);
+          let parsed: StandardSchemaV1.Result<unknown>;
+
+          try {
+            parsed = await tool.parameters["~standard"].validate(args);
+          } catch (error) {
+            if (error instanceof McpError) {
+              throw error;
+            }
+
+            // An error's own numeric `code` would otherwise become the JSON-RPC
+            // error code: report it as an internal error, as EdgeFastMCP does.
+            const errorMessage =
+              error instanceof Error ? error.message : String(error);
+            throw new McpError(
+              ErrorCode.InternalError,
+              `Tool '${request.params.name}' parameter validation failed: ${errorMessage}`,
+            );
+          }
 
           if (parsed.issues) {
             const friendlyErrors = this.#formatSchemaIssues(parsed.issues);
