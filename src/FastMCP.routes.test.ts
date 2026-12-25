@@ -1450,3 +1450,102 @@ test("a catch-all route that answers 404 does not hide the built-in endpoints", 
     },
   });
 });
+
+test("sends the response of a custom notFound handler when nothing else answers", async () => {
+  await runWithTestServer({
+    run: async ({ port }) => {
+      const missing = await fetch(`http://localhost:${port}/missing`);
+      expect(missing.status).toBe(404);
+      expect(await missing.text()).toBe('{"error":"No /missing here"}');
+      expect(missing.headers.get("content-type")).toContain("application/json");
+      expect(missing.headers.get("x-app")).toBe("1");
+
+      const head = await fetch(`http://localhost:${port}/missing`, {
+        method: "HEAD",
+      });
+      expect(head.status).toBe(404);
+      expect(head.headers.get("x-app")).toBe("1");
+
+      // Hono knows no route for the built-in endpoints, but they still answer.
+      const health = await fetch(`http://localhost:${port}/health`);
+      expect(health.status).toBe(200);
+      expect(await health.text()).toBe("✓ Ok");
+    },
+    server: async () => {
+      const server = new FastMCP({
+        name: "Test",
+        version: "1.0.0",
+      });
+
+      const app = server.getApp();
+
+      app.use("*", async (c, next) => {
+        await next();
+        c.header("x-app", "1");
+      });
+
+      app.notFound((c) => c.json({ error: `No ${c.req.path} here` }, 404));
+
+      return server;
+    },
+  });
+});
+
+test("sends a 404 that middleware answers for a path without a route", async () => {
+  await runWithTestServer({
+    run: async ({ port }) => {
+      const blocked = await fetch(`http://localhost:${port}/tenants/other`);
+      expect(blocked.status).toBe(404);
+      expect(await blocked.text()).toBe('{"error":"Unknown tenant"}');
+
+      const health = await fetch(`http://localhost:${port}/health`);
+      expect(health.status).toBe(200);
+    },
+    server: async () => {
+      const server = new FastMCP({
+        name: "Test",
+        version: "1.0.0",
+      });
+
+      server.getApp().use("/tenants/*", async (c, next) => {
+        if (c.req.path !== "/tenants/acme") {
+          return c.json({ error: "Unknown tenant" }, 404);
+        }
+
+        await next();
+      });
+
+      return server;
+    },
+  });
+});
+
+test("a route that calls c.notFound() keeps its response, and an unknown path stays empty", async () => {
+  await runWithTestServer({
+    run: async ({ port }) => {
+      const item = await fetch(`http://localhost:${port}/items/7`);
+      expect(item.status).toBe(404);
+      expect(await item.text()).toBe("404 Not Found");
+
+      const missing = await fetch(`http://localhost:${port}/missing`);
+      expect(missing.status).toBe(404);
+      expect(await missing.text()).toBe("");
+    },
+    server: async () => {
+      const server = new FastMCP({
+        name: "Test",
+        version: "1.0.0",
+      });
+
+      const app = server.getApp();
+      app.get("/items/:id", (c) => c.notFound());
+
+      // Without a request from the HTTP server, as in the app's own tests.
+      const direct = await app.request("/missing");
+      expect(direct.status).toBe(404);
+      expect(await direct.text()).toBe("404 Not Found");
+
+      return server;
+    },
+  });
+});
