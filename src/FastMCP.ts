@@ -662,6 +662,14 @@ const ContentResultZodSchema = z
   })
   .strict() satisfies z.ZodType<ContentResult>;
 
+const structuredResult = (
+  structuredContent: Record<string, unknown>,
+): ContentResult =>
+  ContentResultZodSchema.parse({
+    content: [{ text: JSON.stringify(structuredContent), type: "text" }],
+    structuredContent,
+  });
+
 type Completion = {
   hasMore?: boolean;
   total?: number;
@@ -3592,6 +3600,26 @@ export class FastMCPSession<
                 result.structuredContent,
                 request.params.name,
               );
+            } else if (
+              tool.outputSchema &&
+              result.isError === undefined &&
+              result._meta === undefined
+            ) {
+              // A bare list of valid MCP blocks may itself be the payload.
+              // Require the schema to keep `content`: an object schema can
+              // silently strip it and validate the empty object instead.
+              const parsed =
+                await tool.outputSchema["~standard"].validate(
+                  maybeStringResult,
+                );
+              if (
+                !parsed.issues &&
+                typeof parsed.value === "object" &&
+                parsed.value !== null &&
+                "content" in parsed.value
+              ) {
+                result = structuredResult(parsed.value);
+              }
             }
           } else if (tool.outputSchema) {
             // A tool that declares an outputSchema returns its structured
@@ -3605,15 +3633,7 @@ export class FastMCPSession<
               maybeStringResult,
               request.params.name,
             );
-            result = ContentResultZodSchema.parse({
-              content: [
-                {
-                  text: JSON.stringify(structuredContent),
-                  type: "text",
-                },
-              ],
-              structuredContent,
-            });
+            result = structuredResult(structuredContent);
           } else if ("type" in maybeStringResult) {
             result = ContentResultZodSchema.parse({
               content: [maybeStringResult],
