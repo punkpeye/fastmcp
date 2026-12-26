@@ -1462,6 +1462,52 @@ test.each([
 });
 
 test.each([
+  { invalid: {}, rules: { minProperties: 1 } },
+  { invalid: { id: "42", name: "lamp" }, rules: { maxProperties: 1 } },
+])(
+  "counts only JSON body properties for $rules",
+  async ({ invalid, rules }) => {
+    const spec = structuredClone(WIDGETS_SPEC);
+    const request = spec.paths["/widgets"].post.requestBody;
+    Object.assign(request, { required: true });
+    const media: { schema: Record<string, unknown> } =
+      request.content["application/json"];
+    media.schema = {
+      ...rules,
+      properties: { id: { type: "string" }, name: { type: "string" } },
+      type: "object",
+    };
+
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+    try {
+      const { tools } = await client.listTools();
+      expect(tools[0].inputSchema.properties).toMatchObject({ body: rules });
+
+      const result = await client.callTool({
+        arguments: { body: invalid },
+        name: "createWidget",
+      });
+      expect(result.isError).toBe(true);
+      expect(fetchImpl).not.toHaveBeenCalled();
+
+      await client.callTool({
+        arguments: { body: { name: "lamp" } },
+        name: "createWidget",
+      });
+      expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+        "https://api.example.com/widgets",
+        expect.objectContaining({ body: '{"name":"lamp"}' }),
+      );
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
+test.each([
   {
     label: "an OpenAPI 3.0 schema dependency",
     openapi: "3.0.3",
