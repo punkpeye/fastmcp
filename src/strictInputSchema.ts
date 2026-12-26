@@ -1,6 +1,8 @@
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import type { JsonSchema } from "xsschema";
 
 import { z } from "zod";
+import { ignoreOverride, zodToJsonSchema } from "zod-to-json-schema";
 
 /**
  * Gives a tool's input or output schema the `type: "object"` MCP requires at
@@ -85,6 +87,21 @@ export function strictInputSchema(
 ): JsonSchema {
   const strict = strictSchemaNode(schema, nested, false);
   return nested ? strict : objectRootSchema(strict);
+}
+
+/**
+ * Converts Zod 3 tool output schemas by what a call returns.
+ */
+export function zod3OutputSchema(
+  schema: StandardSchemaV1 | z.ZodType,
+): JsonSchema {
+  return zodToJsonSchema(schema as Parameters<typeof zodToJsonSchema>[0], {
+    // Zod 3 cannot describe what a transform returns, so leave it
+    // unconstrained rather than advertise the input it parses.
+    // effectStrategy "any" would also erase refinements' types.
+    override: (def) => (isZod3Transform(def) ? {} : ignoreOverride),
+    pipeStrategy: "output",
+  }) as JsonSchema;
 }
 
 /**
@@ -369,6 +386,15 @@ function intersectSchema(left: unknown, right: unknown): unknown {
 
 function isSchemaRecord(value: unknown): value is JsonSchema {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Whether a Zod 3 definition is a `.transform()`, not a refine or preprocess. */
+function isZod3Transform(def: unknown): boolean {
+  const { effect, typeName } = def as {
+    effect?: { type?: string };
+    typeName?: string;
+  };
+  return typeName === "ZodEffects" && effect?.type === "transform";
 }
 
 // Local JSON pointers name a child. Other references can name the root

@@ -26,12 +26,17 @@
 import type { JsonSchema } from "xsschema";
 
 import {
+  AudioContentSchema,
+  EmbeddedResourceSchema,
   ErrorCode,
+  ImageContentSchema,
   isInitializeRequest,
   JSONRPCMessage,
   LATEST_PROTOCOL_VERSION,
   McpError,
+  ResourceLinkSchema,
   SUPPORTED_PROTOCOL_VERSIONS,
+  TextContentSchema,
   ToolAnnotations,
 } from "@modelcontextprotocol/sdk/types.js";
 import { StandardSchemaV1 } from "@standard-schema/spec";
@@ -40,7 +45,13 @@ import { matchedRoutes } from "hono/route";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 
-import { strictInputSchema, zodInputSchema } from "../strictInputSchema.js";
+import {
+  objectRootSchema,
+  strictInputSchema,
+  zod3OutputSchema,
+  zodInputSchema,
+  zodOutputSchema,
+} from "../strictInputSchema.js";
 import {
   listsMediaType,
   MAXIMUM_BATCH_SIZE,
@@ -124,29 +135,60 @@ export interface EdgeResource {
 /**
  * Tool definition for EdgeFastMCP
  */
-export interface EdgeTool<TParams = unknown> {
+export interface EdgeTool<TParams = unknown, TOutput = never> {
   /**
    * Hints about the tool's behavior, advertised to clients in `tools/list`.
    */
   annotations?: ToolAnnotations;
   description: string;
-  execute: (params: TParams) => Promise<
-    | {
-        _meta?: Record<string, unknown>;
-        content: Array<{
-          data?: string;
-          mimeType?: string;
-          text?: string;
-          type: string;
-        }>;
-        isError?: boolean;
-        structuredContent?: Record<string, unknown>;
-      }
-    | string
-  >;
+  /**
+   * A tool with an `outputSchema` may return its structured payload directly.
+   */
+  execute: (
+    params: TParams,
+  ) => Promise<EdgeToolResult | NoInfer<TOutput> | string>;
   name: string;
+  /**
+   * Describes the tool's `structuredContent`. It is advertised in
+   * `tools/list`, and the content is validated before it is sent.
+   */
+  outputSchema?: StandardSchemaV1<unknown, TOutput> | z.ZodType<TOutput>;
   parameters?: StandardSchemaV1<TParams> | z.ZodType<TParams>;
 }
+
+type EdgeToolResult = {
+  _meta?: Record<string, unknown>;
+  content: Array<{
+    data?: string;
+    mimeType?: string;
+    text?: string;
+    type: string;
+  }>;
+  isError?: boolean;
+  structuredContent?: Record<string, unknown>;
+};
+
+/**
+ * A tool result as FastMCP reads one: result fields only, with MCP content
+ * blocks in `content`. A payload with a list of its own there, such as a page
+ * of `{ type: "paragraph" }` entries, is not one.
+ */
+const ToolResultSchema = z
+  .object({
+    _meta: z.record(z.string(), z.unknown()).optional(),
+    content: z.array(
+      z.discriminatedUnion("type", [
+        TextContentSchema.strict(),
+        ImageContentSchema.extend({ data: z.string().base64() }).strict(),
+        AudioContentSchema.extend({ data: z.string().base64() }).strict(),
+        EmbeddedResourceSchema.strict(),
+        ResourceLinkSchema,
+      ]),
+    ),
+    isError: z.boolean().optional(),
+    structuredContent: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
 
 /**
  * Edge-compatible FastMCP server for Cloudflare Workers, Deno, and Bun
@@ -196,9 +238,9 @@ export class EdgeFastMCP {
   /**
    * Add a tool to the server
    */
-  addTool<TParams>(tool: EdgeTool<TParams>): this {
+  addTool<TParams, TOutput = never>(tool: EdgeTool<TParams, TOutput>): this {
     this.#tools = this.#tools.filter((t) => t.name !== tool.name);
-    this.#tools.push(tool as EdgeTool);
+    this.#tools.push(tool as unknown as EdgeTool);
     return this;
   }
 
@@ -909,21 +951,7 @@ export class EdgeFastMCP {
       }
 
       if (parsed.issues) {
-        const friendlyErrors = parsed.issues
-          .map((issue) => {
-            const path =
-              issue.path
-                ?.map((segment) => {
-                  const key =
-                    typeof segment === "object" && segment !== null
-                      ? segment.key
-                      : segment;
-                  return key === "" ? '""' : String(key);
-                })
-                .join(".") || "root";
-            return `${path}: ${issue.message}`;
-          })
-          .join(", ");
+        const friendlyErrors = formatIssues(parsed.issues);
 
         // A tool execution error, not a protocol error, as in the Node path.
         return {
@@ -951,8 +979,9 @@ export class EdgeFastMCP {
       // Copy the result's fields rather than the object itself, so a tool
       // that returns nothing still fails below instead of answering with no
       // result.
-      const toolResult =
-        typeof result === "string"
+      const toolResult = tool.outputSchema
+        ? await structuredResult(tool.name, tool.outputSchema, result)
+        : typeof result === "string"
           ? { content: [{ text: result, type: "text" }] }
           : {
               _meta: result._meta,
@@ -1018,17 +1047,68 @@ export class EdgeFastMCP {
             return [];
           }
 
+          const outputSchema =
+            tool.outputSchema &&
+            this.#outputJsonSchema(tool.name, tool.outputSchema);
+
+          if (outputSchema && outputSchema.type !== "object") {
+            this.#logger.warn(
+              `[FastMCP warning] Tool '${tool.name}' outputSchema must describe an object. Omitting the tool from tools/list.`,
+            );
+            return [];
+          }
+
           return [
             {
               annotations: tool.annotations,
               description: tool.description,
               inputSchema,
               name: tool.name,
+              ...(outputSchema && { outputSchema }),
             },
           ];
         }),
       },
     } as JSONRPCMessage;
+  }
+
+  /**
+   * Convert a tool's outputSchema to JSON Schema, by what the tool returns.
+   * One that has no JSON Schema form is left out, as in FastMCP.
+   */
+  #outputJsonSchema(
+    toolName: string,
+    schema: StandardSchemaV1 | z.ZodType,
+  ): JsonSchema | undefined {
+    try {
+      if (schema["~standard"].vendor === "zod") {
+        return objectRootSchema(
+          "_zod" in schema
+            ? zodOutputSchema(schema as z.ZodType, "draft-7")
+            : zod3OutputSchema(schema),
+        );
+      }
+      const standard = schema["~standard"] as {
+        jsonSchema?: {
+          output: (options: { target: "draft-07" }) => JsonSchema;
+        };
+      } & StandardSchemaV1.Props;
+      if (standard.jsonSchema) {
+        return objectRootSchema(
+          standard.jsonSchema.output({ target: "draft-07" }),
+        );
+      }
+    } catch (error) {
+      this.#logger.warn(
+        `[FastMCP warning] Tool '${toolName}' outputSchema cannot be converted to JSON Schema; advertising the tool without it.`,
+        error,
+      );
+      return undefined;
+    }
+    this.#logger.warn(
+      `[FastMCP warning] Tool '${toolName}' outputSchema does not provide a JSON Schema; advertising the tool without it.`,
+    );
+    return undefined;
   }
 
   /**
@@ -1136,6 +1216,42 @@ export class EdgeFastMCP {
 }
 
 /**
+ * Spells out schema issues as `path: message`, as FastMCP does.
+ */
+function formatIssues(issues: readonly StandardSchemaV1.Issue[]): string {
+  return issues
+    .map((issue) => {
+      const path =
+        issue.path
+          ?.map((segment) => {
+            const key =
+              typeof segment === "object" && segment !== null
+                ? segment.key
+                : segment;
+            return key === "" ? '""' : String(key);
+          })
+          .join(".") || "root";
+      return `${path}: ${issue.message}`;
+    })
+    .join(", ");
+}
+
+/**
+ * Whether a tool that has an outputSchema returned an MCP tool result rather
+ * than its structured payload, which may have a `content` list of its own.
+ */
+function isToolResult(result: object): result is EdgeToolResult {
+  const parsed = ToolResultSchema.safeParse(result);
+
+  return (
+    parsed.success &&
+    (parsed.data.content.length > 0 ||
+      parsed.data.structuredContent !== undefined ||
+      parsed.data.isError === true)
+  );
+}
+
+/**
  * The middleware Hono matched for this request that was registered after the
  * route now running, however it was registered: with `use()`, on a route
  * group, or under a method.
@@ -1197,4 +1313,79 @@ function registeredHandler(handler: MiddlewareHandler): MiddlewareHandler {
     .__COMPOSED_HANDLER;
 
   return typeof wrapped === "function" ? registeredHandler(wrapped) : handler;
+}
+
+/**
+ * The result of a tool that declares an outputSchema. Clients reject a
+ * successful one whose structuredContent is missing or does not match the
+ * advertised schema, so both are reported as tool errors.
+ */
+async function structuredResult(
+  toolName: string,
+  outputSchema: StandardSchemaV1 | z.ZodType,
+  result: unknown,
+): Promise<EdgeToolResult> {
+  const explicit =
+    typeof result === "object" && result !== null && isToolResult(result)
+      ? result
+      : undefined;
+
+  // MCP content blocks alone may be the payload itself, as in FastMCP. It is
+  // when the schema accepts it and keeps `content`: an object schema could
+  // strip that list and accept what is left.
+  if (
+    explicit &&
+    explicit.structuredContent === undefined &&
+    explicit.isError === undefined &&
+    explicit._meta === undefined
+  ) {
+    const parsed = await outputSchema["~standard"].validate(explicit);
+
+    if (
+      !parsed.issues &&
+      typeof parsed.value === "object" &&
+      parsed.value !== null &&
+      "content" in parsed.value
+    ) {
+      return {
+        content: [{ text: JSON.stringify(parsed.value), type: "text" }],
+        structuredContent: parsed.value as Record<string, unknown>,
+      };
+    }
+  }
+
+  const payload = explicit ? explicit.structuredContent : result;
+
+  if (explicit?.isError && payload === undefined) {
+    return {
+      _meta: explicit._meta,
+      content: explicit.content,
+      isError: true,
+    };
+  }
+
+  if (typeof payload !== "object" || payload === null) {
+    throw new Error(
+      `Tool '${toolName}' returned no structured content. Please return a value that matches the tool's outputSchema.`,
+    );
+  }
+
+  const parsed = await outputSchema["~standard"].validate(payload);
+
+  if (parsed.issues) {
+    throw new Error(
+      `Tool '${toolName}' structured output validation failed: ${formatIssues(parsed.issues)}. Please check the result matches the tool's outputSchema.`,
+    );
+  }
+
+  const structuredContent = parsed.value as Record<string, unknown>;
+
+  return {
+    _meta: explicit?._meta,
+    content: explicit?.content ?? [
+      { text: JSON.stringify(structuredContent), type: "text" },
+    ],
+    isError: explicit?.isError,
+    structuredContent,
+  };
 }
