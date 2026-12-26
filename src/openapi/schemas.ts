@@ -786,6 +786,9 @@ function extractBodyProperties(
       hasSchemaMap(schema.dependentRequired) ||
       hasSchemaMap(schema.dependentSchemas) ||
       allowsUnevaluatedProperties(schema) ||
+      // Count body fields independently of path, query and header arguments.
+      schema.minProperties !== undefined ||
+      schema.maxProperties !== undefined ||
       schema.if !== undefined ||
       schema.not !== undefined ||
       schema.additionalProperties === true ||
