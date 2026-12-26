@@ -163,6 +163,60 @@ describe("EdgeFastMCP tool outputSchema", () => {
     },
   );
 
+  it("reads a payload whose own list is not MCP content, as FastMCP does", async () => {
+    const { server } = createServer();
+    const page = {
+      content: [{ text: "Hello", type: "paragraph" }],
+      title: "Doc",
+    };
+    server.addTool({
+      description: "Get a page",
+      execute: async () => page,
+      name: "page",
+      outputSchema: z.object({
+        content: z.array(z.object({ text: z.string(), type: z.string() })),
+        title: z.string(),
+      }),
+    });
+
+    expect((await call(server, "page")).structuredContent).toEqual(page);
+  });
+
+  it("reads MCP text blocks as the payload when the schema keeps them", async () => {
+    const { server } = createServer();
+    const page = { content: [{ text: "Chapter 1", type: "text" }] };
+    server.addTool({
+      description: "Get a page",
+      execute: async () => page,
+      name: "page",
+      outputSchema: z.object({
+        content: z.array(
+          z.object({ text: z.string(), type: z.literal("text") }),
+        ),
+      }),
+    });
+
+    expect(await call(server, "page")).toEqual({
+      content: [{ text: JSON.stringify(page), type: "text" }],
+      structuredContent: page,
+    });
+  });
+
+  it("does not read MCP blocks as the payload when the schema drops them", async () => {
+    const { server } = createServer();
+    server.addTool({
+      description: "Get the weather",
+      execute: async () => ({ content: [{ text: "hot", type: "text" }] }),
+      name: "weather",
+      outputSchema: z.object({ temperature: z.number().optional() }),
+    });
+
+    const result = await call(server);
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toMatch(/returned no structured content/);
+  });
+
   it.each([
     ["does not match", { structuredContent: { temperature: "hot" } }],
     ["is missing", {}],

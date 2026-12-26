@@ -26,12 +26,17 @@
 import type { JsonSchema } from "xsschema";
 
 import {
+  AudioContentSchema,
+  EmbeddedResourceSchema,
   ErrorCode,
+  ImageContentSchema,
   isInitializeRequest,
   JSONRPCMessage,
   LATEST_PROTOCOL_VERSION,
   McpError,
+  ResourceLinkSchema,
   SUPPORTED_PROTOCOL_VERSIONS,
+  TextContentSchema,
   ToolAnnotations,
 } from "@modelcontextprotocol/sdk/types.js";
 import { StandardSchemaV1 } from "@standard-schema/spec";
@@ -162,6 +167,28 @@ type EdgeToolResult = {
   isError?: boolean;
   structuredContent?: Record<string, unknown>;
 };
+
+/**
+ * A tool result as FastMCP reads one: result fields only, with MCP content
+ * blocks in `content`. A payload with a list of its own there, such as a page
+ * of `{ type: "paragraph" }` entries, is not one.
+ */
+const ToolResultSchema = z
+  .object({
+    _meta: z.record(z.string(), z.unknown()).optional(),
+    content: z.array(
+      z.discriminatedUnion("type", [
+        TextContentSchema.strict(),
+        ImageContentSchema.extend({ data: z.string().base64() }).strict(),
+        AudioContentSchema.extend({ data: z.string().base64() }).strict(),
+        EmbeddedResourceSchema.strict(),
+        ResourceLinkSchema,
+      ]),
+    ),
+    isError: z.boolean().optional(),
+    structuredContent: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
 
 /**
  * Edge-compatible FastMCP server for Cloudflare Workers, Deno, and Bun
@@ -1214,13 +1241,13 @@ function formatIssues(issues: readonly StandardSchemaV1.Issue[]): string {
  * than its structured payload, which may have a `content` list of its own.
  */
 function isToolResult(result: object): result is EdgeToolResult {
-  const { content, isError, structuredContent } =
-    result as Partial<EdgeToolResult>;
+  const parsed = ToolResultSchema.safeParse(result);
 
   return (
-    Array.isArray(content) &&
-    content.every((block) => typeof block?.type === "string") &&
-    (content.length > 0 || structuredContent !== undefined || isError === true)
+    parsed.success &&
+    (parsed.data.content.length > 0 ||
+      parsed.data.structuredContent !== undefined ||
+      parsed.data.isError === true)
   );
 }
 
@@ -1302,6 +1329,31 @@ async function structuredResult(
     typeof result === "object" && result !== null && isToolResult(result)
       ? result
       : undefined;
+
+  // MCP content blocks alone may be the payload itself, as in FastMCP. It is
+  // when the schema accepts it and keeps `content`: an object schema could
+  // strip that list and accept what is left.
+  if (
+    explicit &&
+    explicit.structuredContent === undefined &&
+    explicit.isError === undefined &&
+    explicit._meta === undefined
+  ) {
+    const parsed = await outputSchema["~standard"].validate(explicit);
+
+    if (
+      !parsed.issues &&
+      typeof parsed.value === "object" &&
+      parsed.value !== null &&
+      "content" in parsed.value
+    ) {
+      return {
+        content: [{ text: JSON.stringify(parsed.value), type: "text" }],
+        structuredContent: parsed.value as Record<string, unknown>,
+      };
+    }
+  }
+
   const payload = explicit ? explicit.structuredContent : result;
 
   if (explicit?.isError && payload === undefined) {
