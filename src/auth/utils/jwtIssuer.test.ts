@@ -46,6 +46,32 @@ describe("JWTIssuer", () => {
       expect(result.claims?.exp).toBeGreaterThan(now);
       expect(result.claims?.exp).toBeLessThanOrEqual(now + 3601); // Allow 1s tolerance
     });
+
+    it("does not allow additionalClaims to override issuer-owned claims", async () => {
+      const token = issuer.issueAccessToken("client-123", ["read"], {
+        aud: "https://attacker.example.com",
+        client_id: "victim-client",
+        exp: 9999999999,
+        iat: 1,
+        iss: "https://attacker.example.com",
+        jti: "forged-jti",
+        role: "member",
+        scope: ["admin"],
+        token_use: "refresh",
+      });
+
+      const result = await issuer.verify(token);
+      expect(result.valid).toBe(true);
+      expect(result.claims?.aud).toBe("https://example.com");
+      expect(result.claims?.client_id).toBe("client-123");
+      expect(result.claims?.iss).toBe("https://oauth.example.com");
+      expect(result.claims?.jti).not.toBe("forged-jti");
+      expect(result.claims?.scope).toEqual(["read"]);
+      expect(result.claims?.token_use).toBe("access");
+      expect(result.claims?.exp).toBeLessThan(9999999999);
+      expect(result.claims?.iat).toBeGreaterThan(1);
+      expect(result.claims?.role).toBe("member");
+    });
   });
 
   describe("issueRefreshToken", () => {
@@ -59,6 +85,32 @@ describe("JWTIssuer", () => {
       expect(result.valid).toBe(true);
       expect(result.claims?.client_id).toBe("client-123");
       expect(result.claims?.scope).toEqual(["read", "write"]);
+    });
+
+    it("does not allow additionalClaims to override issuer-owned claims", async () => {
+      const token = issuer.issueRefreshToken("client-123", ["read"], {
+        aud: "https://attacker.example.com",
+        client_id: "victim-client",
+        exp: 9999999999,
+        iat: 1,
+        iss: "https://attacker.example.com",
+        jti: "forged-jti",
+        role: "member",
+        scope: ["admin"],
+        token_use: "access",
+      });
+
+      const result = await issuer.verify(token);
+      expect(result.valid).toBe(true);
+      expect(result.claims?.aud).toBe("https://example.com");
+      expect(result.claims?.client_id).toBe("client-123");
+      expect(result.claims?.iss).toBe("https://oauth.example.com");
+      expect(result.claims?.jti).not.toBe("forged-jti");
+      expect(result.claims?.scope).toEqual(["read"]);
+      expect(result.claims?.token_use).toBe("refresh");
+      expect(result.claims?.exp).toBeLessThan(9999999999);
+      expect(result.claims?.iat).toBeGreaterThan(1);
+      expect(result.claims?.role).toBe("member");
     });
 
     it("should have longer TTL than access token", async () => {

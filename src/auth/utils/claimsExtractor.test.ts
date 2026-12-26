@@ -65,4 +65,15 @@ describe("ClaimsExtractor custom-claims passthrough", () => {
       await expect(extractor.extract(token, "access")).resolves.toBeNull();
     }
   });
+
+  it("drops prefixed claims that collide with protected claim names", async () => {
+    const extractor = new ClaimsExtractor({ claimPrefix: "client_" });
+    const claims = await extractor.extract(
+      jwtWith({ id: "victim-client", tenant: "acme" }),
+      "access",
+    );
+
+    expect(claims).not.toHaveProperty("client_id");
+    expect(claims).toEqual({ client_tenant: "acme" });
+  });
 });
