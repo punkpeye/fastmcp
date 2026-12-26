@@ -143,6 +143,45 @@ test.each([
   },
 );
 
+test("returns a structured list even when its entries are valid MCP blocks", async () => {
+  const output = { content: [{ text: "12 in stock", type: "text" }] };
+  const { result } = await callDiscoveredTool(
+    z.object({
+      content: z.array(z.object({ text: z.string(), type: z.literal("text") })),
+    }),
+    output,
+  );
+
+  expect(result).toEqual({
+    content: [{ text: JSON.stringify(output), type: "text" }],
+    structuredContent: output,
+  });
+});
+
+test.each([
+  {
+    fields: {},
+    name: "a schema that strips content",
+    schema: z.object({ warehouse_a: z.number().optional() }),
+  },
+  {
+    fields: { _meta: { requestId: "abc" } },
+    name: "an explicit result with metadata",
+    schema: z.looseObject({ content: z.array(z.unknown()) }),
+  },
+])(
+  "still reports missing structured content for $name",
+  async ({ fields, schema }) => {
+    const { result } = await callDiscoveredTool(schema, {
+      ...fields,
+      content: [{ text: "12 in stock", type: "text" }],
+    });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toBeUndefined();
+  },
+);
+
 test.each([
   {
     name: "",
