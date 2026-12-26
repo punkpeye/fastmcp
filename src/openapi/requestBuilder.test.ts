@@ -1253,6 +1253,53 @@ test("a deepObject query parameter falls back to a plain key=value when the call
   expect(new URL(calledUrl).searchParams.get("created")).toBe("not-an-object");
 });
 
+test("a deepObject query array sends each item under key[]", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+  await executeRequest({
+    args: { expand: ["customer", null, "invoice"], items: [{ id: 1 }] },
+    fetchImpl,
+    parameterMap: {
+      expand: { in: "query", name: "expand", style: "deepObject" },
+      items: { in: "query", name: "items", style: "deepObject" },
+    },
+    route: route({ method: "get" }),
+    servers: [{ url: "https://api.example.com" }],
+  });
+
+  const [calledUrl] = fetchImpl.mock.calls[0]!;
+  expect([...new URL(calledUrl).searchParams]).toEqual([
+    ["expand[]", "customer"],
+    ["expand[]", "invoice"],
+    ["items[][id]", "1"],
+  ]);
+});
+
+test("a deepObject form field sends each array item under key[]", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+
+  await executeRequest({
+    args: { expand: ["customer", "invoice"], tags: ["a", "b"] },
+    bodyEncoding: "form",
+    fetchImpl,
+    formFields: { expand: { style: "deepObject" } },
+    parameterMap: {
+      expand: { in: "body", name: "expand" },
+      tags: { in: "body", name: "tags" },
+    },
+    route: route({ method: "post" }),
+    servers: [{ url: "https://api.example.com" }],
+  });
+
+  const [, calledInit] = fetchImpl.mock.calls[0]!;
+  expect([...new URLSearchParams(calledInit!.body as string)]).toEqual([
+    ["expand[]", "customer"],
+    ["expand[]", "invoice"],
+    ["tags", "a"],
+    ["tags", "b"],
+  ]);
+});
+
 test("spaceDelimited query arrays and objects use %20 between items", async () => {
   const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
 

@@ -177,8 +177,8 @@ export function resolveBaseUrl(
  *   param) → `key=value` directly, rather than assuming a shape that isn't
  *   there.
  *
- * Shared between `encodeFormBody` (request bodies) and `deepObject` query
- * parameters (`appendQueryValue`) — both need the same expansion.
+ * Shared between `encodeFormBody` (request bodies) and `deepObject` values
+ * (`appendDeepObject`) — both need the same expansion.
  */
 function appendBracketPairs(
   params: URLSearchParams,
@@ -213,6 +213,26 @@ function appendBracketPairs(
 }
 
 /**
+ * Appends a `deepObject` value. The brackets of an object hold a property
+ * name. An array has none, so each item goes under `key[]`, the way APIs that
+ * declare the style for an array read it (Stripe's `expand[]=customer`).
+ */
+function appendDeepObject(
+  params: URLSearchParams,
+  key: string,
+  value: unknown,
+): void {
+  if (!Array.isArray(value)) {
+    appendBracketPairs(params, key, value);
+    return;
+  }
+
+  for (const item of value) {
+    appendBracketPairs(params, `${key}[]`, item);
+  }
+}
+
+/**
  * Appends a query parameter's value using the serialization its declared
  * `style` requires. `deepObject` and `spaceDelimited`/`pipeDelimited` are
  * real, if less common, OpenAPI styles — Stripe alone uses `deepObject` 354
@@ -234,7 +254,7 @@ function appendQueryValue(
   value = withoutNullMembers(value);
 
   if (style === "deepObject") {
-    appendBracketPairs(query, name, value);
+    appendDeepObject(query, name, value);
     return undefined;
   }
 
@@ -458,7 +478,9 @@ function encodeFormBody(
       const expanded = withoutNullMembers(value);
       const encoded = encodeFormField(key, expanded, rule);
 
-      if (encoded === undefined) {
+      if (rule?.style === "deepObject") {
+        appendDeepObject(params, key, expanded);
+      } else if (encoded === undefined) {
         appendBracketPairs(params, key, expanded);
       } else if (encoded !== "") {
         delimited.push(encoded);
