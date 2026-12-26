@@ -315,6 +315,7 @@ Custom routes use the underlying [Hono](https://hono.dev/) app returned by `serv
 - JSON, text, form, and other body helpers from `c.req`
 - Custom status codes and headers
 - Middleware and route groups through Hono
+- A custom 404 response with `app.notFound()`, sent when no route or built-in endpoint answers
 
 Routes are matched in the order they are registered, allowing you to define specific routes before catch-all patterns.
 
