@@ -752,6 +752,8 @@ server.addTool({
 
 When `outputSchema` is provided, FastMCP validates `structuredContent` before sending the tool result. Invalid structured output is returned to the client as a tool error instead of silently violating the advertised schema.
 
+`EdgeFastMCP` tools accept `outputSchema` too.
+
 #### Tool Authorization
 
 You can control which tools are available to authenticated users by adding an optional `canAccess` function to a tool's definition. This function receives the authentication context and should return `true` if the user is allowed to access the tool.
