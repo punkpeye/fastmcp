@@ -1514,7 +1514,7 @@ export class OAuthProxy {
       } catch {
         errorDescription = `Upstream returned HTTP ${tokenResponse.status} ${tokenResponse.statusText}`;
       }
-      throw new OAuthProxyError(errorCode, errorDescription);
+      throw this.toRefreshError(errorCode, errorDescription);
     }
 
     const tokens = await this.parseTokenResponse(tokenResponse);
@@ -2259,7 +2259,7 @@ export class OAuthProxy {
       } catch {
         errorDescription = `Upstream returned HTTP ${tokenResponse.status} ${tokenResponse.statusText}`;
       }
-      throw new OAuthProxyError(errorCode, errorDescription);
+      throw this.toRefreshError(errorCode, errorDescription);
     }
 
     const tokens = await this.parseTokenResponse(tokenResponse);
@@ -2459,6 +2459,23 @@ export class OAuthProxy {
         ? description
         : undefined,
     };
+  }
+
+  /**
+   * The answer to a client's refresh request that the upstream refused.
+   *
+   * `invalid_client` and `unauthorized_client` are about the proxy's own
+   * upstream credentials, but the client would read them as its registration
+   * being refused and drop it. Its refresh token is still good, so this is
+   * `server_error`, as for an upstream timeout, and not `invalid_grant`.
+   */
+  private toRefreshError(code: string, description?: string): OAuthProxyError {
+    return code === "invalid_client" || code === "unauthorized_client"
+      ? new OAuthProxyError(
+          "server_error",
+          `Upstream token refresh failed (${description ? `${code}: ${description}` : code})`,
+        )
+      : new OAuthProxyError(code, description);
   }
 
   /**
