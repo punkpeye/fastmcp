@@ -1064,6 +1064,15 @@ function isFormObject(schema: OpenApiSchema): boolean {
   );
 }
 
+function isUnicodePattern(pattern: string): boolean {
+  try {
+    new RegExp(pattern, "u");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function mediaTypeEssence(value: string): string {
   return value.split(";")[0].trim().toLowerCase();
 }
@@ -1145,6 +1154,29 @@ function normalizeNullable(
   }
 
   return rest;
+}
+
+/**
+ * OpenAPI 3.0 patterns are ECMA-262 5.1 regular expressions, which may escape
+ * any punctuation, as in `\d{2}\:\d{2}`. AJV compiles patterns with the `u` flag, which
+ * rejects an escape that is not needed, and so does the MCP SDK client: in an
+ * input schema the pattern fails every call to the tool, and in an output
+ * schema it makes the client's `tools/list` throw for every tool. Unneeded
+ * escapes are removed. A pattern that is still not valid, such as one that
+ * starts with Python's `(?i)`, is dropped, and the API is left to check it.
+ */
+function normalizePattern(
+  schema: Record<string, unknown>,
+): Record<string, unknown> {
+  const { pattern, ...rest } = schema;
+
+  if (typeof pattern !== "string" || isUnicodePattern(pattern)) {
+    return schema;
+  }
+
+  const unescaped = removeUnneededEscapes(pattern);
+
+  return isUnicodePattern(unescaped) ? { ...schema, pattern: unescaped } : rest;
 }
 
 /**
@@ -1278,6 +1310,29 @@ function readFormFields(
   }
 
   return Object.keys(fields).length > 0 ? fields : undefined;
+}
+
+/**
+ * Removes the backslash from punctuation that has no special meaning, which
+ * does not change what the pattern matches. Letters and digits are kept: they
+ * are character classes, back-references, or syntax of another language, such
+ * as Python's `\Z`. A hyphen needs its backslash only inside a class.
+ */
+function removeUnneededEscapes(pattern: string): string {
+  let inClass = false;
+
+  return pattern.replace(/\\(.)|[[\]]/gsu, (token, escaped?: string) => {
+    if (escaped === undefined) {
+      inClass = token === "[";
+      return token;
+    }
+
+    const isNeeded =
+      /[\dA-Za-z^$\\.*+?()[\]{}|/]/.test(escaped) ||
+      (inClass && escaped === "-");
+
+    return isNeeded ? token : escaped;
+  });
 }
 
 /**
@@ -1459,5 +1514,5 @@ function rewriteNode(
 
   return mode === "schemaMap"
     ? rewritten
-    : normalizeExclusiveBounds(normalizeNullable(rewritten));
+    : normalizePattern(normalizeExclusiveBounds(normalizeNullable(rewritten)));
 }

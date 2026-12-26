@@ -3504,6 +3504,52 @@ test.each([false, true])(
   },
 );
 
+test("a pattern with an escape AJV rejects validates input and keeps tools/list and structured output working", async () => {
+  const spec = structuredClone(WIDGETS_TYPED_SPEC);
+  const operation = spec.paths["/widgets/typed"].post;
+  const time = { pattern: String.raw`^\d{2}\:\d{2}$`, type: "string" };
+  Object.assign(
+    operation.requestBody.content["application/json"].schema.properties,
+    { opensAt: time },
+  );
+  Object.assign(
+    operation.responses[200].content["application/json"].schema.properties,
+    { opensAt: time },
+  );
+  const payload = { id: "w1", name: "sprocket", opensAt: "09:30" };
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(payload));
+  const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+  const client = await connect(server);
+
+  try {
+    // The SDK client compiles every advertised output schema here, so one
+    // such pattern used to make this call throw.
+    const { tools } = await client.listTools();
+    expect(tools.map(({ name }) => name)).toContain("createTypedWidget");
+
+    const invalid = await client.callTool({
+      arguments: { name: "sprocket", opensAt: "0930" },
+      name: "createTypedWidget",
+    });
+    expect(invalid).toMatchObject({
+      content: [{ text: expect.stringMatching(/must match pattern/) }],
+      isError: true,
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const result = await client.callTool({
+      arguments: { name: "sprocket", opensAt: "09:30" },
+      name: "createTypedWidget",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual(payload);
+  } finally {
+    await Promise.all(server.sessions.map((session) => session.close()));
+    await client.close();
+    await server.stop();
+  }
+});
+
 test("OpenAPI 3.0's boolean exclusive bounds validate input and keep tools/list and structured output working", async () => {
   const spec = structuredClone(WIDGETS_TYPED_SPEC);
   const operation = spec.paths["/widgets/typed"].post;
