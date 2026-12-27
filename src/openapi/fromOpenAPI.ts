@@ -212,15 +212,19 @@ function describeRoute(route: HttpRoute): string {
 }
 
 /**
- * Whether FastMCP may read `payload` as an explicit MCP result rather than as
- * structured output. It does so only for a `content` array with no keys but
- * these, so such a payload is left for it to decide.
+ * A bare `content` list that passed the output schema is structured data,
+ * even when the items are valid MCP blocks. Only leave it to FastMCP to
+ * decide when another result field is present.
  */
 function mayBeContentResult(payload: object): boolean {
+  if (!("content" in payload) || !Array.isArray(payload.content)) {
+    return false;
+  }
+
+  const keys = Object.keys(payload);
   return (
-    "content" in payload &&
-    Array.isArray(payload.content) &&
-    Object.keys(payload).every((key) =>
+    keys.length > 1 &&
+    keys.every((key) =>
       ["_meta", "content", "isError", "structuredContent"].includes(key),
     )
   );
