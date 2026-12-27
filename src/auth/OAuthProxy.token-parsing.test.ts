@@ -620,7 +620,7 @@ describe("OAuthProxy - Token Response Parsing", () => {
       try {
         await expect(proxy.exchangeRefreshToken(request)).rejects.toMatchObject(
           {
-            code: "invalid_grant",
+            code: "server_error",
             description: "Upstream returned HTTP 502 Bad Gateway",
             name: "OAuthProxyError",
             statusCode: 400,
@@ -631,6 +631,35 @@ describe("OAuthProxy - Token Response Parsing", () => {
         proxy.destroy();
       }
     });
+
+    it.each([
+      { code: "server_error", enableTokenSwap: true, status: 503 },
+      { code: "server_error", enableTokenSwap: false, status: 503 },
+      { code: "server_error", enableTokenSwap: true, status: 429 },
+      { code: "server_error", enableTokenSwap: false, status: 429 },
+      { code: "invalid_grant", enableTokenSwap: true, status: 400 },
+      { code: "invalid_grant", enableTokenSwap: false, status: 400 },
+    ])(
+      "answers a refresh with $code when the upstream sends HTTP $status and no error code (token swap: $enableTokenSwap)",
+      async ({ code, enableTokenSwap, status }) => {
+        const proxy = new OAuthProxy({ ...baseConfig, enableTokenSwap });
+        const request = await issueRefreshRequest(proxy, "refresh-token");
+        const upstream = vi
+          .spyOn(globalThis, "fetch")
+          .mockImplementation(async () =>
+            Response.json({ message: "Try again later" }, { status }),
+          );
+
+        try {
+          await expect(
+            proxy.exchangeRefreshToken(request),
+          ).rejects.toMatchObject({ code, name: "OAuthProxyError" });
+        } finally {
+          upstream.mockRestore();
+          proxy.destroy();
+        }
+      },
+    );
 
     it("should still parse JSON error bodies from upstream when available", async () => {
       const proxy = new OAuthProxy({
