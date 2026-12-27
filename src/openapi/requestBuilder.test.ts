@@ -289,6 +289,54 @@ test.each([
   },
 );
 
+test.each([
+  {
+    expected: "https://api.example.com/v1/?Action=DescribeUsers",
+    label: "alone",
+    path: "/?Action=DescribeUsers",
+    server: "https://api.example.com/v1",
+  },
+  {
+    args: { limit: 5 },
+    expected: "https://api.example.com/v1/?Action=DescribeUsers&limit=5",
+    label: "before a query parameter",
+    path: "/?Action=DescribeUsers",
+    server: "https://api.example.com/v1",
+  },
+  {
+    args: { limit: 5 },
+    expected: "https://api.example.com/v1/?key=1&Action=DescribeUsers&limit=5",
+    label: "after a server query",
+    path: "/?Action=DescribeUsers",
+    server: "https://api.example.com/v1?key=1",
+  },
+  {
+    args: { kind: "a&b" },
+    expected: "https://api.example.com/v1/pets?kind=a%26b",
+    label: "with a path parameter in it",
+    path: "/pets?kind={kind}#list",
+    server: "https://api.example.com/v1",
+  },
+])(
+  "keeps a query in the operation path, $label",
+  async ({ args = {}, expected, path, server }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("ok"));
+
+    await executeRequest({
+      args,
+      fetchImpl,
+      parameterMap: {
+        kind: { in: "path", name: "kind" },
+        limit: { in: "query", name: "limit" },
+      },
+      route: route({ path }),
+      servers: [{ url: server }],
+    });
+
+    expect(fetchImpl.mock.calls[0][0]).toBe(expected);
+  },
+);
+
 function route(overrides: Partial<HttpRoute>): HttpRoute {
   return {
     deprecated: false,
