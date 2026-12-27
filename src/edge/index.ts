@@ -499,7 +499,21 @@ export class EdgeFastMCP {
       return new Response(null, { status: 202 });
     }
 
-    const payloads: JSONRPCMessage[] = isBatch ? responses : [responses[0]];
+    // Encode each reply once. A non-JSON tool result must not discard
+    // successful replies from the same batch.
+    const payloads = responses.map((response) => {
+      try {
+        return JSON.stringify(response);
+      } catch {
+        return JSON.stringify(
+          this.#rpcError(
+            "id" in response ? (response.id ?? null) : null,
+            ErrorCode.InternalError,
+            "Failed to serialize response",
+          ),
+        );
+      }
+    });
 
     // A client that accepts only text/event-stream is entitled to a stream,
     // and may reject a JSON body outright. The transport answers it as an SSE
@@ -507,9 +521,7 @@ export class EdgeFastMCP {
     // ignore the Accept header.
     if (!listsMediaType(acceptHeader, "application/json")) {
       return new Response(
-        payloads
-          .map((payload) => `data: ${JSON.stringify(payload)}\n\n`)
-          .join(""),
+        payloads.map((payload) => `data: ${payload}\n\n`).join(""),
         {
           headers: {
             "Cache-Control": "no-cache, no-transform",
@@ -521,7 +533,7 @@ export class EdgeFastMCP {
       );
     }
 
-    const responseBody = JSON.stringify(isBatch ? responses : responses[0]);
+    const responseBody = isBatch ? `[${payloads.join(",")}]` : payloads[0];
 
     return new Response(responseBody, {
       headers: {
