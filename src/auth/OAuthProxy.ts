@@ -143,20 +143,25 @@ export class OAuthProxy {
   private tokenStorage: TokenStorage;
 
   constructor(config: OAuthProxyConfig) {
+    // Spreading an unset option over its default would drop the default, and
+    // turn consent or token swap off for a caller that only meant to pass an
+    // option along.
+    const givenOptions = Object.fromEntries(
+      Object.entries(config).filter(([, value]) => value != null),
+    ) as unknown as OAuthProxyConfig;
+
     this.config = {
       allowPlainPkce: true,
       authorizationCodeTtl: DEFAULT_AUTHORIZATION_CODE_TTL,
       authorizationResponseIss: true,
+      consentRequired: true,
       enableCimd: false,
       enableTokenSwap: true, // Enabled by default for security
       redirectPath: "/oauth/callback",
       transactionTtl: DEFAULT_TRANSACTION_TTL,
       upstreamRequestTimeoutMs: DEFAULT_UPSTREAM_REQUEST_TIMEOUT_MS,
       upstreamTokenEndpointAuthMethod: "client_secret_basic",
-      ...config,
-      // Spreading an explicit `undefined` over the default would turn consent
-      // off for a caller that only meant to pass an option along.
-      consentRequired: config.consentRequired ?? true,
+      ...givenOptions,
     };
 
     // Set up token storage with encryption by default (matches Python's secure defaults)
