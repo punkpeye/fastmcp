@@ -55,12 +55,38 @@ export const buildDevConfig = (file: string): string =>
   );
 
 /**
+ * Rewrite JSON tool arguments so that they reach mcp-cli intact on Windows.
+ *
+ * There, npx is a batch file. It hands its arguments on through `%*`, so
+ * cmd.exe reads them twice, and the quotes in JSON leave characters such as `&`
+ * exposed the second time. It also cuts the command off at a line break. Both
+ * can be avoided within JSON itself: the characters are only valid inside
+ * strings, where a \u escape means the same, and line breaks only between
+ * tokens. Anything else is left for mcp-cli to report as invalid.
+ */
+const escapeToolArgs = (toolArgs: string): string => {
+  try {
+    JSON.parse(toolArgs);
+  } catch {
+    return toolArgs;
+  }
+
+  return toolArgs
+    .replace(/[\r\n]+/g, " ")
+    .replace(
+      /[&<>^|]/g,
+      (character) => `\\u00${character.charCodeAt(0).toString(16)}`,
+    );
+};
+
+/**
  * Build the argv that the dev command runs.
  *
  * This is an argv array rather than a shell string so that nothing has to be
- * quoted: file paths, tool names and JSON `--args` are passed to the child
- * process verbatim. Quoting through a shell would be wrong on Windows, where
- * cmd.exe treats single quotes as literal characters rather than as quoting.
+ * quoted: file paths and tool names are passed to the child process verbatim,
+ * and JSON `--args` with the same meaning (see `escapeToolArgs`). Quoting
+ * through a shell would be wrong on Windows, where cmd.exe treats single quotes
+ * as literal characters rather than as quoting.
  *
  * - Without `tool`: launches the interactive @wong2/mcp-cli inspector
  *   against an inline `npx tsx <file>` server (existing behaviour).
@@ -88,7 +114,7 @@ export const buildDevCommand = (
       configPath,
       "call-tool",
       `${DEV_SERVER_NAME}:${tool}`,
-      ...(toolArgs === undefined ? [] : ["--args", toolArgs]),
+      ...(toolArgs === undefined ? [] : ["--args", escapeToolArgs(toolArgs)]),
     ];
   }
 
