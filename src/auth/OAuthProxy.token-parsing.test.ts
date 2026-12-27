@@ -519,6 +519,61 @@ describe("OAuthProxy - Token Response Parsing", () => {
     }
   });
 
+  // Twitch answers with a list where RFC 6749 has a space-delimited string.
+  it("signs in and refreshes when the upstream sends scope as an array", async () => {
+    const proxy = new OAuthProxy(baseConfig);
+    const { dcr, pkce, redirectUri, transaction } =
+      await registerTransaction(proxy);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () =>
+        Response.json({
+          access_token: "upstream-access-token",
+          expires_in: 14124,
+          refresh_token: "upstream-refresh-token",
+          scope: ["chat:edit", "chat:read"],
+          token_type: "bearer",
+        }),
+      );
+    const credentials = {
+      client_id: dcr.client_id,
+      client_secret: dcr.client_secret,
+    };
+
+    try {
+      const callback = await proxy.handleCallback(
+        new Request(
+          `https://proxy.example.com/oauth/callback?code=upstream-code&state=${transaction.id}`,
+        ),
+      );
+      const location = new URL(callback.headers.get("Location")!);
+      expect(location.searchParams.get("error")).toBeNull();
+
+      const tokens = await proxy.exchangeAuthorizationCode({
+        ...credentials,
+        code: location.searchParams.get("code")!,
+        code_verifier: pkce.verifier,
+        grant_type: "authorization_code",
+        redirect_uri: redirectUri,
+      });
+      const refreshed = await proxy.exchangeRefreshToken({
+        ...credentials,
+        grant_type: "refresh_token",
+        refresh_token: tokens.refresh_token!,
+      });
+
+      for (const { access_token, scope } of [tokens, refreshed]) {
+        expect(scope).toBe("chat:edit chat:read");
+        expect(await proxy.loadUpstreamTokens(access_token)).toMatchObject({
+          scope: ["chat:edit", "chat:read"],
+        });
+      }
+    } finally {
+      fetchSpy.mockRestore();
+      proxy.destroy();
+    }
+  });
+
   describe("upstream error response handling", () => {
     it.each([
       "authorization-code exchange",
