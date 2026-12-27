@@ -105,7 +105,9 @@ The response is checked against the advertised schema _before_ being returned as
 
 A JavaScript number holds integers exactly only up to 2^53. When a JSON response has an integer that would be rounded, such as a 64-bit ID, the text of a tool result or resource is the response body as the API sent it rather than a reformatted copy, so read such values from the text: `structuredContent` holds the rounded number.
 
-Properties marked `writeOnly: true` are not required in responses, including nested objects, component schemas, and an `allOf` branch that carries the annotation. Their request-side requirements remain unchanged; `readOnly` properties remain required in responses when the schema declares them so. A `required` name is dropped the same way when the property itself lives in an `allOf` branch or a `$ref`, not beside that list. A `oneOf` or `anyOf` branch does not mark the whole property.
+Properties marked `writeOnly: true` are not required in responses, including nested objects, component schemas, and an `allOf` branch that carries the annotation. Their request-side requirements remain unchanged; `readOnly` properties remain required in responses when the schema declares them so. A `required` name is dropped the same way when the property itself lives in an `allOf` branch or a `$ref`, not beside that list. A `oneOf` or `anyOf` branch does not mark the whole property, unless the only other branch is `null`.
+
+In OpenAPI 3.0, `nullable: true` on a property or array item next to `$ref`, `allOf`, `anyOf` or `oneOf` also accepts `null`, in requests and responses. Some generators write a nullable reference this way.
 
 An operation whose response schema is unusually large (more than 50 transitively-referenced component schemas — real for some "core" resource objects in large APIs) doesn't get `outputSchema` wired at all, both to keep `tools/list` fast and because a schema that large has limited practical value as structured output anyway.
 

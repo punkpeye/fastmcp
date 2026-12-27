@@ -2845,3 +2845,48 @@ test("a response schema `$ref` with sibling `required` still drops a `writeOnly`
     type: "object",
   });
 });
+
+test("a nullable reference keeps the `readOnly` of its component", () => {
+  const { flatSchema } = buildFlatSchema(
+    route({
+      method: "post",
+      requestBody: {
+        content: {
+          "application/json": { schema: { $ref: "#/components/schemas/Pet" } },
+        },
+        required: true,
+      },
+    }),
+    buildSharedDefs({
+      components: {
+        schemas: {
+          DeletedAt: { readOnly: true, type: "string" },
+          Pet: {
+            properties: {
+              deletedAt: {
+                allOf: [{ $ref: "#/components/schemas/DeletedAt" }],
+                nullable: true,
+              },
+              name: { type: "string" },
+            },
+            required: ["deletedAt", "name"],
+            type: "object",
+          },
+        },
+      },
+      info: { title: "Pets API" },
+      openapi: "3.0.3",
+    }),
+  );
+
+  expect((flatSchema.$defs as Record<string, unknown>).Pet).toEqual({
+    properties: {
+      deletedAt: {
+        anyOf: [{ allOf: [{ $ref: "#/$defs/DeletedAt" }] }, { type: "null" }],
+      },
+      name: { type: "string" },
+    },
+    required: ["name"],
+    type: "object",
+  });
+});
