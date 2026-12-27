@@ -1640,16 +1640,38 @@ test.each([
   },
 );
 
-test("keeps extra fields declared by unevaluatedProperties on a JSON request body", async () => {
+test.each([
+  {
+    cases: [
+      { body: { name: "lamp", "x-color": "blue" }, valid: true },
+      { body: { color: "blue", name: "lamp" }, valid: false },
+    ],
+    rules: { propertyNames: { pattern: "^(name|x-[a-z]+)$" } },
+  },
+  {
+    cases: [
+      { body: {}, valid: true },
+      { body: { name: "lamp" }, valid: false },
+    ],
+    rules: { propertyNames: false },
+  },
+  {
+    cases: [
+      { body: { name: "lamp", sku: "a1" }, valid: true },
+      { body: { name: "lamp" }, valid: true },
+      { body: { name: "lamp", sku: 1 }, valid: false },
+    ],
+    rules: { required: ["name"], unevaluatedProperties: { type: "string" } },
+  },
+])("preserves $rules on a JSON request body", async ({ cases, rules }) => {
   const spec = structuredClone(WIDGETS_SPEC);
   spec.openapi = "3.1.0";
   const media: { schema: Record<string, unknown> } =
     spec.paths["/widgets"].post.requestBody.content["application/json"];
   media.schema = {
+    ...rules,
     properties: { name: { type: "string" } },
-    required: ["name"],
     type: "object",
-    unevaluatedProperties: { type: "string" },
   };
 
   const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
@@ -1658,11 +1680,7 @@ test("keeps extra fields declared by unevaluatedProperties on a JSON request bod
   try {
     const { tools } = await client.listTools();
     const advertised = jsonSchemaAdapter(tools[0].inputSchema)["~standard"];
-    for (const { body, valid } of [
-      { body: { name: "lamp", sku: "a1" }, valid: true },
-      { body: { name: "lamp" }, valid: true },
-      { body: { name: "lamp", sku: 1 }, valid: false },
-    ]) {
+    for (const { body, valid } of cases) {
       fetchImpl.mockClear();
       const validation = await advertised.validate({ body });
       const result = await client.callTool({
@@ -1690,16 +1708,20 @@ test("keeps extra fields declared by unevaluatedProperties on a JSON request bod
   }
 });
 
-test("unevaluatedProperties false still flattens a JSON object", async () => {
+test.each([
+  { propertyNames: true },
+  { propertyNames: {} },
+  { unevaluatedProperties: false },
+])("still flattens a JSON object with %j", async (rules) => {
   const spec = structuredClone(WIDGETS_SPEC);
   spec.openapi = "3.1.0";
   const media: { schema: Record<string, unknown> } =
     spec.paths["/widgets"].post.requestBody.content["application/json"];
   media.schema = {
+    ...rules,
     properties: { name: { type: "string" } },
     required: ["name"],
     type: "object",
-    unevaluatedProperties: false,
   };
 
   const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
