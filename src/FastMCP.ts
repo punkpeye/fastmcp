@@ -6070,10 +6070,13 @@ export class FastMCP<
                   .writeHead(200, OAUTH_CREDENTIAL_RESPONSE_HEADERS)
                   .end(JSON.stringify(response));
               } catch (error) {
+                // Whatever is wrong with the request is thrown with a
+                // `toJSON`. Anything else, such as an upstream that cannot
+                // be reached, is not the client's doing.
                 const body = (
                   error as { toJSON?: () => unknown }
                 ).toJSON?.() || {
-                  error: "invalid_request",
+                  error: "server_error",
                 };
 
                 if ((body as { error?: unknown }).error === "invalid_client") {

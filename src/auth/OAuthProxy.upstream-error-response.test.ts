@@ -7,11 +7,9 @@
  * exists to read.
  *
  * The proxy has to pass that error through as the OAuth error it is,
- * otherwise the failure surfaces as a raw ZodError: `/oauth/callback` then
- * answers the browser with `{"error":"server_error"}` and `/oauth/token`
- * answers a client with `{"error":"invalid_request"}`, so the client is told
- * its own request was malformed when the authorization code it presented was
- * simply rejected upstream.
+ * otherwise the failure surfaces as a raw ZodError: `/oauth/callback` and
+ * `/oauth/token` then answer with a bare `{"error":"server_error"}`, so
+ * nothing says that the authorization code was simply rejected upstream.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { afterEach, describe, expect, it, vi } from "vitest";
