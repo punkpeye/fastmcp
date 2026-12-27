@@ -42,6 +42,7 @@ import {
 import { StandardSchemaV1 } from "@standard-schema/spec";
 import { type Context, Hono, type MiddlewareHandler } from "hono";
 import { matchedRoutes } from "hono/route";
+import parseURITemplate from "uri-templates";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 
@@ -52,6 +53,7 @@ import {
   zodInputSchema,
   zodOutputSchema,
 } from "../strictInputSchema.js";
+import { assertTemplateArguments, matchUriTemplate } from "../uriTemplate.js";
 import {
   listsMediaType,
   MAXIMUM_BATCH_SIZE,
@@ -124,12 +126,26 @@ export interface EdgePrompt {
  */
 export interface EdgeResource {
   description?: string;
-  load: () => Promise<
-    { blob?: string; mimeType?: string; text?: string } | string
-  >;
+  load: () => Promise<EdgeResourceResult>;
   mimeType?: string;
   name: string;
   uri: string;
+}
+
+/**
+ * Resource template definition for EdgeFastMCP: a family of resources whose
+ * URIs follow an RFC 6570 template, such as `docs://{section}/{page}`
+ */
+export interface EdgeResourceTemplate {
+  arguments?: Array<{ description?: string; name: string; required?: boolean }>;
+  description?: string;
+  /**
+   * Receives the values that the requested URI has for the template's variables.
+   */
+  load: (args: Record<string, string>) => Promise<EdgeResourceResult>;
+  mimeType?: string;
+  name: string;
+  uriTemplate: string;
 }
 
 /**
@@ -155,6 +171,10 @@ export interface EdgeTool<TParams = unknown, TOutput = never> {
   outputSchema?: StandardSchemaV1<unknown, TOutput> | z.ZodType<TOutput>;
   parameters?: StandardSchemaV1<TParams> | z.ZodType<TParams>;
 }
+
+type EdgeResourceResult =
+  | { blob?: string; mimeType?: string; text?: string }
+  | string;
 
 type EdgeToolResult = {
   _meta?: Record<string, unknown>;
@@ -204,6 +224,7 @@ export class EdgeFastMCP {
   #name: string;
   #prompts: EdgePrompt[] = [];
   #resources: EdgeResource[] = [];
+  #resourceTemplates: EdgeResourceTemplate[] = [];
   #tools: EdgeTool[] = [];
   #version: string;
 
@@ -232,6 +253,17 @@ export class EdgeFastMCP {
   addResource(resource: EdgeResource): this {
     this.#resources = this.#resources.filter((r) => r.uri !== resource.uri);
     this.#resources.push(resource);
+    return this;
+  }
+
+  /**
+   * Add a resource template to the server
+   */
+  addResourceTemplate(resourceTemplate: EdgeResourceTemplate): this {
+    this.#resourceTemplates = this.#resourceTemplates.filter(
+      (t) => t.name !== resourceTemplate.name,
+    );
+    this.#resourceTemplates.push(resourceTemplate);
     return this;
   }
 
@@ -364,6 +396,37 @@ export class EdgeFastMCP {
   }
 
   /**
+   * The resource at a URI, or else the first template that matches it
+   */
+  #findResource(
+    uri: string,
+  ): Pick<EdgeResource, "load" | "mimeType"> | undefined {
+    const resource = this.#resources.find((r) => r.uri === uri);
+    if (resource || typeof uri !== "string") {
+      return resource;
+    }
+
+    for (const template of this.#resourceTemplates) {
+      const args = matchUriTemplate(
+        parseURITemplate(template.uriTemplate),
+        uri,
+      );
+
+      if (args) {
+        return {
+          load: async () => {
+            assertTemplateArguments(template, args);
+            return template.load(args);
+          },
+          mimeType: template.mimeType,
+        };
+      }
+    }
+
+    return undefined;
+  }
+
+  /**
    * Handle initialize request
    */
   #handleInitialize(
@@ -386,7 +449,10 @@ export class EdgeFastMCP {
       result: {
         capabilities: {
           prompts: this.#prompts.length > 0 ? {} : undefined,
-          resources: this.#resources.length > 0 ? {} : undefined,
+          resources:
+            this.#resources.length > 0 || this.#resourceTemplates.length > 0
+              ? {}
+              : undefined,
           tools: this.#tools.length > 0 ? {} : undefined,
         },
         protocolVersion,
@@ -714,11 +780,7 @@ export class EdgeFastMCP {
           return this.#handleResourcesRead(id, params);
 
         case "resources/templates/list":
-          return {
-            id,
-            jsonrpc: "2.0",
-            result: { resourceTemplates: [] },
-          } as JSONRPCMessage;
+          return this.#handleResourceTemplatesList(id);
 
         case "tools/call":
           return this.#handleToolsCall(id, params);
@@ -859,7 +921,7 @@ export class EdgeFastMCP {
     params?: Record<string, unknown>,
   ): Promise<JSONRPCMessage> {
     const uri = params?.uri as string;
-    const resource = this.#resources.find((r) => r.uri === uri);
+    const resource = this.#findResource(uri);
 
     // SEP-2164: a missing resource is -32602 with the requested URI in `data`.
     if (!resource) {
@@ -898,6 +960,24 @@ export class EdgeFastMCP {
         `Resource load failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
+  }
+
+  /**
+   * Handle resources/templates/list request
+   */
+  #handleResourceTemplatesList(id: number | string): JSONRPCMessage {
+    return {
+      id,
+      jsonrpc: "2.0",
+      result: {
+        resourceTemplates: this.#resourceTemplates.map((t) => ({
+          description: t.description,
+          mimeType: t.mimeType,
+          name: t.name,
+          uriTemplate: t.uriTemplate,
+        })),
+      },
+    } as JSONRPCMessage;
   }
 
   /**

@@ -453,6 +453,19 @@ server.addTool({
 export default server;
 ```
 
+Resource templates work as they do in [`FastMCP`](#resource-templates), except that `EdgeFastMCP` has no argument completion:
+
+```ts
+server.addResourceTemplate({
+  uriTemplate: "docs://{section}/{page}",
+  name: "Documentation",
+  mimeType: "text/markdown",
+  load: async ({ section, page }) => {
+    return { text: `Example content of ${page} in ${section}` };
+  },
+});
+```
+
 ##### Edge Runtime Differences
 
 When running on edge runtimes:
