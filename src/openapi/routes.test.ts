@@ -251,6 +251,27 @@ describe("extractRoutes structural $ref chains", () => {
       { $ref: "#/components/__proto__/toString" },
     ]);
   });
+
+  test("does not throw URIError when a structural $ref pointer has malformed percent-encoding", () => {
+    const document = {
+      components: {},
+      openapi: "3.1.0",
+      paths: {
+        "/percent": {
+          get: {
+            operationId: "percentCheck",
+            parameters: [{ $ref: "#/components/parameters/100%" }],
+            responses: { "200": { description: "OK" } },
+          },
+        },
+      },
+    } as unknown as BundledOpenApiDocument;
+
+    const [route] = extractRoutes(document);
+    expect(route.parameters).toEqual([
+      { $ref: "#/components/parameters/100%" },
+    ]);
+  });
 });
 
 test("an operation header parameter overrides a path-level one whatever the casing", () => {

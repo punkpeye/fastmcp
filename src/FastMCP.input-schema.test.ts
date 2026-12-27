@@ -1347,3 +1347,16 @@ test.each([
     expect(schema.additionalProperties).toBe(false);
   },
 );
+
+test("does not throw URIError when an intersection references a schema id containing an unescaped percent sign", async () => {
+  const shared = z.object({ a: z.string() }).meta({ id: "100%" });
+  const schema = await listInputSchema(
+    z.object({
+      combined: z.intersection(shared, z.object({ b: z.string() })),
+    }),
+  );
+
+  expect(schema.additionalProperties).toBe(false);
+  expect(schema.properties?.combined).toBeDefined();
+  expect(acceptsArguments(schema, { combined: { a: "x", b: "y" } })).toBe(true);
+});
