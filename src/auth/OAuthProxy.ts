@@ -2110,7 +2110,10 @@ export class OAuthProxy {
     const isForm = response.ok
       ? type.includes(formType)
       : withoutOptionalWhitespace(type.split(";", 1)[0]) === formType;
-    if (!isForm) return response.json();
+    if (!isForm) {
+      const payload: unknown = await response.json();
+      return response.ok ? payload : withoutErrorObject(payload);
+    }
 
     const text = await response.text();
     const params = new URLSearchParams(text);
@@ -2118,7 +2121,7 @@ export class OAuthProxy {
     if (!response.ok) {
       // A provider can send JSON even when it declares a form.
       try {
-        return JSON.parse(text);
+        return withoutErrorObject(JSON.parse(text));
       } catch (cause) {
         if (!error) throw cause;
       }
@@ -2562,6 +2565,26 @@ export class OAuthProxy {
     }
   }
 }
+
+/**
+ * A provider may refuse a token request with the error object of its own API
+ * instead of an OAuth error, as Facebook does:
+ * `{"error":{"message":"…","type":"OAuthException","code":100}}`. Its message
+ * becomes the description, and no code is left, so the caller's own applies.
+ */
+const withoutErrorObject = (payload: unknown): unknown => {
+  const error = (payload as { error?: unknown } | null)?.error;
+
+  if (typeof error !== "object" || error === null) {
+    return payload;
+  }
+
+  const { message } = error as { message?: unknown };
+
+  return {
+    error_description: typeof message === "string" ? message : undefined,
+  };
+};
 
 /**
  * A client that holds no secret: one resolved from a Client ID Metadata
