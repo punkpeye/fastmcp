@@ -4439,6 +4439,8 @@ export class FastMCP<
   #honoApp = new Hono();
   #httpStreamServer: null | SSEServer = null;
   #logger: Logger;
+  /** The status that a handler set with `notFound()` answered a request with. */
+  #notFoundStatuses = new WeakMap<http.IncomingMessage, number>();
   #options: ServerOptions<T>;
   #prompts: InputPrompt<T>[] = [];
   /** The auth provider's base URL, when it supplied the OAuth config. */
@@ -4482,6 +4484,30 @@ export class FastMCP<
 
       return c.text("404 Not Found", 404);
     });
+
+    // The built-in endpoints come before a handler the app sets, whatever it
+    // answers. Its status tells its response from one that middleware put in
+    // its place, such as a 401.
+    const { notFound } = this.#honoApp;
+    this.#honoApp.notFound = (handler) =>
+      notFound((c) => {
+        const { incoming } = (c.env ?? {}) as {
+          incoming?: http.IncomingMessage;
+        };
+        const record = (response: Response) => {
+          if (incoming) {
+            // Hono also takes a handler that sets `c.res` and returns nothing.
+            this.#notFoundStatuses.set(incoming, (response ?? c.res).status);
+          }
+
+          return response;
+        };
+        const response = handler(c);
+
+        return response instanceof Promise
+          ? response.then(record)
+          : record(response);
+      });
 
     // If auth provider is specified, use it to configure authenticate and oauth
     if (options.auth) {
@@ -5535,8 +5561,8 @@ export class FastMCP<
 
     const url = new URL(req.url || "", `http://${urlHost(host)}`);
     const basePathRelativePath = stripBasePath(url.pathname, basePath);
-    // A 404 the app chose to send, used if no endpoint below answers.
-    let routeNotFound: Response | undefined;
+    // A response the app chose to send if no endpoint below answers.
+    let fallbackResponse: Response | undefined;
 
     // Try Hono routes first - users may have added routes via getApp()
     try {
@@ -5549,7 +5575,24 @@ export class FastMCP<
         outgoing: res,
       });
 
-      if (honoResponse.status !== 404) {
+      const [matched] = this.#honoApp.router.match(
+        webRequest.method === "HEAD" ? "GET" : webRequest.method,
+        this.#honoApp.getPath(webRequest),
+      );
+      // Middleware matches any path, so matching it alone does not count.
+      const isRouted = matched.some(([[handler]]) => isRouteHandler(handler));
+
+      // The endpoints below cannot answer once the handler has written to the
+      // Node response or started to read the request body, or the client has
+      // gone.
+      const isNotFoundHandlerResponse =
+        !isRouted &&
+        honoResponse.status === this.#notFoundStatuses.get(req) &&
+        !res.headersSent &&
+        !res.destroyed &&
+        req.readableFlowing === null;
+
+      if (honoResponse.status !== 404 && !isNotFoundHandlerResponse) {
         await this.#writeRouteResponse(res, honoResponse);
         return;
       }
@@ -5557,18 +5600,15 @@ export class FastMCP<
       // A route that answers 404 itself (say, for an unknown id) keeps its
       // response, but the endpoints below get the request first, so a
       // catch-all route cannot hide /health. The same goes for a 404 from
-      // middleware or from a handler set with `notFound()`. Middleware matches
-      // any path, so matching it alone does not count.
-      const [matched] = this.#honoApp.router.match(
-        webRequest.method === "HEAD" ? "GET" : webRequest.method,
-        this.#honoApp.getPath(webRequest),
-      );
-
+      // middleware, and for any response of a handler set with `notFound()`.
       if (
+        honoResponse.status !== 404 ||
         !this.#unmatchedRequests.has(req) ||
-        matched.some(([[handler]]) => isRouteHandler(handler))
+        isRouted
       ) {
-        routeNotFound = honoResponse;
+        fallbackResponse = honoResponse;
+        // Release a body that is not sent because an endpoint answered.
+        res.once("close", () => void cancelResponseBody(honoResponse));
       }
     } catch (error) {
       // A streaming custom route may fail after its first chunk has committed
@@ -6100,10 +6140,10 @@ export class FastMCP<
       }
     }
 
-    // No endpoint above answered: send the app's own 404.
-    if (routeNotFound) {
+    // No endpoint above answered: send the app's own response.
+    if (fallbackResponse) {
       try {
-        await this.#writeRouteResponse(res, routeNotFound);
+        await this.#writeRouteResponse(res, fallbackResponse);
       } catch (error) {
         if (!res.headersSent) {
           throw error;
