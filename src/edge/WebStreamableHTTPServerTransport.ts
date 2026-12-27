@@ -788,6 +788,27 @@ export class WebStreamableHTTPServerTransport implements Transport {
     const requestIds = messages
       .filter((msg) => isJSONRPCRequest(msg))
       .map((msg) => msg.id);
+
+    // Reject duplicate request IDs within a single batch or colliding with an
+    // already in-flight request before mutating routing state.
+    const seenRequestIds = new Set<RequestId>();
+    for (const id of requestIds) {
+      if (seenRequestIds.has(id)) {
+        return this.createErrorResponse(
+          400,
+          -32600,
+          "Invalid Request: Duplicate request ID in batch",
+        );
+      }
+      if (this._requestToStreamMapping.has(id)) {
+        return this.createErrorResponse(
+          400,
+          -32600,
+          "Invalid Request: Duplicate in-flight request ID",
+        );
+      }
+      seenRequestIds.add(id);
+    }
     // A client that listed only `application/json` said it cannot take a
     // stream, so answering one would hand it a body it never accepted. The
     // stream is still the default: with both listed, or when
