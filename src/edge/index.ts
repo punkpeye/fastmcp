@@ -52,6 +52,7 @@ import {
   zodInputSchema,
   zodOutputSchema,
 } from "../strictInputSchema.js";
+import { withUnicodePatterns } from "../unicodePatterns.js";
 import {
   listsMediaType,
   MAXIMUM_BATCH_SIZE,
@@ -1083,9 +1084,11 @@ export class EdgeFastMCP {
     try {
       if (schema["~standard"].vendor === "zod") {
         return objectRootSchema(
-          "_zod" in schema
-            ? zodOutputSchema(schema as z.ZodType, "draft-7")
-            : zod3OutputSchema(schema),
+          withUnicodePatterns(
+            "_zod" in schema
+              ? zodOutputSchema(schema as z.ZodType, "draft-7")
+              : zod3OutputSchema(schema),
+          ),
         );
       }
       const standard = schema["~standard"] as {
@@ -1095,7 +1098,9 @@ export class EdgeFastMCP {
       } & StandardSchemaV1.Props;
       if (standard.jsonSchema) {
         return objectRootSchema(
-          standard.jsonSchema.output({ target: "draft-07" }),
+          withUnicodePatterns(
+            standard.jsonSchema.output({ target: "draft-07" }),
+          ),
         );
       }
     } catch (error) {

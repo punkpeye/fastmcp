@@ -754,6 +754,8 @@ server.addTool({
 
 When `outputSchema` is provided, FastMCP validates `structuredContent` before sending the tool result. Invalid structured output is returned to the client as a tool error instead of silently violating the advertised schema.
 
+Clients compile the regular expressions of an output schema with JavaScript's `u` flag. FastMCP removes the escapes that this flag rejects, such as `\:`, from the schema it advertises. An expression that is still not valid is left out there. The tool's own validation does not change.
+
 `EdgeFastMCP` tools accept `outputSchema` too.
 
 #### Tool Authorization
