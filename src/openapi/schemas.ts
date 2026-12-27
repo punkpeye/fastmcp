@@ -532,7 +532,7 @@ export function resolveComponentRef(
 
   while (typeof ref === "string") {
     const name = componentSchemaName(ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = name === undefined ? undefined : lookupDef(sharedDefs, name);
 
     if (name === undefined || target === undefined || seen.has(name)) {
       break;
@@ -633,7 +633,7 @@ function declaresAnnotation(
 
   if (typeof schema.$ref === "string") {
     const name = componentSchemaName(schema.$ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = name === undefined ? undefined : lookupDef(sharedDefs, name);
 
     if (name !== undefined && target !== undefined && !seen.has(name)) {
       seen.add(name);
@@ -881,7 +881,7 @@ function filterReferencedDefs(
         const [first = ""] = value.slice("#/$defs/".length).split("/");
         const name = first.replaceAll("~1", "/").replaceAll("~0", "~");
 
-        if (allDefs[name] && !referenced.has(name)) {
+        if (lookupDef(allDefs, name) && !referenced.has(name)) {
           referenced.add(name);
           stack.push(allDefs[name]);
         }
@@ -995,7 +995,7 @@ function isAdvertisedObject(
 
   if (typeof schema.$ref === "string") {
     const name = componentSchemaName(schema.$ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = name === undefined ? undefined : lookupDef(sharedDefs, name);
 
     if (name === undefined || target === undefined || seen.has(name)) {
       return false;
@@ -1074,6 +1074,18 @@ function isUnicodePattern(pattern: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * The definition called `name`, ignoring what the map inherits from
+ * `Object.prototype`: a `$ref` to a component the document does not declare
+ * may still be spelled `toString` or `__proto__`.
+ */
+function lookupDef(
+  defs: Record<string, OpenApiSchema> | undefined,
+  name: string,
+): OpenApiSchema | undefined {
+  return defs && Object.hasOwn(defs, name) ? defs[name] : undefined;
 }
 
 function mediaTypeEssence(value: string): string {
@@ -1368,7 +1380,8 @@ function requiredNameHasAnnotation(
 
   if (typeof schema.$ref === "string") {
     const refName = componentSchemaName(schema.$ref);
-    const target = refName === undefined ? undefined : sharedDefs?.[refName];
+    const target =
+      refName === undefined ? undefined : lookupDef(sharedDefs, refName);
 
     if (refName !== undefined && target !== undefined && !seen.has(refName)) {
       seen.add(refName);
@@ -1422,7 +1435,7 @@ function resolveOutputSchema(
     Object.keys(current).length === 1
   ) {
     const name = componentSchemaName(current.$ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = name === undefined ? undefined : lookupDef(sharedDefs, name);
 
     if (name === undefined || target === undefined || seen.has(name)) {
       break;
