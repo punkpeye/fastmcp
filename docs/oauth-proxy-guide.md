@@ -391,7 +391,9 @@ Documents are fetched over HTTPS with no redirects followed, a 5s timeout and a
 refused (a layer against SSRF, though not a defence against DNS rebinding —
 keep the proxy's egress restricted if that matters to you). A resolved document
 is cached for 15 minutes and then re-read, so a client that rotates its
-redirect URIs is picked up without a restart.
+redirect URIs is picked up without a restart. If it cannot be fetched because
+of a network error, a timeout or a 408, 429 or 5xx answer, the client gets
+`server_error` and keeps its tokens, not `invalid_client`.
 
 When enabled, `/.well-known/oauth-authorization-server` advertises
 `client_id_metadata_document_supported: true`.

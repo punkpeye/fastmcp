@@ -2321,7 +2321,9 @@ export class OAuthProxy {
    * `expiresAt` the resolver stamped on it, so the store drops it once it
    * lapses and the next call re-fetches the document. Every lookup goes
    * through here, so a lapse always means "re-resolve", never "unknown
-   * client" mid-flow.
+   * client" mid-flow. A document that cannot be read for now is
+   * `server_error`, as for an upstream timeout: `invalid_client` would make the
+   * client drop its tokens.
    */
   private async resolveClient(
     clientId: string,
@@ -2338,7 +2340,12 @@ export class OAuthProxy {
       clientId,
       requestedRedirectUri,
       (uri) => this.validateRedirectUri(uri),
-    );
+    ).catch(() => {
+      throw new OAuthProxyError(
+        "server_error",
+        "Client metadata document could not be fetched",
+      );
+    });
 
     if (resolved) {
       await this.stateStore.saveRegisteredClient(resolved);

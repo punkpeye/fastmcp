@@ -101,6 +101,7 @@ function upstreamTokenResponse(): Response {
     accessToken: "UP_ACCESS_TOKEN",
     expiresIn: 3600,
     issuedAt: new Date(),
+    refreshToken: "UP_REFRESH_TOKEN",
     scope: ["read"],
     tokenType: "Bearer",
   };
@@ -108,6 +109,7 @@ function upstreamTokenResponse(): Response {
     JSON.stringify({
       access_token: upstream.accessToken,
       expires_in: upstream.expiresIn,
+      refresh_token: upstream.refreshToken,
       scope: upstream.scope.join(" "),
       token_type: upstream.tokenType,
     }),
@@ -317,6 +319,66 @@ describe("OAuthProxy CIMD support", () => {
       vi.useRealTimers();
     }
   });
+
+  it.each<[string, () => Response]>([
+    [
+      "cannot be reached",
+      () => {
+        throw new TypeError("fetch failed");
+      },
+    ],
+    ["answers 503", () => new Response(null, { status: 503 })],
+  ])(
+    "does not refuse a refreshing client while its metadata host %s",
+    async (_, failure) => {
+      vi.useFakeTimers();
+
+      try {
+        const proxy = new OAuthProxy({ ...baseConfig, enableCimd: true });
+        let respond = clientMetadataResponse as () => Response;
+        mockFetchRouting(() => respond());
+
+        const authResp = await proxy.authorize(buildAuthParams());
+        const state = new URL(
+          authResp.headers.get("Location")!,
+        ).searchParams.get("state")!;
+        const cbResp = await proxy.handleCallback(
+          new Request(
+            `${baseConfig.baseUrl}${baseConfig.redirectPath}?code=UP_CODE&state=${state}`,
+          ),
+        );
+        const tokens = await proxy.exchangeAuthorizationCode({
+          client_id: CLIENT_METADATA_URL,
+          code: new URL(cbResp.headers.get("Location")!).searchParams.get(
+            "code",
+          )!,
+          code_verifier: PKCE.verifier,
+          grant_type: "authorization_code",
+          redirect_uri: REDIRECT_URI,
+        });
+        const refresh = () =>
+          proxy.exchangeRefreshToken({
+            client_id: CLIENT_METADATA_URL,
+            grant_type: "refresh_token",
+            refresh_token: tokens.refresh_token!,
+          });
+
+        vi.advanceTimersByTime(16 * 60 * 1000);
+        respond = failure;
+        await expect(refresh()).rejects.toMatchObject({ code: "server_error" });
+
+        // The same refresh token works once the host is back.
+        respond = clientMetadataResponse;
+        await expect(refresh()).resolves.toMatchObject({
+          access_token: "UP_ACCESS_TOKEN",
+        });
+
+        proxy.destroy();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("refuses to issue a code to a CIMD client that sent no code_challenge", async () => {
     const proxy = new OAuthProxy({ ...baseConfig, enableCimd: true });

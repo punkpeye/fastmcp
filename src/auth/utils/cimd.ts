@@ -31,9 +31,10 @@ const CIMD_MAX_RESPONSE_BYTES = 65536;
  * `client_id` in their existing client registry first and only call this on
  * a miss.
  *
- * Never throws — anything that isn't a valid, fetchable, self-consistent
- * CIMD document resolves to `null` so callers can fall through to the
- * ordinary "Unknown client_id" error.
+ * Anything that isn't a valid, self-consistent CIMD document resolves to
+ * `null` so callers can fall through to the ordinary "Unknown client_id"
+ * error. Throws when the document could not be read for now: that says
+ * nothing about the client, which would drop its tokens on `invalid_client`.
  *
  * @param clientId The `client_id` presented by the client.
  * @param requestedRedirectUri The `redirect_uri` from the current request,
@@ -80,19 +81,20 @@ export async function resolveCimdClient(
     return null;
   }
 
-  let response: Response;
-
-  try {
-    response = await fetch(clientId, {
-      redirect: "error",
-      signal: AbortSignal.timeout(CIMD_FETCH_TIMEOUT_MS),
-    });
-  } catch {
-    return null;
-  }
+  const response = await fetch(clientId, {
+    // Not followed: a redirect is refused below as any other non-2xx answer.
+    // "error" would make it look like a network failure.
+    redirect: "manual",
+    signal: AbortSignal.timeout(CIMD_FETCH_TIMEOUT_MS),
+  });
 
   if (!response.ok) {
     await cancelResponseBody(response);
+    if (response.status >= 500 || [408, 429].includes(response.status)) {
+      throw new Error(
+        `Client metadata request failed with HTTP ${response.status}`,
+      );
+    }
     return null;
   }
 
@@ -345,7 +347,8 @@ function optionalString(value: unknown): string | undefined {
 /**
  * Reads a fetch `Response` body up to `CIMD_MAX_RESPONSE_BYTES`, aborting
  * the stream (rather than buffering it fully first) once the cap is
- * exceeded. Returns `null` on any error or if the cap is hit.
+ * exceeded. Returns `null` if there is no body or the cap is hit, and throws
+ * if reading fails.
  */
 async function readBoundedText(response: Response): Promise<null | string> {
   const contentLength = response.headers.get("content-length");
@@ -364,25 +367,21 @@ async function readBoundedText(response: Response): Promise<null | string> {
   const chunks: Uint8Array[] = [];
   let totalBytes = 0;
 
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
+  for (;;) {
+    const { done, value } = await reader.read();
 
-      if (done) {
-        break;
-      }
-
-      totalBytes += value.byteLength;
-
-      if (totalBytes > CIMD_MAX_RESPONSE_BYTES) {
-        await reader.cancel();
-        return null;
-      }
-
-      chunks.push(value);
+    if (done) {
+      break;
     }
-  } catch {
-    return null;
+
+    totalBytes += value.byteLength;
+
+    if (totalBytes > CIMD_MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+
+    chunks.push(value);
   }
 
   return Buffer.concat(chunks).toString("utf-8");
