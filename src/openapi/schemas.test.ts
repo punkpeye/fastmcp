@@ -2845,3 +2845,96 @@ test("a response schema `$ref` with sibling `required` still drops a `writeOnly`
     type: "object",
   });
 });
+
+test.each(["toString", "constructor", "hasOwnProperty", "__proto__"])(
+  "ignores inherited Object.prototype key %s as a `$ref` target",
+  (name) => {
+    // Regression test for #760
+    const sharedDefs = buildSharedDefs({
+      components: { schemas: { Pet: { type: "object" } } },
+    } as BundledOpenApiDocument);
+    const refSchema: OpenApiSchema = { $ref: `#/components/schemas/${name}` };
+
+    expect(resolveComponentRef(refSchema, sharedDefs)).toBe(refSchema);
+
+    const { flatSchema } = buildFlatSchema(
+      route({
+        requestBody: {
+          content: {
+            "application/json": {
+              schema: {
+                properties: {
+                  item: refSchema,
+                },
+                required: ["item"],
+                type: "object",
+              },
+            },
+          },
+          required: true,
+        },
+      }),
+      sharedDefs,
+    );
+
+    expect(flatSchema.$defs).toBeUndefined();
+    expect(flatSchema.required).toEqual(["item"]);
+
+    expect(
+      buildOutputSchema(
+        route({
+          responses: {
+            "200": {
+              content: {
+                "application/json": {
+                  schema: {
+                    $ref: `#/components/schemas/${name}`,
+                    required: ["field"],
+                  },
+                },
+              },
+            },
+          },
+        }),
+        sharedDefs,
+      ),
+    ).toBeUndefined();
+  },
+);
+
+test("still resolves an own-property component schema named `__proto__`", () => {
+  const protoSchema: OpenApiSchema = {
+    properties: { value: { type: "string" } },
+    type: "object",
+  };
+  const sharedDefs = buildSharedDefs({
+    components: {
+      schemas: JSON.parse(JSON.stringify({ ["__proto__"]: protoSchema })),
+    },
+  } as BundledOpenApiDocument);
+  const refSchema: OpenApiSchema = { $ref: "#/components/schemas/__proto__" };
+
+  expect(resolveComponentRef(refSchema, sharedDefs)).toEqual(protoSchema);
+
+  const { flatSchema } = buildFlatSchema(
+    route({
+      requestBody: {
+        content: {
+          "application/json": {
+            schema: {
+              properties: { item: refSchema },
+              type: "object",
+            },
+          },
+        },
+        required: true,
+      },
+    }),
+    sharedDefs,
+  );
+
+  expect(Object.hasOwn(flatSchema.$defs!, "__proto__")).toBe(true);
+  expect(
+    (flatSchema.$defs as Record<string, OpenApiSchema>)["__proto__"],
+  ).toEqual(protoSchema);
+});
