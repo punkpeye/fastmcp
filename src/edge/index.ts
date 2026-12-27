@@ -67,6 +67,30 @@ export type {
 } from "./WebStreamableHTTPServerTransport.js";
 
 /**
+ * What the runtime passed along with the request, given to `execute` of a tool
+ * and `load` of a prompt or resource.
+ */
+export interface EdgeContext<TEnv = unknown> {
+  /**
+   * The runtime's bindings. On Cloudflare Workers these are the KV namespaces,
+   * D1 databases, R2 buckets, variables and secrets of the Worker.
+   */
+  env: TEnv;
+  /**
+   * The runtime's execution context, for work that outlives the response.
+   * Undefined where the runtime has none.
+   */
+  executionContext: EdgeExecutionContext | undefined;
+}
+
+/**
+ * The part of an edge runtime's execution context that tools can use
+ */
+export interface EdgeExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+}
+
+/**
  * Options for EdgeFastMCP
  */
 export interface EdgeFastMCPOptions {
@@ -103,10 +127,13 @@ export interface EdgeLogger {
 /**
  * Prompt definition for EdgeFastMCP
  */
-export interface EdgePrompt {
+export interface EdgePrompt<TEnv = unknown> {
   arguments?: Array<{ description?: string; name: string; required?: boolean }>;
   description?: string;
-  load: (args: Record<string, string>) => Promise<
+  load: (
+    args: Record<string, string>,
+    context: EdgeContext<TEnv>,
+  ) => Promise<
     | {
         _meta?: Record<string, unknown>;
         messages: Array<{
@@ -122,11 +149,11 @@ export interface EdgePrompt {
 /**
  * Resource definition for EdgeFastMCP
  */
-export interface EdgeResource {
+export interface EdgeResource<TEnv = unknown> {
   description?: string;
-  load: () => Promise<
-    { blob?: string; mimeType?: string; text?: string } | string
-  >;
+  load: (
+    context: EdgeContext<TEnv>,
+  ) => Promise<{ blob?: string; mimeType?: string; text?: string } | string>;
   mimeType?: string;
   name: string;
   uri: string;
@@ -135,7 +162,7 @@ export interface EdgeResource {
 /**
  * Tool definition for EdgeFastMCP
  */
-export interface EdgeTool<TParams = unknown, TOutput = never> {
+export interface EdgeTool<TParams = unknown, TOutput = never, TEnv = unknown> {
   /**
    * Hints about the tool's behavior, advertised to clients in `tools/list`.
    */
@@ -146,6 +173,7 @@ export interface EdgeTool<TParams = unknown, TOutput = never> {
    */
   execute: (
     params: TParams,
+    context: EdgeContext<TEnv>,
   ) => Promise<EdgeToolResult | NoInfer<TOutput> | string>;
   name: string;
   /**
@@ -195,16 +223,19 @@ const ToolResultSchema = z
  *
  * This is a simplified implementation optimized for stateless edge environments.
  * It uses web-standard APIs only (no Node.js dependencies).
+ *
+ * `TEnv` is the type of the runtime's bindings, which tools, prompts and
+ * resources receive as `context.env`.
  */
-export class EdgeFastMCP {
+export class EdgeFastMCP<TEnv = unknown> {
   #description: string | undefined;
   #honoApp = new Hono();
   #logger: EdgeLogger;
   #mcpPath: string;
   #name: string;
-  #prompts: EdgePrompt[] = [];
-  #resources: EdgeResource[] = [];
-  #tools: EdgeTool[] = [];
+  #prompts: EdgePrompt<TEnv>[] = [];
+  #resources: EdgeResource<TEnv>[] = [];
+  #tools: EdgeTool<unknown, never, TEnv>[] = [];
   #version: string;
 
   constructor(options: EdgeFastMCPOptions) {
@@ -220,7 +251,7 @@ export class EdgeFastMCP {
   /**
    * Add a prompt to the server
    */
-  addPrompt(prompt: EdgePrompt): this {
+  addPrompt(prompt: EdgePrompt<TEnv>): this {
     this.#prompts = this.#prompts.filter((p) => p.name !== prompt.name);
     this.#prompts.push(prompt);
     return this;
@@ -229,7 +260,7 @@ export class EdgeFastMCP {
   /**
    * Add a resource to the server
    */
-  addResource(resource: EdgeResource): this {
+  addResource(resource: EdgeResource<TEnv>): this {
     this.#resources = this.#resources.filter((r) => r.uri !== resource.uri);
     this.#resources.push(resource);
     return this;
@@ -238,9 +269,11 @@ export class EdgeFastMCP {
   /**
    * Add a tool to the server
    */
-  addTool<TParams, TOutput = never>(tool: EdgeTool<TParams, TOutput>): this {
+  addTool<TParams, TOutput = never>(
+    tool: EdgeTool<TParams, TOutput, TEnv>,
+  ): this {
     this.#tools = this.#tools.filter((t) => t.name !== tool.name);
-    this.#tools.push(tool as unknown as EdgeTool);
+    this.#tools.push(tool as unknown as EdgeTool<unknown, never, TEnv>);
     return this;
   }
 
@@ -249,11 +282,12 @@ export class EdgeFastMCP {
    *
    * The runtime's bindings and execution context are passed on to the app, so
    * middleware can read them: on Cloudflare Workers `c.env` is where a secret
-   * to check a request against comes from.
+   * to check a request against comes from. Tools, prompts and resources
+   * receive them as their `context`.
    */
   async fetch(
     request: Request,
-    env?: unknown,
+    env?: TEnv,
     executionContext?: unknown,
   ): Promise<Response> {
     return this.#honoApp.fetch(
@@ -283,13 +317,13 @@ export class EdgeFastMCP {
    * MCP response where the rest of the chain would be.
    */
   #behindMiddleware(
-    respond: (request: Request) => Promise<Response> | Response,
+    respond: (request: Request, c: Context) => Promise<Response> | Response,
   ): (c: Context) => Promise<Response> {
     return async (c) => {
       const middleware = laterMiddleware(c);
 
       if (middleware.length === 0) {
-        return respond(c.req.raw);
+        return respond(c.req.raw, c);
       }
 
       const routeIndex = c.req.routeIndex;
@@ -308,7 +342,7 @@ export class EdgeFastMCP {
           // answer, as it would in front of any route. The request it turned
           // away is not run.
           if (!c.finalized) {
-            c.res = await respond(await readableRequest(c));
+            c.res = await respond(await readableRequest(c), c);
           }
 
           return;
@@ -404,7 +438,10 @@ export class EdgeFastMCP {
   /**
    * Handle MCP POST requests
    */
-  async #handleMcpRequest(request: Request): Promise<Response> {
+  async #handleMcpRequest(
+    request: Request,
+    context: EdgeContext<TEnv>,
+  ): Promise<Response> {
     // Validate headers
     const acceptHeader = request.headers.get("accept");
     if (
@@ -488,7 +525,7 @@ export class EdgeFastMCP {
     const responses: JSONRPCMessage[] = [];
 
     for (const message of messages) {
-      const response = await this.#handleMessage(message);
+      const response = await this.#handleMessage(message, context);
       if (response) {
         responses.push(response);
       }
@@ -563,7 +600,10 @@ export class EdgeFastMCP {
   /**
    * Handle individual MCP messages
    */
-  async #handleMessage(message: unknown): Promise<JSONRPCMessage | null> {
+  async #handleMessage(
+    message: unknown,
+    context: EdgeContext<TEnv>,
+  ): Promise<JSONRPCMessage | null> {
     // The body already parsed as JSON, so a value that is not a request
     // object is an invalid request (-32600), not a parse error (-32700).
     if (!message || typeof message !== "object" || Array.isArray(message)) {
@@ -702,7 +742,7 @@ export class EdgeFastMCP {
           return { id, jsonrpc: "2.0", result: {} } as JSONRPCMessage;
 
         case "prompts/get":
-          return this.#handlePromptsGet(id, params);
+          return this.#handlePromptsGet(id, params, context);
 
         case "prompts/list":
           return this.#handlePromptsList(id);
@@ -711,7 +751,7 @@ export class EdgeFastMCP {
           return this.#handleResourcesList(id);
 
         case "resources/read":
-          return this.#handleResourcesRead(id, params);
+          return this.#handleResourcesRead(id, params, context);
 
         case "resources/templates/list":
           return {
@@ -721,7 +761,7 @@ export class EdgeFastMCP {
           } as JSONRPCMessage;
 
         case "tools/call":
-          return this.#handleToolsCall(id, params);
+          return this.#handleToolsCall(id, params, context);
 
         case "tools/list":
           return this.#handleToolsList(id);
@@ -744,7 +784,8 @@ export class EdgeFastMCP {
    */
   async #handlePromptsGet(
     id: number | string,
-    params?: Record<string, unknown>,
+    params: Record<string, unknown> | undefined,
+    context: EdgeContext<TEnv>,
   ): Promise<JSONRPCMessage> {
     const promptName = params?.name as string;
     const promptArgs = params?.arguments as Record<string, string> | undefined;
@@ -788,7 +829,7 @@ export class EdgeFastMCP {
     }
 
     try {
-      const result = await prompt.load(promptArgs ?? {});
+      const result = await prompt.load(promptArgs ?? {}, context);
       const promptResult =
         typeof result === "string"
           ? {
@@ -856,7 +897,8 @@ export class EdgeFastMCP {
    */
   async #handleResourcesRead(
     id: number | string,
-    params?: Record<string, unknown>,
+    params: Record<string, unknown> | undefined,
+    context: EdgeContext<TEnv>,
   ): Promise<JSONRPCMessage> {
     const uri = params?.uri as string;
     const resource = this.#resources.find((r) => r.uri === uri);
@@ -872,7 +914,7 @@ export class EdgeFastMCP {
     }
 
     try {
-      const result = await resource.load();
+      const result = await resource.load(context);
       const content =
         typeof result === "string"
           ? { mimeType: resource.mimeType ?? "text/plain", text: result, uri }
@@ -905,7 +947,8 @@ export class EdgeFastMCP {
    */
   async #handleToolsCall(
     id: number | string,
-    params?: Record<string, unknown>,
+    params: Record<string, unknown> | undefined,
+    context: EdgeContext<TEnv>,
   ): Promise<JSONRPCMessage> {
     const toolName = params?.name as string;
     const toolArgs = params?.arguments;
@@ -973,7 +1016,7 @@ export class EdgeFastMCP {
     }
 
     try {
-      const result = await tool.execute(args);
+      const result = await tool.execute(args, context);
 
       // Normalize string results while preserving explicit tool results.
       // Copy the result's fields rather than the object itself, so a tool
@@ -1175,7 +1218,9 @@ export class EdgeFastMCP {
     // MCP endpoint - handles all MCP protocol messages
     this.#honoApp.post(
       this.#mcpPath,
-      this.#behindMiddleware((request) => this.#handleMcpRequest(request)),
+      this.#behindMiddleware((request, c) =>
+        this.#handleMcpRequest(request, edgeContext<TEnv>(c)),
+      ),
     );
 
     // MCP GET endpoint for SSE streams (server-initiated messages)
@@ -1213,6 +1258,22 @@ export class EdgeFastMCP {
         : c.text("404 Not Found", 404),
     );
   }
+}
+
+/**
+ * What a tool, prompt or resource receives of the runtime. Hono throws when
+ * the execution context is read where the runtime passed none.
+ */
+function edgeContext<TEnv>(c: Context): EdgeContext<TEnv> {
+  let executionContext: EdgeExecutionContext | undefined;
+
+  try {
+    executionContext = c.executionCtx;
+  } catch {
+    executionContext = undefined;
+  }
+
+  return { env: c.env as TEnv, executionContext };
 }
 
 /**

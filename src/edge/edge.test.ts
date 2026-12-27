@@ -756,7 +756,10 @@ describe("EdgeFastMCP", () => {
             name: "greet",
           }),
         ).toMatchObject({ isError: true });
-        expect(execute).toHaveBeenCalledExactlyOnceWith({ name: "World" });
+        expect(execute).toHaveBeenCalledExactlyOnceWith(
+          { name: "World" },
+          expect.anything(),
+        );
       } finally {
         await client.close();
         await session.close();
@@ -1177,7 +1180,10 @@ describe("EdgeFastMCP", () => {
     expect(body.result.content).toEqual([
       { text: "TRANSFORMED", type: "text" },
     ]);
-    expect(execute).toHaveBeenCalledWith({ normalized: "TRANSFORMED" });
+    expect(execute).toHaveBeenCalledWith(
+      { normalized: "TRANSFORMED" },
+      expect.anything(),
+    );
   });
 
   it("should list resources", async () => {

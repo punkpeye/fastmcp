@@ -69,7 +69,10 @@ describe("EdgeFastMCP prompt parameters", () => {
         },
       },
     ]);
-    expect(load).toHaveBeenCalledExactlyOnceWith({ changes: "" });
+    expect(load).toHaveBeenCalledExactlyOnceWith(
+      { changes: "" },
+      expect.anything(),
+    );
   });
 
   it.each([
@@ -132,7 +135,7 @@ describe("EdgeFastMCP prompt parameters", () => {
         messages: [{ content: { text: "loaded", type: "text" }, role: "user" }],
       },
     });
-    expect(load).toHaveBeenCalledExactlyOnceWith(expected);
+    expect(load).toHaveBeenCalledExactlyOnceWith(expected, expect.anything());
   });
 
   it("preserves an own __proto__ argument", async () => {

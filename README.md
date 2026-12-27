@@ -453,6 +453,49 @@ server.addTool({
 export default server;
 ```
 
+##### Cloudflare Bindings
+
+Tools, prompts and resources receive the bindings of the Worker (KV namespaces, D1 databases, R2 buckets, variables and secrets) as `context.env`. Pass their type to `EdgeFastMCP` to have them typed:
+
+```ts
+interface Env {
+  DB: D1Database;
+  NOTES: KVNamespace;
+}
+
+const server = new EdgeFastMCP<Env>({
+  name: "Notes",
+  version: "1.0.0",
+});
+
+server.addTool({
+  name: "save_note",
+  description: "Save a note",
+  parameters: z.object({
+    id: z.string(),
+    text: z.string(),
+  }),
+  execute: async ({ id, text }, { env, executionContext }) => {
+    await env.NOTES.put(id, text);
+
+    // Runs after the response was sent
+    executionContext?.waitUntil(
+      env.DB.prepare("INSERT INTO log (note) VALUES (?)").bind(id).run(),
+    );
+
+    return `Saved ${id}`;
+  },
+});
+
+server.addResource({
+  name: "Latest note",
+  uri: "note://latest",
+  load: async ({ env }) => (await env.NOTES.get("latest")) ?? "No note yet",
+});
+```
+
+A prompt's `load` receives the context after its arguments.
+
 ##### Edge Runtime Differences
 
 When running on edge runtimes:
