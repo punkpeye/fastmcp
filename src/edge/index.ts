@@ -29,6 +29,7 @@ import {
   AudioContentSchema,
   EmbeddedResourceSchema,
   ErrorCode,
+  Icon,
   ImageContentSchema,
   isInitializeRequest,
   JSONRPCMessage,
@@ -75,13 +76,33 @@ export interface EdgeFastMCPOptions {
    * `serverInfo.description` during `initialize`.
    */
   description?: string;
+  /**
+   * Icons for this server, advertised to clients in `serverInfo.icons` during
+   * `initialize`.
+   */
+  icons?: Icon[];
+  /**
+   * How to use the server and its features, sent to clients in the
+   * `initialize` result.
+   */
+  instructions?: string;
   logger?: EdgeLogger;
   /**
    * Base path for MCP endpoints (default: "/mcp")
    */
   mcpPath?: string;
   name: string;
+  /**
+   * Human-readable display name, advertised to clients in `serverInfo.title`
+   * during `initialize`.
+   */
+  title?: string;
   version: string;
+  /**
+   * URL of the website for this server, advertised to clients in
+   * `serverInfo.websiteUrl` during `initialize`.
+   */
+  websiteUrl?: string;
 }
 
 /**
@@ -199,18 +220,26 @@ const ToolResultSchema = z
 export class EdgeFastMCP {
   #description: string | undefined;
   #honoApp = new Hono();
+  #icons: Icon[] | undefined;
+  #instructions: string | undefined;
   #logger: EdgeLogger;
   #mcpPath: string;
   #name: string;
   #prompts: EdgePrompt[] = [];
   #resources: EdgeResource[] = [];
+  #title: string | undefined;
   #tools: EdgeTool[] = [];
   #version: string;
+  #websiteUrl: string | undefined;
 
   constructor(options: EdgeFastMCPOptions) {
     this.#description = options.description;
+    this.#icons = options.icons;
+    this.#instructions = options.instructions;
     this.#name = options.name;
+    this.#title = options.title;
     this.#version = options.version;
+    this.#websiteUrl = options.websiteUrl;
     this.#logger = options.logger ?? console;
     this.#mcpPath = options.mcpPath ?? "/mcp";
 
@@ -394,9 +423,16 @@ export class EdgeFastMCP {
           ...(this.#description !== undefined && {
             description: this.#description,
           }),
+          ...(this.#icons !== undefined && { icons: this.#icons }),
           name: this.#name,
+          ...(this.#title !== undefined && { title: this.#title }),
           version: this.#version,
+          ...(this.#websiteUrl !== undefined && {
+            websiteUrl: this.#websiteUrl,
+          }),
         },
+        // Left out when empty, as the SDK's Server does.
+        ...(this.#instructions && { instructions: this.#instructions }),
       },
     } as JSONRPCMessage;
   }

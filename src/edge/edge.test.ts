@@ -469,6 +469,51 @@ describe("EdgeFastMCP", () => {
     ).toEqual({ name: "TestServer", version: "1.0.0" });
   });
 
+  it("advertises instructions and server metadata, as FastMCP does", async () => {
+    const initialize = (server: EdgeFastMCP, protocolVersion: string) =>
+      postResult(server, "initialize", {
+        capabilities: {},
+        clientInfo: { name: "test-client", version: "1.0.0" },
+        protocolVersion,
+      });
+    const metadata = {
+      icons: [
+        {
+          mimeType: "image/png",
+          sizes: ["48x48"],
+          src: "https://example.com/icon.png",
+        },
+      ],
+      name: "TestServer",
+      title: "Test Server",
+      version: "1.0.0" as const,
+      websiteUrl: "https://example.com",
+    };
+    const server = new EdgeFastMCP({
+      ...metadata,
+      instructions: "Call hello first.",
+    });
+
+    for (const protocolVersion of [LATEST_PROTOCOL_VERSION, "2025-03-26"]) {
+      const result = await initialize(server, protocolVersion);
+      expect(result.protocolVersion).toBe(protocolVersion);
+      expect(result.instructions).toBe("Call hello first.");
+      expect(result.serverInfo).toEqual(metadata);
+    }
+
+    for (const options of [{}, { instructions: "" }]) {
+      const result = await initialize(
+        new EdgeFastMCP({ name: "TestServer", version: "1.0.0", ...options }),
+        LATEST_PROTOCOL_VERSION,
+      );
+      expect(result).not.toHaveProperty("instructions");
+      expect(result.serverInfo).toEqual({
+        name: "TestServer",
+        version: "1.0.0",
+      });
+    }
+  });
+
   it("answers initialize with the protocol version the client asked for", async () => {
     const server = new EdgeFastMCP({
       name: "TestServer",
