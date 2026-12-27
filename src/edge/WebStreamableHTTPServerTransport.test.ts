@@ -12,6 +12,7 @@ type JsonResponse = any;
 
 type TransportInternals = {
   _jsonResponseCollectors: Map<string, unknown>;
+  _replaysInFlight: { size: number };
   _requestToStreamMapping: Map<number | string, string>;
   _standaloneStreamOpened: boolean;
   _streamMapping: Map<string, { terminate: () => Promise<void> }>;
@@ -831,7 +832,11 @@ describe("WebStreamableHTTPServerTransport", () => {
     await first.body?.cancel("test cleanup");
   });
 
-  it("resumes a POST stream while the standalone GET stream stays open", async () => {
+  const resumePost = async (timing: string) => {
+    const storing = Promise.withResolvers<void>();
+    const commit = Promise.withResolvers<void>();
+    const snapshot = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
     const stored: {
       eventId: string;
       message: JsonResponse;
@@ -845,7 +850,10 @@ describe("WebStreamableHTTPServerTransport", () => {
         replayEventsAfter: async (id, { send }) => {
           const index = stored.findIndex((event) => event.eventId === id);
           const streamId = stored[index].streamId;
-          for (const event of stored.slice(index + 1)) {
+          const events = stored.slice(index + 1);
+          snapshot.resolve();
+          await resume.promise;
+          for (const event of events) {
             if (event.streamId === streamId) {
               await send(event.eventId, event.message);
             }
@@ -853,6 +861,10 @@ describe("WebStreamableHTTPServerTransport", () => {
           return streamId;
         },
         storeEvent: async (streamId, message) => {
+          if (timing === "pending" && "result" in message) {
+            storing.resolve();
+            await commit.promise;
+          }
           const eventId = `evt-${stored.length}`;
           stored.push({ eventId, message, streamId });
           return eventId;
@@ -891,19 +903,39 @@ describe("WebStreamableHTTPServerTransport", () => {
       const firstText = new TextDecoder().decode((await first).value);
       const lastEventId = firstText.match(/^id: (.+)$/m)![1];
       await reader.cancel("connection dropped");
-      finish.resolve();
-      await vi.waitFor(() => expect(stored).toHaveLength(2));
+      // The replay must not repeat this frame when catching up.
+      await transport.send(logEvent("working"), { relatedRequestId: 2 });
+      if (timing === "before") {
+        finish.resolve();
+        await vi.waitFor(() => expect(stored).toHaveLength(3));
+      }
 
       const resumed = await transport.handleRequest(
         createGetRequest(lastEventId),
       );
+      await withinDeadline(snapshot.promise);
+      if (timing !== "before") {
+        finish.resolve();
+        if (timing === "pending") await withinDeadline(storing.promise);
+        else await vi.waitFor(() => expect(stored).toHaveLength(3));
+      }
+      resume.resolve();
       try {
         expect(resumed.status).toBe(200);
-        const text = await readSSEUntil(resumed, (body) =>
-          body.includes('"result"'),
-        );
-        expect(text).toBe(
-          `id: ${stored[1].eventId}\ndata: ${JSON.stringify(stored[1].message)}\n\n`,
+        const text = readSSEUntil(resumed, (body) => body.includes('"result"'));
+        // Let replay finish its snapshot while the write is still in flight.
+        await flushMicrotasks();
+        commit.resolve();
+        const body = await text;
+        expect(stored).toHaveLength(3);
+        expect(body).toBe(
+          stored
+            .slice(1)
+            .map(
+              ({ eventId, message }) =>
+                `id: ${eventId}\ndata: ${JSON.stringify(message)}\n\n`,
+            )
+            .join(""),
         );
       } finally {
         if (!resumed.body?.locked) await resumed.body?.cancel();
@@ -924,12 +956,19 @@ describe("WebStreamableHTTPServerTransport", () => {
         transport.send(notification),
       ]);
     } finally {
+      resume.resolve();
+      commit.resolve();
       finish.resolve();
       await reader.cancel().catch(() => {});
       if (!standalone.body?.locked) await standalone.body?.cancel();
       await server.close();
     }
-  });
+  };
+
+  it.each(["before", "during", "pending"])(
+    "resumes a POST alongside a live GET (result write: %s replay)",
+    resumePost,
+  );
 
   it("answers a reconnect whose replay actually has events to catch up on", async () => {
     // Every other store in this file replays nothing, which is the only reason
@@ -1397,6 +1436,35 @@ describe("WebStreamableHTTPServerTransport", () => {
     );
     expect(reinitialized.status).toBe(200);
     expect(internals._streamMapping.size).toBe(0);
+  });
+
+  it("releases a cancelled replay while a store write is still pending", async () => {
+    const commit = Promise.withResolvers<string>();
+    const transport = new WebStreamableHTTPServerTransport({
+      eventStore: {
+        replayEventsAfter: async () => "_GET_stream",
+        storeEvent: () => commit.promise,
+      },
+      sessionIdGenerator: undefined,
+    });
+    await createServer().connect(transport);
+    const first = await transport.handleRequest(createGetRequest());
+    await first.body?.cancel();
+    await flushMicrotasks();
+    const write = transport.send(logEvent("pending"));
+    try {
+      const resumed = await transport.handleRequest(createGetRequest("evt-0"));
+      await flushMicrotasks();
+      const internals = transport as unknown as TransportInternals;
+      expect(internals._replaysInFlight.size).toBe(1);
+      await resumed.body?.cancel();
+      await flushMicrotasks();
+      expect(internals._replaysInFlight.size).toBe(0);
+    } finally {
+      commit.resolve("evt-1");
+      await write;
+      await transport.close();
+    }
   });
 
   it("stores a standalone event sent while a replay is still resolving", async () => {
