@@ -2028,4 +2028,42 @@ describe("WebStreamableHTTPServerTransport", () => {
     expect(subsequentResponse.status).toBe(200);
     expect(await subsequentResponse.text()).toContain("done:third");
   });
+
+  it.each([
+    ["JSON", "application/json"],
+    ["SSE", "application/json, text/event-stream"],
+  ])(
+    "should release request IDs when dispatching a %s POST throws",
+    async (_mode, accept) => {
+      const transport = new WebStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+      });
+      await createSlowToolServer(5).connect(transport);
+
+      const dispatch = transport.onmessage;
+      transport.onmessage = () => {
+        throw new Error("dispatch failed");
+      };
+      await expect(
+        transport.handleRequest(
+          createPostRequest(
+            [createToolCall(1, "first"), createToolCall(2, "second")],
+            accept,
+          ),
+        ),
+      ).rejects.toThrow("dispatch failed");
+
+      transport.onmessage = dispatch;
+      const retry = await transport.handleRequest(
+        createPostRequest(
+          [createToolCall(1, "retry-one"), createToolCall(2, "retry-two")],
+          accept,
+        ),
+      );
+      expect(retry.status).toBe(200);
+      const body = await retry.text();
+      expect(body).toContain("done:retry-one");
+      expect(body).toContain("done:retry-two");
+    },
+  );
 });
