@@ -2,6 +2,7 @@ import type { Context } from "hono";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+import { trimTrailingSlash } from "hono/trailing-slash";
 import { once } from "node:events";
 import http from "node:http";
 import { setFlagsFromString } from "node:v8";
@@ -1544,6 +1545,63 @@ test("a route that calls c.notFound() keeps its response, and an unknown path st
       const direct = await app.request("/missing");
       expect(direct.status).toBe(404);
       expect(await direct.text()).toBe("404 Not Found");
+
+      return server;
+    },
+  });
+});
+
+test("custom routes see the address the client used", async () => {
+  await runWithTestServer({
+    run: async ({ port }) => {
+      const url = `http://localhost:${port}/where?id=1`;
+      const response = await fetch(url);
+      expect(await response.text()).toBe(url);
+
+      const redirect = await fetch(`http://localhost:${port}/where/`, {
+        redirect: "manual",
+      });
+      expect(redirect.headers.get("location")).toBe(
+        `http://localhost:${port}/where`,
+      );
+
+      // `fetch` sets `Host` itself, so send it the way a reverse proxy would.
+      const send = async (host: string) => {
+        const request = http.get({
+          headers: { host },
+          hostname: "localhost",
+          path: "/where",
+          port,
+        });
+        const [message] = (await once(request, "response")) as [
+          http.IncomingMessage,
+        ];
+        return (await message.toArray()).join("");
+      };
+
+      expect(await send("mcp.example.com")).toBe(
+        "http://mcp.example.com/where",
+      );
+      expect(await send("[::1]:8080")).toBe("http://[::1]:8080/where");
+
+      for (const host of [
+        "not a host",
+        "mcp.example.com:99999",
+        "mcp.example.com/path",
+        "user@mcp.example.com",
+      ]) {
+        expect(await send(host)).toBe("http://localhost/where");
+      }
+    },
+    server: async () => {
+      const server = new FastMCP({
+        name: "Test",
+        version: "1.0.0",
+      });
+
+      const app = server.getApp();
+      app.use(trimTrailingSlash());
+      app.get("/where", (c) => c.text(c.req.url));
 
       return server;
     },
