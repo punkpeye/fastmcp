@@ -46,6 +46,40 @@ test("falls back to method_path when there is no operationId or summary", () => 
   expect([...names.values()]).toEqual(["get_pets_id"]);
 });
 
+test("a summary with no usable characters falls back to method_path", () => {
+  const names = generateNames(
+    [
+      route({ method: "get", path: "/users", summary: "获取用户列表" }),
+      route({ method: "post", path: "/users", summary: "创建用户" }),
+      route({ method: "get", path: "/orders", summary: "Список заказов" }),
+    ],
+    undefined,
+  );
+  expect([...names.values()]).toEqual([
+    "get_users",
+    "post_users",
+    "get_orders",
+  ]);
+});
+
+test("an operationId with no usable characters falls back to the summary, then to method_path", () => {
+  const names = generateNames(
+    [
+      route({ operationId: "用户列表", path: "/users", summary: "List users" }),
+      route({ operationId: "创建用户", path: "/orders", summary: "创建" }),
+    ],
+    undefined,
+  );
+  expect([...names.values()]).toEqual(["List_users", "get_orders"]);
+});
+
+test("mcpNames still overrides an operationId with no usable characters", () => {
+  const names = generateNames([route({ operationId: "用户列表" })], {
+    用户列表: "listUsers",
+  });
+  expect([...names.values()]).toEqual(["listUsers"]);
+});
+
 test("collisions get a numeric suffix", () => {
   const routes = [
     route({ operationId: "listPets", path: "/v1/pets" }),
