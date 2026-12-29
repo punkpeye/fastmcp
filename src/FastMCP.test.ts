@@ -2101,6 +2101,78 @@ test("uses events to notify server of client connect/disconnect", async () => {
   await server.stop();
 });
 
+// A client that also speaks the 2026-07-28 revision asks for that one first,
+// and connects with `initialize` once the server refuses it.
+test("does not notify server of a disconnect when it refuses a newer protocol revision", async () => {
+  const port = await getTestPort();
+
+  const server = new FastMCP({
+    name: "Test",
+    version: "1.0.0",
+  });
+
+  const onConnect = vi.fn();
+  const onDisconnect = vi.fn();
+
+  server.on("connect", onConnect);
+  server.on("disconnect", onDisconnect);
+
+  await server.start({
+    httpStream: {
+      port,
+    },
+    transportType: "httpStream",
+  });
+
+  const url = new URL(`http://localhost:${port}/mcp`);
+  const client = new Client({ name: "example-client", version: "1.0.0" });
+  const transport = new StreamableHTTPClientTransport(url);
+
+  try {
+    const response = await fetch(url, {
+      body: JSON.stringify({
+        id: 1,
+        jsonrpc: "2.0",
+        method: "server/discover",
+        params: {
+          _meta: {
+            "io.modelcontextprotocol/clientCapabilities": {},
+            "io.modelcontextprotocol/clientInfo": {
+              name: "example-client",
+              version: "1.0.0",
+            },
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+          },
+        },
+      }),
+      headers: {
+        Accept: "application/json, text/event-stream",
+        "Content-Type": "application/json",
+        "Mcp-Method": "server/discover",
+        "Mcp-Protocol-Version": "2026-07-28",
+      },
+      method: "POST",
+    });
+
+    expect(response.status).toBe(400);
+    expect(onDisconnect).not.toHaveBeenCalled();
+
+    await client.connect(transport);
+
+    expect(onConnect).toHaveBeenCalledTimes(1);
+
+    await transport.terminateSession();
+
+    await vi.waitFor(() => {
+      expect(onDisconnect).toHaveBeenCalledTimes(1);
+    });
+    expect(server.sessions).toEqual([]);
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
 test("handles multiple clients", async () => {
   const port = await getTestPort();
 
