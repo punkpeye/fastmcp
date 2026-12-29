@@ -172,6 +172,7 @@ export function buildFlatSchema(
   if (
     wholeBody &&
     (hasPatternProperties(wholeBody.schema) ||
+      hasPropertyNameConstraint(wholeBody.schema) ||
       allowsUnevaluatedProperties(wholeBody.schema) ||
       (wholeBody.schema.type === "object" &&
         Object.keys(wholeBody.schema.properties ?? {}).length > 0 &&
@@ -819,6 +820,7 @@ function extractBodyProperties(
     (typeof schema.$ref === "string" ||
       ["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key])) ||
       hasPatternProperties(schema) ||
+      hasPropertyNameConstraint(schema) ||
       hasSchemaMap(schema.dependencies) ||
       hasSchemaMap(schema.dependentRequired) ||
       hasSchemaMap(schema.dependentSchemas) ||
@@ -1008,6 +1010,10 @@ function getSharedDef(
 
 function hasPatternProperties(schema: OpenApiSchema): boolean {
   return Object.keys(schema.patternProperties ?? {}).length > 0;
+}
+
+function hasPropertyNameConstraint(schema: OpenApiSchema): boolean {
+  return schema.propertyNames === false || hasSchemaMap(schema.propertyNames);
 }
 
 /** A nonempty object keyword, such as `dependencies` or `dependentRequired`. */
