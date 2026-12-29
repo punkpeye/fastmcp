@@ -507,7 +507,7 @@ server.addResource({
 });
 ```
 
-A prompt's `load` receives the context after its arguments.
+A prompt's or resource template's `load` receives the context after its arguments.
 
 ##### Edge Runtime Differences
 

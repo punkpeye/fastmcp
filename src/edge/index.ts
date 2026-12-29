@@ -185,13 +185,17 @@ export interface EdgeResource<TEnv = unknown> {
  * Resource template definition for EdgeFastMCP: a family of resources whose
  * URIs follow an RFC 6570 template, such as `docs://{section}/{page}`
  */
-export interface EdgeResourceTemplate {
+export interface EdgeResourceTemplate<TEnv = unknown> {
   arguments?: Array<{ description?: string; name: string; required?: boolean }>;
   description?: string;
   /**
-   * Receives the values that the requested URI has for the template's variables.
+   * Receives the values that the requested URI has for the template's
+   * variables, and the context.
    */
-  load: (args: Record<string, string>) => Promise<EdgeResourceResult>;
+  load: (
+    args: Record<string, string>,
+    context: EdgeContext<TEnv>,
+  ) => Promise<EdgeResourceResult>;
   mimeType?: string;
   name: string;
   uriTemplate: string;
@@ -293,7 +297,7 @@ export class EdgeFastMCP<TEnv = unknown> {
   #name: string;
   #prompts: EdgePrompt<TEnv>[] = [];
   #resources: EdgeResource<TEnv>[] = [];
-  #resourceTemplates: EdgeResourceTemplate[] = [];
+  #resourceTemplates: EdgeResourceTemplate<TEnv>[] = [];
   #title: string | undefined;
   #tools: EdgeTool<unknown, never, TEnv>[] = [];
   #version: string;
@@ -334,7 +338,7 @@ export class EdgeFastMCP<TEnv = unknown> {
   /**
    * Add a resource template to the server
    */
-  addResourceTemplate(resourceTemplate: EdgeResourceTemplate): this {
+  addResourceTemplate(resourceTemplate: EdgeResourceTemplate<TEnv>): this {
     this.#resourceTemplates = this.#resourceTemplates.filter(
       (t) => t.name !== resourceTemplate.name,
     );
@@ -492,9 +496,9 @@ export class EdgeFastMCP<TEnv = unknown> {
 
       if (args) {
         return {
-          load: async () => {
+          load: async (context) => {
             assertTemplateArguments(template, args);
-            return template.load(args);
+            return template.load(args, context);
           },
           mimeType: template.mimeType,
         };
