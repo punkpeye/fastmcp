@@ -9,6 +9,8 @@ import type {
   ParameterLocation,
 } from "./types.js";
 
+import { withUnicodePattern } from "../unicodePatterns.js";
+
 /**
  * Keys whose values are name-to-schema maps: their child keys are
  * author-chosen names rather than JSON Schema keywords.
@@ -532,7 +534,7 @@ export function resolveComponentRef(
 
   while (typeof ref === "string") {
     const name = componentSchemaName(ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = getSharedDef(sharedDefs, name);
 
     if (name === undefined || target === undefined || seen.has(name)) {
       break;
@@ -668,7 +670,7 @@ function declaresAnnotation(
 
   if (typeof schema.$ref === "string") {
     const name = componentSchemaName(schema.$ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = getSharedDef(sharedDefs, name);
 
     if (name !== undefined && target !== undefined && !seen.has(name)) {
       seen.add(name);
@@ -916,9 +918,11 @@ function filterReferencedDefs(
         const [first = ""] = value.slice("#/$defs/".length).split("/");
         const name = first.replaceAll("~1", "/").replaceAll("~0", "~");
 
-        if (allDefs[name] && !referenced.has(name)) {
+        const def = getSharedDef(allDefs, name);
+
+        if (def && !referenced.has(name)) {
           referenced.add(name);
-          stack.push(allDefs[name]);
+          stack.push(def);
         }
 
         continue;
@@ -991,6 +995,17 @@ function findMediaType<TMediaType>(
   return key === undefined ? undefined : content[key];
 }
 
+function getSharedDef(
+  defs: Record<string, OpenApiSchema> | undefined,
+  name: string | undefined,
+): OpenApiSchema | undefined {
+  if (!defs || name === undefined || !Object.hasOwn(defs, name)) {
+    return undefined;
+  }
+
+  return defs[name];
+}
+
 function hasPatternProperties(schema: OpenApiSchema): boolean {
   return Object.keys(schema.patternProperties ?? {}).length > 0;
 }
@@ -1030,7 +1045,7 @@ function isAdvertisedObject(
 
   if (typeof schema.$ref === "string") {
     const name = componentSchemaName(schema.$ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = getSharedDef(sharedDefs, name);
 
     if (name === undefined || target === undefined || seen.has(name)) {
       return false;
@@ -1100,15 +1115,6 @@ function isFormObject(schema: OpenApiSchema): boolean {
     schema.$ref === undefined &&
     !["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key]))
   );
-}
-
-function isUnicodePattern(pattern: string): boolean {
-  try {
-    new RegExp(pattern, "u");
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function mediaTypeEssence(value: string): string {
@@ -1192,29 +1198,6 @@ function normalizeNullable(
   }
 
   return rest;
-}
-
-/**
- * OpenAPI 3.0 patterns are ECMA-262 5.1 regular expressions, which may escape
- * any punctuation, as in `\d{2}\:\d{2}`. AJV compiles patterns with the `u` flag, which
- * rejects an escape that is not needed, and so does the MCP SDK client: in an
- * input schema the pattern fails every call to the tool, and in an output
- * schema it makes the client's `tools/list` throw for every tool. Unneeded
- * escapes are removed. A pattern that is still not valid, such as one that
- * starts with Python's `(?i)`, is dropped, and the API is left to check it.
- */
-function normalizePattern(
-  schema: Record<string, unknown>,
-): Record<string, unknown> {
-  const { pattern, ...rest } = schema;
-
-  if (typeof pattern !== "string" || isUnicodePattern(pattern)) {
-    return schema;
-  }
-
-  const unescaped = removeUnneededEscapes(pattern);
-
-  return isUnicodePattern(unescaped) ? { ...schema, pattern: unescaped } : rest;
 }
 
 /**
@@ -1351,29 +1334,6 @@ function readFormFields(
 }
 
 /**
- * Removes the backslash from punctuation that has no special meaning, which
- * does not change what the pattern matches. Letters and digits are kept: they
- * are character classes, back-references, or syntax of another language, such
- * as Python's `\Z`. A hyphen needs its backslash only inside a class.
- */
-function removeUnneededEscapes(pattern: string): string {
-  let inClass = false;
-
-  return pattern.replace(/\\(.)|[[\]]/gsu, (token, escaped?: string) => {
-    if (escaped === undefined) {
-      inClass = token === "[";
-      return token;
-    }
-
-    const isNeeded =
-      /[\dA-Za-z^$\\.*+?()[\]{}|/]/.test(escaped) ||
-      (inClass && escaped === "-");
-
-    return isNeeded ? token : escaped;
-  });
-}
-
-/**
  * Whether `name` is a property of `schema`, or of an `allOf` branch or `$ref`
  * target, and that property carries `annotation`. `oneOf` and `anyOf` are not
  * followed: another branch can omit the annotation.
@@ -1403,7 +1363,7 @@ function requiredNameHasAnnotation(
 
   if (typeof schema.$ref === "string") {
     const refName = componentSchemaName(schema.$ref);
-    const target = refName === undefined ? undefined : sharedDefs?.[refName];
+    const target = getSharedDef(sharedDefs, refName);
 
     if (refName !== undefined && target !== undefined && !seen.has(refName)) {
       seen.add(refName);
@@ -1457,7 +1417,7 @@ function resolveOutputSchema(
     Object.keys(current).length === 1
   ) {
     const name = componentSchemaName(current.$ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = getSharedDef(sharedDefs, name);
 
     if (name === undefined || target === undefined || seen.has(name)) {
       break;
@@ -1567,5 +1527,7 @@ function rewriteNode(
 
   return mode === "schemaMap"
     ? rewritten
-    : normalizePattern(normalizeExclusiveBounds(normalizeNullable(rewritten)));
+    : withUnicodePattern(
+        normalizeExclusiveBounds(normalizeNullable(rewritten)),
+      );
 }

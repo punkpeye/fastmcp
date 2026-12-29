@@ -49,6 +49,8 @@ const call = (server: EdgeFastMCP, name = "weather") =>
 
 const weather = z.object({ temperature: z.number() });
 
+const escapedTime = new RegExp(String.raw`^\d{2}\:\d{2}$`);
+
 describe("EdgeFastMCP tool outputSchema", () => {
   it.each([
     ["Zod 4", weather],
@@ -71,6 +73,29 @@ describe("EdgeFastMCP tool outputSchema", () => {
       type: "object",
     });
   });
+
+  it.each([
+    ["Zod 4", z.object({ time: z.string().regex(escapedTime) })],
+    ["Zod 3", z3.object({ time: z3.string().regex(escapedTime) })],
+    ["ArkType", type({ time: escapedTime })],
+  ])(
+    "advertises a %s regex without the escapes that clients reject",
+    async (_, outputSchema) => {
+      const { server } = createServer();
+      server.addTool({
+        description: "Get the time",
+        execute: async () => ({ time: "09:30" }),
+        name: "clock",
+        outputSchema,
+      });
+
+      const { tools } = await request(server, "tools/list");
+
+      expect(tools[0].outputSchema.properties.time.pattern).toBe(
+        String.raw`^\d{2}:\d{2}$`,
+      );
+    },
+  );
 
   it("lists a tool without an outputSchema as before", async () => {
     const { server } = createServer();
