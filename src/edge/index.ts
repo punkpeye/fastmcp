@@ -1060,7 +1060,7 @@ export class EdgeFastMCP {
         tools: this.#tools.flatMap((tool) => {
           const inputSchema = tool.parameters
             ? this.#schemaToJsonSchema(tool.parameters)
-            : { type: "object" };
+            : { additionalProperties: false, properties: {}, type: "object" };
 
           // Arguments are always an object, so a tool whose parameters
           // describe anything else could never be called, and the SDK client

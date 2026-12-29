@@ -794,6 +794,22 @@ describe("EdgeFastMCP", () => {
     expect(body.result.tools[0].inputSchema).toEqual({ type: "object" });
   });
 
+  it("lists a tool without parameters as taking none, as FastMCP does", async () => {
+    const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
+    server.addTool({
+      description: "Say hello",
+      execute: async () => "Hello",
+      name: "hello",
+    });
+
+    const { tools } = await postResult(server, "tools/list");
+    expect(tools[0].inputSchema).toEqual({
+      additionalProperties: false,
+      properties: {},
+      type: "object",
+    });
+  });
+
   it("keeps a record argument's value schema in tools/list, as FastMCP does", async () => {
     const server = new EdgeFastMCP({
       name: "TestServer",
@@ -1574,7 +1590,15 @@ describe("EdgeFastMCP", () => {
     }
 
     expect((await postResult(server, "tools/list")).tools).toEqual([
-      { description: "v2", inputSchema: { type: "object" }, name: "greet" },
+      {
+        description: "v2",
+        inputSchema: {
+          additionalProperties: false,
+          properties: {},
+          type: "object",
+        },
+        name: "greet",
+      },
     ]);
     expect(
       (await postResult(server, "tools/call", { name: "greet" })).content,
