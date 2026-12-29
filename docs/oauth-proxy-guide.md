@@ -848,6 +848,9 @@ if (result.valid) {
 }
 ```
 
+`result.claims.scope` is an array of scopes, read from the token's `scope` claim
+or, when it has none, from `scp`, the name Microsoft Entra ID and Okta use.
+
 #### Using JWKS with OAuth Proxy
 
 Set `tokenVerifier` to verify each access token the upstream provider issues,
