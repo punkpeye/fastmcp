@@ -17,6 +17,8 @@ describe("HTTPS support", () => {
       version: "1.0.0",
     });
 
+    server.getApp().get("/where", (c) => c.text(c.req.url));
+
     server.addTool({
       description: "Test tool",
       execute: async ({ message }) => {
@@ -52,14 +54,13 @@ describe("HTTPS support", () => {
       transportType: "httpStream",
     });
 
-    // Test that the server responds to HTTPS requests
-    const response = await new Promise<{ statusCode?: number; text: string }>(
-      (resolve, reject) => {
+    const get = (path: string) =>
+      new Promise<{ statusCode?: number; text: string }>((resolve, reject) => {
         https
           .get(
             {
               hostname: "localhost",
-              path: "/ping",
+              path,
               port,
               rejectUnauthorized: false, // Accept self-signed cert
             },
@@ -75,11 +76,15 @@ describe("HTTPS support", () => {
             },
           )
           .on("error", reject);
-      },
-    );
+      });
 
+    // Test that the server responds to HTTPS requests
+    const response = await get("/ping");
     expect(response.statusCode).toBe(200);
     expect(response.text).toBe("pong");
+
+    // Custom routes see the scheme the client used
+    expect((await get("/where")).text).toBe(`https://localhost:${port}/where`);
   });
 
   test("starts server with HTTP when no SSL options provided", async () => {

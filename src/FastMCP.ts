@@ -5398,7 +5398,20 @@ export class FastMCP<
       return;
     }
 
-    const url = new URL(req.url || "", `http://${urlHost(host)}`);
+    // Custom routes read the address the client used from `c.req.url`, and so
+    // does Hono's middleware: `trimTrailingSlash()` redirects to it, `csrf()`
+    // compares it with `Origin`. Without a valid `Host` header, it is the
+    // address the server listens on.
+    const scheme =
+      "encrypted" in req.socket && req.socket.encrypted ? "https" : "http";
+    const requestOrigin = `${scheme}://${req.headers.host}`;
+    const url = new URL(
+      req.url || "",
+      /^[\w.:[\]-]+$/.test(req.headers.host ?? "") &&
+        URL.canParse(requestOrigin)
+        ? requestOrigin
+        : `${scheme}://${urlHost(host)}`,
+    );
     const basePathRelativePath = stripBasePath(url.pathname, basePath);
     // A response the app chose to send if no endpoint below answers.
     let fallbackResponse: Response | undefined;
