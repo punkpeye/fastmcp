@@ -2019,4 +2019,119 @@ describe("WebStreamableHTTPServerTransport", () => {
     ]);
     expect(settled).toBe("settled");
   });
+
+  it("should reject a batch with duplicate request IDs", async () => {
+    const transport = new WebStreamableHTTPServerTransport({
+      enableJsonResponse: true,
+      sessionIdGenerator: () => "test-session",
+    });
+    await createSlowToolServer(10).connect(transport);
+    await transport.handleRequest(createInitializeRequest("application/json"));
+
+    const response = await transport.handleRequest(
+      createPostRequest(
+        [createToolCall(1, "first"), createToolCall(1, "second")],
+        "application/json",
+        "test-session",
+      ),
+    );
+
+    expect(response.status).toBe(400);
+    const body: JsonResponse = await response.json();
+    expect(body).toMatchObject({
+      error: { code: -32600 },
+      id: null,
+      jsonrpc: "2.0",
+    });
+  });
+
+  it("should reject a concurrent POST reusing an in-flight request ID without disrupting the first", async () => {
+    const transport = new WebStreamableHTTPServerTransport({
+      enableJsonResponse: true,
+      sessionIdGenerator: () => "test-session",
+    });
+    await createSlowToolServer(40).connect(transport);
+    await transport.handleRequest(createInitializeRequest("application/json"));
+
+    const firstPending = transport.handleRequest(
+      createPostRequest(
+        createToolCall(7, "first"),
+        "application/json",
+        "test-session",
+      ),
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    const duplicateResponse = await transport.handleRequest(
+      createPostRequest(
+        createToolCall(7, "second"),
+        "application/json",
+        "test-session",
+      ),
+    );
+
+    expect(duplicateResponse.status).toBe(400);
+    const duplicateBody: JsonResponse = await duplicateResponse.json();
+    expect(duplicateBody).toMatchObject({
+      error: { code: -32600 },
+      id: null,
+      jsonrpc: "2.0",
+    });
+
+    const firstResponse = await firstPending;
+    expect(firstResponse.status).toBe(200);
+    const firstBody = await firstResponse.text();
+    expect(firstBody).toContain("done:first");
+    expect(firstBody).not.toContain("done:second");
+
+    // Reusing the same ID after the first request finishes should succeed
+    const subsequentResponse = await transport.handleRequest(
+      createPostRequest(
+        createToolCall(7, "third"),
+        "application/json",
+        "test-session",
+      ),
+    );
+    expect(subsequentResponse.status).toBe(200);
+    expect(await subsequentResponse.text()).toContain("done:third");
+  });
+
+  it.each([
+    ["JSON", "application/json"],
+    ["SSE", "application/json, text/event-stream"],
+  ])(
+    "should release request IDs when dispatching a %s POST throws",
+    async (_mode, accept) => {
+      const transport = new WebStreamableHTTPServerTransport({
+        sessionIdGenerator: undefined,
+      });
+      await createSlowToolServer(5).connect(transport);
+
+      const dispatch = transport.onmessage;
+      transport.onmessage = () => {
+        throw new Error("dispatch failed");
+      };
+      await expect(
+        transport.handleRequest(
+          createPostRequest(
+            [createToolCall(1, "first"), createToolCall(2, "second")],
+            accept,
+          ),
+        ),
+      ).rejects.toThrow("dispatch failed");
+
+      transport.onmessage = dispatch;
+      const retry = await transport.handleRequest(
+        createPostRequest(
+          [createToolCall(1, "retry-one"), createToolCall(2, "retry-two")],
+          accept,
+        ),
+      );
+      expect(retry.status).toBe(200);
+      const body = await retry.text();
+      expect(body).toContain("done:retry-one");
+      expect(body).toContain("done:retry-two");
+    },
+  );
 });

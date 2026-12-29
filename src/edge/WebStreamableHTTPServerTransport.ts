@@ -112,6 +112,10 @@ export interface WebStreamableHTTPServerTransportOptions {
   /**
    * Function that generates a session ID for the transport.
    * Return undefined to disable session management (stateless mode).
+   *
+   * Request IDs must be unique among the requests in flight on one transport,
+   * so stateless servers should create a transport per request: independent
+   * clients sharing one are answered 400 when their IDs collide.
    */
   sessionIdGenerator: (() => string) | undefined;
 }
@@ -800,6 +804,27 @@ export class WebStreamableHTTPServerTransport implements Transport {
     const requestIds = messages
       .filter((msg) => isJSONRPCRequest(msg))
       .map((msg) => msg.id);
+
+    // Reject duplicate request IDs within a single batch or colliding with an
+    // already in-flight request before mutating routing state.
+    const seenRequestIds = new Set<RequestId>();
+    for (const id of requestIds) {
+      if (seenRequestIds.has(id)) {
+        return this.createErrorResponse(
+          400,
+          -32600,
+          "Invalid Request: Duplicate request ID in batch",
+        );
+      }
+      if (this._requestToStreamMapping.has(id)) {
+        return this.createErrorResponse(
+          400,
+          -32600,
+          "Invalid Request: Duplicate in-flight request ID",
+        );
+      }
+      seenRequestIds.add(id);
+    }
     // A client that listed only `application/json` said it cannot take a
     // stream, so answering one would hand it a body it never accepted. The
     // stream is still the default: with both listed, or when
@@ -837,23 +862,35 @@ export class WebStreamableHTTPServerTransport implements Transport {
       }
     }
 
-    // A cancelled request is never answered — the SDK suppresses the response
-    // of a request whose abort signal fired — so send() never runs for its id
-    // and nothing else would ever drop its routing entry. Release it here.
-    for (const message of messages) {
-      const cancelled = CancelledNotificationSchema.safeParse(message);
-      if (cancelled.success && cancelled.data.params.requestId !== undefined) {
-        await this.releaseCancelledRequest(cancelled.data.params.requestId);
+    try {
+      // A cancelled request is never answered — the SDK suppresses the response
+      // of a request whose abort signal fired — so send() never runs for its id
+      // and nothing else would ever drop its routing entry. Release it here.
+      for (const message of messages) {
+        const cancelled = CancelledNotificationSchema.safeParse(message);
+        if (
+          cancelled.success &&
+          cancelled.data.params.requestId !== undefined
+        ) {
+          await this.releaseAbandonedRequest(cancelled.data.params.requestId);
+        }
       }
-    }
 
-    // Process messages through the transport
-    const requestInfo = { headers: Object.fromEntries(request.headers) };
-    for (const message of messages) {
-      this.onmessage?.(message, {
-        authInfo: undefined,
-        requestInfo,
-      });
+      // Process messages through the transport
+      const requestInfo = { headers: Object.fromEntries(request.headers) };
+      for (const message of messages) {
+        this.onmessage?.(message, {
+          authInfo: undefined,
+          requestInfo,
+        });
+      }
+    } catch (error) {
+      // This POST fails as a whole, so nothing will answer its requests. Left
+      // in place, their entries would reject every later use of the same IDs.
+      for (const id of requestIds) {
+        await this.releaseAbandonedRequest(id);
+      }
+      throw error;
     }
 
     // Nothing to answer: the batch was only notifications and/or responses
@@ -1045,12 +1082,13 @@ export class WebStreamableHTTPServerTransport implements Transport {
   }
 
   /**
-   * Settle the routing state of a request the client cancelled, which will
-   * therefore never produce a response: the same drain `send()` performs once
-   * a response has been written, minus the response. Idempotent, so it is a
-   * no-op if the response won the race against the cancellation.
+   * Settle the routing state of a request that will never produce a response,
+   * because the client cancelled it or dispatching its POST threw: the same
+   * drain `send()` performs once a response has been written, minus the
+   * response. Idempotent, so it is a no-op if the response won the race against
+   * the cancellation.
    */
-  private async releaseCancelledRequest(requestId: RequestId): Promise<void> {
+  private async releaseAbandonedRequest(requestId: RequestId): Promise<void> {
     const streamId = this._requestToStreamMapping.get(requestId);
     if (streamId === undefined) {
       return;
