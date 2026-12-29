@@ -793,7 +793,7 @@ async function fetchResponse(
         headers.set(
           mapping.name,
           mapping.encoding === "json"
-            ? JSON.stringify(value)
+            ? serializeJsonHeader(value)
             : serializeHeaderValue(
                 withoutNullMembers(value),
                 mapping.style,
@@ -1012,7 +1012,13 @@ function serializeHeaderValue(
   }
 
   if (Array.isArray(value)) {
-    return value.map(serializeItem).join(",");
+    return value
+      .map((item) =>
+        item !== null && typeof item === "object"
+          ? serializeJsonHeader(item)
+          : String(item),
+      )
+      .join(",");
   }
 
   return String(value);
@@ -1027,6 +1033,17 @@ function serializeItem(item: unknown): string {
   return item !== null && typeof item === "object"
     ? JSON.stringify(item)
     : String(item);
+}
+
+/**
+ * Fetch headers take byte strings. Escape each non-ASCII UTF-16 code unit
+ * in JSON so even a surrogate pair survives a round trip through the header.
+ */
+function serializeJsonHeader(value: unknown): string {
+  return JSON.stringify(value).replace(
+    /[^\x20-\x7e]/g,
+    (unit) => `\\u${unit.charCodeAt(0).toString(16).padStart(4, "0")}`,
+  );
 }
 
 /**
