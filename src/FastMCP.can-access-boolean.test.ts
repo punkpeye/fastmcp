@@ -183,4 +183,60 @@ describe("canAccess admits a session only by returning true", () => {
     expect(requireAny<Auth>(admin, false)({ role: "user" })).toBe(false);
     expect(requireAll<Auth>(true, admin)({ role: "admin" })).toBe(true);
   });
+
+  it("hides a tool whose canAccess throws and still serves the rest of the session", async () => {
+    const logger = createLogger();
+    const server = new FastMCP<Auth>({ logger, name: "T", version: "1.0.0" });
+
+    server.addTool({
+      canAccess: () => {
+        throw new Error("acl lookup failed");
+      },
+      description: "Broken ACL",
+      execute: async () => "SECRET",
+      name: "admin-dashboard",
+    });
+    server.addTool({
+      description: "Public",
+      execute: async () => "PUBLIC",
+      name: "public",
+    });
+
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "c", version: "0.0.0" });
+
+    await Promise.all([
+      server.connect(serverTransport, { role: "user" }),
+      client.connect(clientTransport),
+    ]);
+
+    try {
+      const { tools } = await client.listTools();
+
+      expect(tools.map((tool) => tool.name)).toEqual(["public"]);
+      await expect(
+        client.callTool({ arguments: {}, name: "public" }),
+      ).resolves.toMatchObject({
+        content: [{ text: "PUBLIC", type: "text" }],
+      });
+      await expect(
+        client.callTool({ arguments: {}, name: "admin-dashboard" }),
+      ).rejects.toThrow(/Unknown tool: admin-dashboard/);
+      expect(logger.warn).toHaveBeenCalledWith(
+        "[FastMCP warning] Tool 'admin-dashboard' is hidden: its canAccess threw acl lookup failed. canAccess must return a boolean synchronously.",
+      );
+
+      expect(() =>
+        server.addTool({
+          description: "Added later",
+          execute: async () => "LATER",
+          name: "later",
+        }),
+      ).not.toThrow();
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  });
 });
