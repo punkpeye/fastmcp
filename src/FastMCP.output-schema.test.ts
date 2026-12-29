@@ -67,6 +67,75 @@ test.each([
   expect(result.structuredContent).toEqual(output);
 });
 
+// The colon needs no escape, and the `u` flag that clients use rejects it.
+const escapedTime = new RegExp(String.raw`^\d{2}\:\d{2}$`);
+
+test.each([
+  {
+    name: "a Zod 4 regex",
+    pattern: String.raw`^\d{2}:\d{2}$`,
+    schema: z.object({ value: z.string().regex(escapedTime) }),
+  },
+  {
+    // zod-to-json-schema escapes every character that is not alphanumeric.
+    name: "a Zod 3 startsWith",
+    output: "https://example.com",
+    pattern: String.raw`^https:\/\/`,
+    schema: z3.object({ value: z3.string().startsWith("https://") }),
+  },
+  {
+    name: "an ArkType regex",
+    pattern: String.raw`^\d{2}:\d{2}$`,
+    schema: type({ value: escapedTime }),
+  },
+  {
+    // A class such as `\w` cannot start a range with the `u` flag.
+    name: "a regex with no Unicode form",
+    pattern: undefined,
+    schema: z.object({ value: z.string().regex(/^[\w-:]+$/) }),
+  },
+])(
+  "lists a tool whose outputSchema has $name, and still validates with it",
+  async ({ output = "09:30", pattern, schema }) => {
+    const valid = await callDiscoveredTool(schema, { value: output });
+
+    expect(valid.schema?.properties?.value).toEqual({
+      pattern,
+      type: "string",
+    });
+    expect(valid.result.isError).toBeFalsy();
+    expect(valid.result.structuredContent).toEqual({ value: output });
+
+    const invalid = await callDiscoveredTool(schema, { value: "no match" });
+
+    expect(invalid.result.isError).toBe(true);
+  },
+);
+
+test("changes the regexes of an output schema, but not its data or property names", async () => {
+  const output = { default: "09:30", example: "x", rule: { pattern: "\\:" } };
+  const { result, schema } = await callDiscoveredTool(
+    z.object({
+      default: z.string().regex(escapedTime).regex(/^0/),
+      example: z.union([z.string().regex(/^[\w-:]$/), z.number()]),
+      rule: z.object({ pattern: z.string() }).default({ pattern: "\\:" }),
+    }),
+    output,
+  );
+
+  expect(schema?.properties).toMatchObject({
+    default: {
+      allOf: [{ pattern: String.raw`^\d{2}:\d{2}$` }, { pattern: "^0" }],
+    },
+    example: { anyOf: [{ type: "string" }, { type: "number" }] },
+    rule: {
+      default: { pattern: "\\:" },
+      properties: { pattern: { type: "string" } },
+    },
+  });
+  expect(result.structuredContent).toEqual(output);
+});
+
 test("keeps strict output objects closed after tools/list", async () => {
   const { result, schema } = await callDiscoveredTool(
     z.strictObject({ warehouse_a: z.number() }),

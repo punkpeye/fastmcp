@@ -136,7 +136,16 @@ export function zodInputSchema(
       const reference = result.$ref;
       let name = operands.get(reference);
       if (!name) {
-        const path = decodeURIComponent(reference.slice(1)).split("/").slice(1);
+        let decoded: string;
+        try {
+          decoded = decodeURIComponent(reference.slice(1));
+        } catch {
+          // A pointer with malformed percent-encoding (e.g. `#/$defs/100%`)
+          // cannot be URI-decoded; fall back to the raw fragment so the
+          // referenced operand can still be cloned as open.
+          decoded = reference.slice(1);
+        }
+        const path = decoded.split("/").slice(1);
         const referenced = path.reduce<unknown>(
           (node, key) =>
             node && typeof node === "object"

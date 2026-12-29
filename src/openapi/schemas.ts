@@ -9,6 +9,8 @@ import type {
   ParameterLocation,
 } from "./types.js";
 
+import { withUnicodePattern } from "../unicodePatterns.js";
+
 /**
  * Keys whose values are name-to-schema maps: their child keys are
  * author-chosen names rather than JSON Schema keywords.
@@ -170,6 +172,7 @@ export function buildFlatSchema(
   if (
     wholeBody &&
     (hasPatternProperties(wholeBody.schema) ||
+      hasPropertyNameConstraint(wholeBody.schema) ||
       allowsUnevaluatedProperties(wholeBody.schema) ||
       (wholeBody.schema.type === "object" &&
         Object.keys(wholeBody.schema.properties ?? {}).length > 0 &&
@@ -261,7 +264,7 @@ export function buildFlatSchema(
   for (const [name, { required: isRequired, schema }] of bodyProperties) {
     const key = name === "__proto__" ? allocateAlias(`${name}__body`) : name;
     properties[key] = omitRequiredByAnnotation(
-      rewriteComponentRefs(schema),
+      rewriteComponentRefs(allowNullBesideComposition(schema)),
       "schema",
       "readOnly",
       sharedDefs,
@@ -532,7 +535,7 @@ export function resolveComponentRef(
 
   while (typeof ref === "string") {
     const name = componentSchemaName(ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = getSharedDef(sharedDefs, name);
 
     if (name === undefined || target === undefined || seen.has(name)) {
       break;
@@ -563,6 +566,41 @@ export function rewriteComponentRefs<TValue>(
   stripExamples = false,
 ): TValue {
   return rewriteNode(value, "schema", stripExamples) as TValue;
+}
+
+/**
+ * OpenAPI 3.0 specs often spell a nullable reference as `nullable: true`
+ * next to `allOf`, `anyOf`, `oneOf` or `$ref`. Widening `type` cannot express
+ * that, because the composition still rejects null, so it moves into one branch
+ * of an `anyOf` beside a null one. The other keywords stay where they are.
+ */
+function allowNullBesideComposition<TValue>(value: TValue): TValue {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    (value as OpenApiSchema).nullable !== true
+  ) {
+    return value;
+  }
+
+  const composition: [string, unknown][] = [];
+  const rest: [string, unknown][] = [];
+
+  for (const entry of Object.entries(value)) {
+    const isComposition = ["$ref", "allOf", "anyOf", "oneOf"].includes(
+      entry[0],
+    );
+    (isComposition ? composition : rest).push(entry);
+  }
+
+  if (composition.length === 0) {
+    return value;
+  }
+
+  return {
+    ...Object.fromEntries(rest),
+    anyOf: [Object.fromEntries(composition), { type: "null" }],
+  } as TValue;
 }
 
 /**
@@ -633,7 +671,7 @@ function declaresAnnotation(
 
   if (typeof schema.$ref === "string") {
     const name = componentSchemaName(schema.$ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = getSharedDef(sharedDefs, name);
 
     if (name !== undefined && target !== undefined && !seen.has(name)) {
       seen.add(name);
@@ -648,22 +686,22 @@ function declaresAnnotation(
     }
   }
 
-  const branches = schema.allOf;
+  // The null branch of a nullable reference is not another way to write the
+  // property, so its one other branch applies as an `allOf` branch does.
+  const alternatives = Array.isArray(schema.anyOf)
+    ? schema.anyOf.filter((branch) => branch?.type !== "null")
+    : [];
+  const branches = [
+    ...(Array.isArray(schema.allOf) ? schema.allOf : []),
+    ...(alternatives.length === 1 ? alternatives : []),
+  ];
 
-  return (
-    Array.isArray(branches) &&
-    branches.some(
-      (branch) =>
-        branch !== null &&
-        typeof branch === "object" &&
-        !Array.isArray(branch) &&
-        declaresAnnotation(
-          branch as OpenApiSchema,
-          annotation,
-          sharedDefs,
-          seen,
-        ),
-    )
+  return branches.some(
+    (branch) =>
+      branch !== null &&
+      typeof branch === "object" &&
+      !Array.isArray(branch) &&
+      declaresAnnotation(branch as OpenApiSchema, annotation, sharedDefs, seen),
   );
 }
 
@@ -782,10 +820,13 @@ function extractBodyProperties(
     (typeof schema.$ref === "string" ||
       ["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key])) ||
       hasPatternProperties(schema) ||
+      hasPropertyNameConstraint(schema) ||
       hasSchemaMap(schema.dependencies) ||
       hasSchemaMap(schema.dependentRequired) ||
       hasSchemaMap(schema.dependentSchemas) ||
       allowsUnevaluatedProperties(schema) ||
+      // Flattened fields cannot distinguish a JSON null from an omitted body.
+      schema.nullable === true ||
       // Count body fields independently of path, query and header arguments.
       schema.minProperties !== undefined ||
       schema.maxProperties !== undefined ||
@@ -828,9 +869,14 @@ function extractBodyProperties(
   }
 
   // Keep the declared schema intact when flattening would lose constraints.
+  // `properties` alone also accepts a string or null, which a form can't carry
+  // and `encodeFormBody` would send as an empty body, so allow only an object.
   properties.set("body", {
     required: requestBody?.required ?? false,
-    schema: declaredSchema,
+    schema:
+      wholeFormBody && schema.type !== "object"
+        ? { ...declaredSchema, nullable: false, type: "object" }
+        : declaredSchema,
   });
 
   return {
@@ -881,9 +927,11 @@ function filterReferencedDefs(
         const [first = ""] = value.slice("#/$defs/".length).split("/");
         const name = first.replaceAll("~1", "/").replaceAll("~0", "~");
 
-        if (allDefs[name] && !referenced.has(name)) {
+        const def = getSharedDef(allDefs, name);
+
+        if (def && !referenced.has(name)) {
           referenced.add(name);
-          stack.push(allDefs[name]);
+          stack.push(def);
         }
 
         continue;
@@ -956,8 +1004,23 @@ function findMediaType<TMediaType>(
   return key === undefined ? undefined : content[key];
 }
 
+function getSharedDef(
+  defs: Record<string, OpenApiSchema> | undefined,
+  name: string | undefined,
+): OpenApiSchema | undefined {
+  if (!defs || name === undefined || !Object.hasOwn(defs, name)) {
+    return undefined;
+  }
+
+  return defs[name];
+}
+
 function hasPatternProperties(schema: OpenApiSchema): boolean {
   return Object.keys(schema.patternProperties ?? {}).length > 0;
+}
+
+function hasPropertyNameConstraint(schema: OpenApiSchema): boolean {
+  return schema.propertyNames === false || hasSchemaMap(schema.propertyNames);
 }
 
 /** A nonempty object keyword, such as `dependencies` or `dependentRequired`. */
@@ -995,7 +1058,7 @@ function isAdvertisedObject(
 
   if (typeof schema.$ref === "string") {
     const name = componentSchemaName(schema.$ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = getSharedDef(sharedDefs, name);
 
     if (name === undefined || target === undefined || seen.has(name)) {
       return false;
@@ -1065,15 +1128,6 @@ function isFormObject(schema: OpenApiSchema): boolean {
     schema.$ref === undefined &&
     !["allOf", "anyOf", "oneOf"].some((key) => Array.isArray(schema[key]))
   );
-}
-
-function isUnicodePattern(pattern: string): boolean {
-  try {
-    new RegExp(pattern, "u");
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function mediaTypeEssence(value: string): string {
@@ -1157,29 +1211,6 @@ function normalizeNullable(
   }
 
   return rest;
-}
-
-/**
- * OpenAPI 3.0 patterns are ECMA-262 5.1 regular expressions, which may escape
- * any punctuation, as in `\d{2}\:\d{2}`. AJV compiles patterns with the `u` flag, which
- * rejects an escape that is not needed, and so does the MCP SDK client: in an
- * input schema the pattern fails every call to the tool, and in an output
- * schema it makes the client's `tools/list` throw for every tool. Unneeded
- * escapes are removed. A pattern that is still not valid, such as one that
- * starts with Python's `(?i)`, is dropped, and the API is left to check it.
- */
-function normalizePattern(
-  schema: Record<string, unknown>,
-): Record<string, unknown> {
-  const { pattern, ...rest } = schema;
-
-  if (typeof pattern !== "string" || isUnicodePattern(pattern)) {
-    return schema;
-  }
-
-  const unescaped = removeUnneededEscapes(pattern);
-
-  return isUnicodePattern(unescaped) ? { ...schema, pattern: unescaped } : rest;
 }
 
 /**
@@ -1316,29 +1347,6 @@ function readFormFields(
 }
 
 /**
- * Removes the backslash from punctuation that has no special meaning, which
- * does not change what the pattern matches. Letters and digits are kept: they
- * are character classes, back-references, or syntax of another language, such
- * as Python's `\Z`. A hyphen needs its backslash only inside a class.
- */
-function removeUnneededEscapes(pattern: string): string {
-  let inClass = false;
-
-  return pattern.replace(/\\(.)|[[\]]/gsu, (token, escaped?: string) => {
-    if (escaped === undefined) {
-      inClass = token === "[";
-      return token;
-    }
-
-    const isNeeded =
-      /[\dA-Za-z^$\\.*+?()[\]{}|/]/.test(escaped) ||
-      (inClass && escaped === "-");
-
-    return isNeeded ? token : escaped;
-  });
-}
-
-/**
  * Whether `name` is a property of `schema`, or of an `allOf` branch or `$ref`
  * target, and that property carries `annotation`. `oneOf` and `anyOf` are not
  * followed: another branch can omit the annotation.
@@ -1368,7 +1376,7 @@ function requiredNameHasAnnotation(
 
   if (typeof schema.$ref === "string") {
     const refName = componentSchemaName(schema.$ref);
-    const target = refName === undefined ? undefined : sharedDefs?.[refName];
+    const target = getSharedDef(sharedDefs, refName);
 
     if (refName !== undefined && target !== undefined && !seen.has(refName)) {
       seen.add(refName);
@@ -1422,7 +1430,7 @@ function resolveOutputSchema(
     Object.keys(current).length === 1
   ) {
     const name = componentSchemaName(current.$ref);
-    const target = name === undefined ? undefined : sharedDefs?.[name];
+    const target = getSharedDef(sharedDefs, name);
 
     if (name === undefined || target === undefined || seen.has(name)) {
       break;
@@ -1510,6 +1518,21 @@ function rewriteNode(
         return [key, rewriteNode(entryValue, "dependencyMap", stripExamples)];
       }
 
+      if (key === "items" || key === "additionalProperties") {
+        entryValue = allowNullBesideComposition(entryValue);
+      } else if (
+        key === "properties" &&
+        entryValue !== null &&
+        typeof entryValue === "object"
+      ) {
+        entryValue = Object.fromEntries(
+          Object.entries(entryValue).map(([name, property]) => [
+            name,
+            allowNullBesideComposition(property),
+          ]),
+        );
+      }
+
       return [key, rewriteNode(entryValue, childMode(key), stripExamples)];
     });
 
@@ -1517,5 +1540,7 @@ function rewriteNode(
 
   return mode === "schemaMap"
     ? rewritten
-    : normalizePattern(normalizeExclusiveBounds(normalizeNullable(rewritten)));
+    : withUnicodePattern(
+        normalizeExclusiveBounds(normalizeNullable(rewritten)),
+      );
 }

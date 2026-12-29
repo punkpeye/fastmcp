@@ -376,3 +376,41 @@ test("a generated alias is not rewritten as a later literal path parameter", () 
     "openapi://getX/x/{a__path}/{a__path__path}{?a__path__query,a__query}",
   );
 });
+
+test("query parameters use {&...} continuation when the path already has a query string", () => {
+  const queryOnly = buildResourceMapping(
+    route({ path: "/?Action=DescribeUsers" }),
+    "describeUsers",
+    {
+      limit: { in: "query", name: "limit" },
+      offset: { in: "query", name: "offset" },
+    },
+    undefined,
+  );
+  expect(queryOnly).toEqual({
+    args: [
+      { name: "limit", required: false },
+      { name: "offset", required: false },
+    ],
+    kind: "template",
+    uriTemplate: "openapi://describeUsers/?Action=DescribeUsers{&limit,offset}",
+  });
+
+  const pathAndQuery = buildResourceMapping(
+    route({ path: "/items/{id}?type=book" }),
+    "getBook",
+    {
+      fields: { in: "query", name: "fields" },
+      id: { in: "path", name: "id" },
+    },
+    ["id"],
+  );
+  expect(pathAndQuery).toEqual({
+    args: [
+      { name: "fields", required: false },
+      { name: "id", required: true },
+    ],
+    kind: "template",
+    uriTemplate: "openapi://getBook/items/{id}?type=book{&fields}",
+  });
+});

@@ -15,7 +15,9 @@ const MAX_BASE_LENGTH = MAX_NAME_LENGTH - 5;
  * (`server/providers/openapi/provider.py:_generate_default_name`): prefer
  * `mcpNames[operationId]`, then `operationId` (FastAPI-style `__` suffixes
  * stripped), falling back to `summary` or `{method}_{path}`; slugified and
- * capped at 56 characters, with `_2`, `_3`, ... appended on collision.
+ * capped at 56 characters, with `_2`, `_3`, ... appended on collision. A
+ * candidate that slugifies to nothing, such as a summary written in Chinese,
+ * is skipped in favor of the next one.
  *
  * Uniqueness is checked against the final (post-suffix) name, not just the
  * base — otherwise a spec whose own operationIds already look auto-suffixed
@@ -30,7 +32,7 @@ export function generateNames(
   const used = new Set<string>();
 
   for (const route of routes) {
-    const base = slugify(baseNameFor(route, mcpNames));
+    const base = baseNameFor(route, mcpNames);
     const name = uniqueName(base, (candidate) => used.has(candidate));
 
     used.add(name);
@@ -81,15 +83,25 @@ function baseNameFor(
   route: HttpRoute,
   mcpNames: Record<string, string> | undefined,
 ): string {
+  const candidates = [route.summary, `${route.method}_${route.path}`];
+
   if (route.operationId) {
     const override =
       mcpNames && Object.hasOwn(mcpNames, route.operationId)
         ? mcpNames[route.operationId]
         : undefined;
-    return override ?? route.operationId.split("__")[0];
+    candidates.unshift(override ?? route.operationId.split("__")[0]);
   }
 
-  return route.summary || `${route.method}_${route.path}`;
+  for (const candidate of candidates) {
+    const slug = slugify(candidate ?? "");
+
+    if (slug) {
+      return slug;
+    }
+  }
+
+  return "operation";
 }
 
 function slugify(value: string): string {
@@ -102,5 +114,5 @@ function slugify(value: string): string {
     // underscore the strip above already ran too early to catch.
     .replace(/_+$/, "");
 
-  return slug || "operation";
+  return slug;
 }

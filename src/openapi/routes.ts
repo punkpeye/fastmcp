@@ -103,12 +103,17 @@ function lookupPointer(
   // swagger-parser synthesizes these pointers as URI fragments (e.g. a path
   // like "/pets/{petId}" becomes "~1pets~1%7BpetId%7D"), so each segment
   // needs its "~1"/"~0" escapes undone *and* percent-decoding, in that order.
-  const segments = pointer
-    .slice(2)
-    .split("/")
-    .map((segment) =>
-      decodeURIComponent(segment.replaceAll("~1", "/").replaceAll("~0", "~")),
-    );
+  let segments: string[];
+  try {
+    segments = pointer
+      .slice(2)
+      .split("/")
+      .map((segment) =>
+        decodeURIComponent(segment.replaceAll("~1", "/").replaceAll("~0", "~")),
+      );
+  } catch {
+    return undefined;
+  }
 
   let node: unknown = document;
 

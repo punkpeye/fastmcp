@@ -168,7 +168,8 @@ export class JWKSVerifier implements TokenVerifier {
         iat: payload.iat,
         iss: payload.iss,
         jti: payload.jti || "",
-        scope: this.parseScope(payload.scope),
+        // Microsoft Entra ID and Okta name the claim `scp`.
+        scope: this.parseScope(payload.scope ?? payload.scp),
       };
 
       return {

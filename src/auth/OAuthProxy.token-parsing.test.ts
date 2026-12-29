@@ -519,6 +519,61 @@ describe("OAuthProxy - Token Response Parsing", () => {
     }
   });
 
+  // Twitch answers with a list where RFC 6749 has a space-delimited string.
+  it("signs in and refreshes when the upstream sends scope as an array", async () => {
+    const proxy = new OAuthProxy(baseConfig);
+    const { dcr, pkce, redirectUri, transaction } =
+      await registerTransaction(proxy);
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () =>
+        Response.json({
+          access_token: "upstream-access-token",
+          expires_in: 14124,
+          refresh_token: "upstream-refresh-token",
+          scope: ["chat:edit", "chat:read"],
+          token_type: "bearer",
+        }),
+      );
+    const credentials = {
+      client_id: dcr.client_id,
+      client_secret: dcr.client_secret,
+    };
+
+    try {
+      const callback = await proxy.handleCallback(
+        new Request(
+          `https://proxy.example.com/oauth/callback?code=upstream-code&state=${transaction.id}`,
+        ),
+      );
+      const location = new URL(callback.headers.get("Location")!);
+      expect(location.searchParams.get("error")).toBeNull();
+
+      const tokens = await proxy.exchangeAuthorizationCode({
+        ...credentials,
+        code: location.searchParams.get("code")!,
+        code_verifier: pkce.verifier,
+        grant_type: "authorization_code",
+        redirect_uri: redirectUri,
+      });
+      const refreshed = await proxy.exchangeRefreshToken({
+        ...credentials,
+        grant_type: "refresh_token",
+        refresh_token: tokens.refresh_token!,
+      });
+
+      for (const { access_token, scope } of [tokens, refreshed]) {
+        expect(scope).toBe("chat:edit chat:read");
+        expect(await proxy.loadUpstreamTokens(access_token)).toMatchObject({
+          scope: ["chat:edit", "chat:read"],
+        });
+      }
+    } finally {
+      fetchSpy.mockRestore();
+      proxy.destroy();
+    }
+  });
+
   describe("upstream error response handling", () => {
     it.each([
       "authorization-code exchange",
@@ -593,6 +648,48 @@ describe("OAuthProxy - Token Response Parsing", () => {
       }
     });
 
+    it.each([
+      { contentType: "application/json", enableTokenSwap: true },
+      { contentType: "application/json", enableTokenSwap: false },
+      {
+        contentType: "application/x-www-form-urlencoded",
+        enableTokenSwap: true,
+      },
+    ])(
+      "answers a refresh refused with an error object by its message ($contentType, token swap: $enableTokenSwap)",
+      async ({ contentType, enableTokenSwap }) => {
+        const proxy = new OAuthProxy({ ...baseConfig, enableTokenSwap });
+        const request = await issueRefreshRequest(proxy, "expired-token");
+        const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(
+          async () =>
+            new Response(
+              JSON.stringify({
+                error: {
+                  code: 190,
+                  message: "Session has expired.",
+                  type: "OAuthException",
+                },
+              }),
+              { headers: { "Content-Type": contentType }, status: 400 },
+            ),
+        );
+
+        try {
+          const error = await proxy
+            .exchangeRefreshToken(request)
+            .catch((e: any) => e);
+
+          expect(error.toJSON()).toEqual({
+            error: "invalid_grant",
+            error_description: "Session has expired.",
+          });
+        } finally {
+          upstream.mockRestore();
+          proxy.destroy();
+        }
+      },
+    );
+
     it("should handle non-JSON error from upstream token endpoint without crashing", async () => {
       // Disable token swap so exchangeRefreshToken goes through handlePassthroughRefresh
       const proxy = new OAuthProxy({
@@ -620,7 +717,7 @@ describe("OAuthProxy - Token Response Parsing", () => {
       try {
         await expect(proxy.exchangeRefreshToken(request)).rejects.toMatchObject(
           {
-            code: "invalid_grant",
+            code: "server_error",
             description: "Upstream returned HTTP 502 Bad Gateway",
             name: "OAuthProxyError",
             statusCode: 400,
@@ -631,6 +728,35 @@ describe("OAuthProxy - Token Response Parsing", () => {
         proxy.destroy();
       }
     });
+
+    it.each([
+      { code: "server_error", enableTokenSwap: true, status: 503 },
+      { code: "server_error", enableTokenSwap: false, status: 503 },
+      { code: "server_error", enableTokenSwap: true, status: 429 },
+      { code: "server_error", enableTokenSwap: false, status: 429 },
+      { code: "invalid_grant", enableTokenSwap: true, status: 400 },
+      { code: "invalid_grant", enableTokenSwap: false, status: 400 },
+    ])(
+      "answers a refresh with $code when the upstream sends HTTP $status and no error code (token swap: $enableTokenSwap)",
+      async ({ code, enableTokenSwap, status }) => {
+        const proxy = new OAuthProxy({ ...baseConfig, enableTokenSwap });
+        const request = await issueRefreshRequest(proxy, "refresh-token");
+        const upstream = vi
+          .spyOn(globalThis, "fetch")
+          .mockImplementation(async () =>
+            Response.json({ message: "Try again later" }, { status }),
+          );
+
+        try {
+          await expect(
+            proxy.exchangeRefreshToken(request),
+          ).rejects.toMatchObject({ code, name: "OAuthProxyError" });
+        } finally {
+          upstream.mockRestore();
+          proxy.destroy();
+        }
+      },
+    );
 
     it("should still parse JSON error bodies from upstream when available", async () => {
       const proxy = new OAuthProxy({
