@@ -231,13 +231,14 @@ export class WebStreamableHTTPServerTransport implements Transport {
   private _jsonResponseCollectors = new Map<StreamId, PendingJsonResponse>();
   private _onsessionclosed?: (sessionId: string) => Promise<void> | void;
   private _onsessioninitialized?: (sessionId: string) => Promise<void> | void;
+  private _pendingStores = new Map<Promise<EventId>, StreamId>();
   /**
    * Replays whose stream id is still being resolved. `replayEventsAfter` only
    * reveals which stream it was replaying once it settles, so a standalone
    * send during that window has nothing to test against; persist rather than
    * drop, since over-storing for the length of a replay beats losing an event.
    */
-  private _replaysInFlight = new Set<SSEStream>();
+  private _replaysInFlight = new Map<SSEStream, Set<StreamId>>();
 
   private _requestToStreamMapping = new Map<RequestId, StreamId>();
 
@@ -375,7 +376,18 @@ export class WebStreamableHTTPServerTransport implements Transport {
         try {
           let eventId: string | undefined;
           if (store) {
-            eventId = await store.storeEvent(streamId, message);
+            const pending = store.storeEvent(streamId, message);
+            this._pendingStores.set(pending, streamId);
+            try {
+              eventId = await pending;
+              if (this._pendingStores.has(pending)) {
+                for (const changed of this._replaysInFlight.values()) {
+                  changed.add(streamId);
+                }
+              }
+            } finally {
+              this._pendingStores.delete(pending);
+            }
           }
           if (writer) {
             if (eventId === undefined) {
@@ -940,19 +952,37 @@ export class WebStreamableHTTPServerTransport implements Transport {
     // transport has the same ordering for the same reason: it flushes the 200
     // headers before replaying. The cost is that once the headers are out,
     // nothing below can be reported as a status code.
-    this._replaysInFlight.add(stream);
+    const changed = new Set<StreamId>();
+    this._replaysInFlight.set(stream, changed);
     void (async () => {
       try {
-        const streamId = await eventStore.replayEventsAfter(lastEventId, {
-          send: async (eventId, message) => {
-            await this.writeSSEEventWithId(writer, eventId, message);
-          },
-        });
+        // A store can snapshot events before the live writer is registered.
+        // Catch up from the last delivered id, including writes still pending
+        // at the handoff. Never wait for writes on an unrelated stream.
+        let cursor = lastEventId;
+        let streamId: StreamId;
+        for (;;) {
+          changed.clear();
+          streamId = await eventStore.replayEventsAfter(cursor, {
+            send: async (eventId, message) => {
+              await this.writeSSEEventWithId(writer, eventId, message);
+              cursor = eventId;
+            },
+          });
+          if (this._streamGeneration !== generation) return;
 
-        // `close()` or a DELETE may have ended the session while the replay
-        // was running. Teardown already ended this replay's stream.
-        if (this._streamGeneration !== generation) {
-          return;
+          if (this._streamMapping.has(streamId)) break;
+          const pending = [...this._pendingStores]
+            .filter(([, id]) => id === streamId)
+            .map(([write]) => write);
+          if (!pending.length && !changed.has(streamId)) break;
+          if (pending.length) {
+            const settled = await Promise.race([
+              Promise.allSettled(pending),
+              writer.closed.catch(() => undefined),
+            ]);
+            if (!settled || this._streamGeneration !== generation) return;
+          }
         }
 
         // The pre-check above runs against the id the store predicts, and only
@@ -1157,8 +1187,12 @@ export class WebStreamableHTTPServerTransport implements Transport {
   private async teardownStreams(): Promise<void> {
     this._streamGeneration += 1;
     // A replay can be writing before its store has returned the stream id.
-    const streams = [...this._streamMapping.values(), ...this._replaysInFlight];
+    const streams = [
+      ...this._streamMapping.values(),
+      ...this._replaysInFlight.keys(),
+    ];
     this._replaysInFlight.clear();
+    this._pendingStores.clear();
     this._streamMapping.clear();
     // Per-session, like the session id: this instance stays usable, and the
     // next session starts having opened no standalone stream of its own.
