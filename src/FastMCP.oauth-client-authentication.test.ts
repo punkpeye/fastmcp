@@ -69,12 +69,16 @@ describe("OAuth proxy client authentication", () => {
   /** When set, the upstream token endpoint refuses with this error. */
   let upstreamRefusal: { error: string; error_description: string } | undefined;
 
+  /** When set, answers in place of the upstream token endpoint. */
+  let upstreamAnswer: (() => Response) | undefined;
+
   const stubUpstream = () => {
     const realFetch = globalThis.fetch;
     let issued = 0;
 
     upstreamTokenRequests = [];
     upstreamRefusal = undefined;
+    upstreamAnswer = undefined;
 
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = input instanceof Request ? input.url : String(input);
@@ -98,6 +102,10 @@ describe("OAuth proxy client authentication", () => {
       upstreamTokenRequests.push(
         new URLSearchParams(init?.body as URLSearchParams),
       );
+
+      if (upstreamAnswer) {
+        return upstreamAnswer();
+      }
 
       if (upstreamRefusal) {
         return Response.json(upstreamRefusal, { status: 401 });
@@ -1048,6 +1056,52 @@ describe("OAuth proxy client authentication", () => {
 
         // The same refresh token works once the upstream accepts the proxy.
         upstreamRefusal = undefined;
+        const retried = await http.refresh(tokens.refresh_token, credentials);
+        expect(retried.response.status).toBe(200);
+      },
+    );
+  });
+
+  describe("an upstream that fails", () => {
+    const failures = [
+      {
+        answer: () => {
+          throw new TypeError("fetch failed");
+        },
+        failure: "cannot be reached",
+      },
+      {
+        answer: () => new Response("<h1>Maintenance</h1>"),
+        failure: "answers with a page that is not JSON",
+      },
+    ];
+
+    it.each(
+      failures.flatMap((failure) => [
+        { ...failure, enableTokenSwap: true },
+        { ...failure, enableTokenSwap: false },
+      ]),
+    )(
+      "answers a refresh with server_error when it $failure (token swap: $enableTokenSwap)",
+      async ({ answer, enableTokenSwap }) => {
+        const http = await serve({ enableTokenSwap });
+        const { body: client } = await http.register();
+        const credentials = {
+          authorization: basic(client.client_id, client.client_secret!),
+        };
+        const { body: tokens } = await http.redeem(
+          await http.authorizeCode(client.client_id),
+          credentials,
+        );
+
+        upstreamAnswer = answer;
+        const failed = await http.refresh(tokens.refresh_token, credentials);
+
+        expect(failed.response.status).toBe(400);
+        expect(failed.body).toEqual({ error: "server_error" });
+
+        // The same refresh token works once the upstream is back.
+        upstreamAnswer = undefined;
         const retried = await http.refresh(tokens.refresh_token, credentials);
         expect(retried.response.status).toBe(200);
       },

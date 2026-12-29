@@ -2290,7 +2290,7 @@ export class OAuthProxy {
    * recognised here, from the body, rather than left to fail the token schema
    * parse. Without this the upstream's own diagnosis (`bad_verification_code`,
    * `invalid_grant`, …) is replaced by a `ZodError`, which the routes answer as
-   * `server_error` (callback) or `invalid_request` (token).
+   * `server_error`.
    *
    * The upstream's code is kept as the `OAuthProxyError` code, and its
    * description when it sent one, so the client is told what the provider
