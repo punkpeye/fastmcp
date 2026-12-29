@@ -957,8 +957,11 @@ function requestUrl(baseUrl: string, path: string, query: string): URL {
   server.hash = "";
   // Parse the path rather than assign it to `pathname`, which would encode a
   // `#` in it: Box's spec has paths like `/files/{file_id}#get_shared_link`.
+  // A path may also have a query of its own, as in `/?Action=DescribeUsers`.
   const url = new URL(server.href.replace(/\/$/, "") + path);
-  url.search = [serverQuery, query].filter(Boolean).join("&");
+  url.search = [serverQuery, url.search.slice(1), query]
+    .filter(Boolean)
+    .join("&");
   url.hash = "";
 
   return url;
