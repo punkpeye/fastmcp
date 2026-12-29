@@ -1406,6 +1406,65 @@ test.each(
 );
 
 test.each([
+  { base: {}, label: "no type", sibling: {} },
+  { base: { type: ["object", "null"] }, label: "null allowed", sibling: {} },
+  { base: {}, label: "nullable reference", sibling: { nullable: true } },
+])(
+  "a form body with fields beside a reference takes only an object: $label",
+  async ({ base, sibling }) => {
+    const spec = {
+      ...structuredClone(WIDGETS_SPEC),
+      components: {
+        schemas: {
+          Base: {
+            properties: { id: { type: "string" } },
+            required: ["id"],
+            ...base,
+          },
+        },
+      },
+      openapi: "3.1.0",
+    };
+    Object.assign(spec.paths["/widgets"].post.requestBody, {
+      content: {
+        [FORM_CONTENT_TYPE]: {
+          schema: {
+            $ref: "#/components/schemas/Base",
+            properties: { label: { type: "string" } },
+            ...sibling,
+          },
+        },
+      },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+    try {
+      for (const body of ["id=W1&label=lamp", ["W1"], 1, null]) {
+        const rejected = await client.callTool({
+          arguments: { body },
+          name: "createWidget",
+        });
+        expect(fetchImpl, JSON.stringify(body)).not.toHaveBeenCalled();
+        expect(rejected.isError).toBe(true);
+      }
+
+      await client.callTool({
+        arguments: { body: { id: "W1", label: "lamp" } },
+        name: "createWidget",
+      });
+      expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+        "https://api.example.com/widgets",
+        expect.objectContaining({ body: "id=W1&label=lamp" }),
+      );
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
+test.each([
   {
     dependentSchemas: {
       card: { properties: { cvc: { type: "string" } }, required: ["cvc"] },

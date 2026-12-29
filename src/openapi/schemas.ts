@@ -867,9 +867,14 @@ function extractBodyProperties(
   }
 
   // Keep the declared schema intact when flattening would lose constraints.
+  // `properties` alone also accepts a string or null, which a form can't carry
+  // and `encodeFormBody` would send as an empty body, so allow only an object.
   properties.set("body", {
     required: requestBody?.required ?? false,
-    schema: declaredSchema,
+    schema:
+      wholeFormBody && schema.type !== "object"
+        ? { ...declaredSchema, nullable: false, type: "object" }
+        : declaredSchema,
   });
 
   return {
