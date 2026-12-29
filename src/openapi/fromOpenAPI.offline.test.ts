@@ -1264,6 +1264,58 @@ test.each([
   },
 );
 
+test.each([false, true])(
+  "a nullable JSON object distinguishes null from an omitted body (required=%s)",
+  async (required) => {
+    const spec = structuredClone(WIDGETS_SPEC);
+    const { requestBody } = spec.paths["/widgets"].post;
+    Object.assign(requestBody, { required });
+    Object.assign(requestBody.content["application/json"].schema, {
+      nullable: true,
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+
+    try {
+      const { tools } = await client.listTools();
+      const advertised = jsonSchemaAdapter(tools[0].inputSchema)["~standard"];
+      for (const { args, expectedBody, valid } of [
+        { args: { body: null }, expectedBody: "null", valid: true },
+        {
+          args: { body: { name: "lamp" } },
+          expectedBody: '{"name":"lamp"}',
+          valid: true,
+        },
+        { args: { body: {} }, valid: false },
+        { args: {}, valid: !required },
+      ]) {
+        fetchImpl.mockClear();
+        const result = await client.callTool({
+          arguments: args,
+          name: "createWidget",
+        });
+        const { issues } = await advertised.validate(args);
+        if (valid) {
+          expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+          expect(issues).toBeUndefined();
+          expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+            "https://api.example.com/widgets",
+            expect.objectContaining({ body: expectedBody }),
+          );
+        } else {
+          expect(result.isError).toBe(true);
+          expect(issues).toBeDefined();
+          expect(fetchImpl).not.toHaveBeenCalled();
+        }
+      }
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
 test("a JSON request body with not rejects the forbidden combination before the request", async () => {
   const spec = structuredClone(WIDGETS_SPEC);
   const media: { schema: Record<string, unknown> } =

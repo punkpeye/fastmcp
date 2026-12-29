@@ -786,6 +786,8 @@ function extractBodyProperties(
       hasSchemaMap(schema.dependentRequired) ||
       hasSchemaMap(schema.dependentSchemas) ||
       allowsUnevaluatedProperties(schema) ||
+      // Flattened fields cannot distinguish a JSON null from an omitted body.
+      schema.nullable === true ||
       // Count body fields independently of path, query and header arguments.
       schema.minProperties !== undefined ||
       schema.maxProperties !== undefined ||
