@@ -174,6 +174,62 @@ describe("buildDevCommand", () => {
     expect(command.at(-1)).toBe(`{"text":"it's"}`);
   });
 
+  it.each([{ text: "R&D <a> | b^2 > c" }, { text: 'say "hi" & C:\\R&D' }])(
+    "keeps the value of $text without characters special to cmd.exe",
+    (args) => {
+      const command = buildDevCommand({
+        configPath: "/tmp/cfg.json",
+        file: "server.ts",
+        tool: "echo",
+        toolArgs: JSON.stringify(args, null, 2),
+      });
+      const toolArgs = command.at(-1)!;
+
+      expect(toolArgs).not.toMatch(/[&<>^|\r\n]/);
+      expect(JSON.parse(toolArgs)).toEqual(args);
+    },
+  );
+
+  it("leaves invalid tool args for mcp-cli to report", () => {
+    const command = buildDevCommand({
+      configPath: "/tmp/cfg.json",
+      file: "server.ts",
+      tool: "echo",
+      toolArgs: "{a&b}",
+    });
+
+    expect(command.at(-1)).toBe("{a&b}");
+  });
+
+  // Goes through the real npx.cmd, which cmd.exe has to parse.
+  it.runIf(process.platform === "win32")(
+    "gets tool args through npx on Windows",
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), "fastmcp-dev-"));
+      const recorder = join(dir, "record.mjs");
+      const args = { text: 'R&D | "a > b" ^ %PATH%' };
+
+      try {
+        await writeFile(
+          recorder,
+          "console.log(JSON.stringify(process.argv.slice(2)));",
+        );
+        const toolArgs = buildDevCommand({
+          configPath: "cfg.json",
+          file: "server.ts",
+          tool: "echo",
+          toolArgs: JSON.stringify(args, null, 2),
+        }).at(-1)!;
+        const { stdout } = await execa("npx", ["tsx", recorder, toolArgs]);
+
+        expect(JSON.parse(JSON.parse(stdout)[0])).toEqual(args);
+      } finally {
+        await rm(dir, { force: true, recursive: true });
+      }
+    },
+    20_000,
+  );
+
   it("keeps paths containing spaces intact", () => {
     const command = buildDevCommand({
       configPath: "/tmp/my configs/cfg.json",
