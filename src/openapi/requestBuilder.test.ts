@@ -1795,6 +1795,33 @@ test("a JSON content header and cookie are JSON text", async () => {
   expect(headers.get("cookie")).toBe(`filter=${encodeURIComponent(json)}`);
 });
 
+test.each(["json", "array"] as const)(
+  "a header with %s encoding round-trips Unicode through Fetch",
+  async (kind) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+    const filter = { city: "東京", label: "café 📈" };
+
+    await executeRequest({
+      args: { filter: kind === "json" ? filter : [filter] },
+      fetchImpl,
+      parameterMap: {
+        filter: {
+          encoding: kind === "json" ? "json" : undefined,
+          in: "header",
+          name: "X-Filter",
+        },
+      },
+      route: route({ path: "/items" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+
+    const headers = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
+    const value = headers.get("x-filter")!;
+    expect(value).toMatch(/^[\x20-\x7e]+$/);
+    expect(JSON.parse(value)).toEqual(filter);
+  },
+);
+
 test("a JSON content path parameter is one encoded segment", async () => {
   const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
   const filter = { path: "a/b" };
