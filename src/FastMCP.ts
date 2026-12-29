@@ -2163,15 +2163,49 @@ export class FastMCPSession<
    * client that never opened the optional standalone GET stream. A JSON
    * response cannot carry it, and a transport passed to `connect()` does not
    * say which mode it uses, so those keep the session's standalone stream.
+   *
+   * It is withdrawn when `signal` aborts, or the client would keep asking the
+   * user a question nobody waits on. The SDK never stops listening to the
+   * signal it is given and would also cancel an elicitation that was already
+   * answered, so it gets one that only follows `signal` until the answer.
    */
-  #createElicit(requestId: RequestId): Context<T>["elicit"] {
-    return (params, options) =>
-      this.#server.elicitInput(
-        params,
-        this.#enableJsonResponse === false
-          ? { ...options, relatedRequestId: requestId }
-          : options,
+  #createElicit(
+    requestId: RequestId,
+    signal?: AbortSignal,
+  ): Context<T>["elicit"] {
+    return async (params, options) => {
+      const source = AbortSignal.any(
+        [signal, options?.signal].filter((source) => source !== undefined),
       );
+      const elicitAbort = new AbortController();
+      // Closing the session rejects the elicitation with "Connection closed",
+      // and leaves no client to send a cancellation to. The SDK aborts the
+      // request before it reports the close, so look once it has.
+      const forwardAbort = () =>
+        queueMicrotask(() => {
+          if (!this.#abortController.signal.aborted) {
+            elicitAbort.abort(source.reason);
+          }
+        });
+
+      if (source.aborted) {
+        elicitAbort.abort(source.reason);
+      } else {
+        source.addEventListener("abort", forwardAbort, { once: true });
+      }
+
+      try {
+        return await this.#server.elicitInput(params, {
+          ...options,
+          ...(this.#enableJsonResponse === false
+            ? { relatedRequestId: requestId }
+            : {}),
+          signal: elicitAbort.signal,
+        });
+      } finally {
+        source.removeEventListener("abort", forwardAbort);
+      }
+    };
   }
 
   /**
@@ -2194,7 +2228,7 @@ export class FastMCPSession<
       client: {
         version: this.#server.getClientVersion(),
       },
-      elicit: this.#createElicit(requestId),
+      elicit: this.#createElicit(requestId, signal),
       log: this.#createLog(sendNotification),
       requestId:
         typeof meta?.requestId === "string" ? meta.requestId : undefined,
@@ -3502,7 +3536,7 @@ export class FastMCPSession<
               client: {
                 version: this.#server.getClientVersion(),
               },
-              elicit: this.#createElicit(extra.requestId),
+              elicit: this.#createElicit(extra.requestId, signal),
               log,
               reportProgress,
               requestId:
