@@ -225,49 +225,72 @@ function fromDraft04(schema: JsonSchemaObject): JsonSchemaObject {
 }
 
 /**
- * Whether a `$ref` in the schema needs an `id`: it names one, or it is a pointer
- * (`#` or `#/...`) to something in `base`, the nearest subschema around it that
- * has an `id`.
+ * Whether a `$ref` in a schema position needs an `id`: it names one, or it is a
+ * pointer (`#` or `#/...`) to something in `base`, the nearest subschema around
+ * it that has an `id`. Walks the same schema positions as `withDollarIds` so
+ * data and extension keywords (such as `default`, `enum`, or `x-examples`)
+ * cannot make an unused `id` look referenced.
  */
-function refersToId(value: unknown, base?: object): boolean {
+function refersToId(
+  value: unknown,
+  base?: object,
+  isSchemaMap = false,
+): boolean {
+  if (Array.isArray(value)) {
+    return value.some((item) => refersToId(item, base));
+  }
+
   if (!value || typeof value !== "object") {
     return false;
   }
 
-  const { $ref, id } = value as Record<string, unknown>;
+  if (!isSchemaMap) {
+    const { $ref, id } = value as Record<string, unknown>;
 
-  if (typeof $ref === "string") {
-    if ($ref !== "#" && !$ref.startsWith("#/")) {
-      return true;
-    }
-
-    try {
-      const target =
-        base &&
-        decodeURIComponent($ref)
-          .split("/")
-          .slice(1)
-          // JSON Pointer escapes, per RFC 6901.
-          .map((segment) => segment.replaceAll("~1", "/").replaceAll("~0", "~"))
-          .reduce<unknown>(
-            (node, key) =>
-              Object.hasOwn(Object(node), key)
-                ? (node as Record<string, unknown>)[key]
-                : undefined,
-            base,
-          );
-
-      if (target !== undefined) {
+    if (typeof $ref === "string") {
+      if ($ref !== "#" && !$ref.startsWith("#/")) {
         return true;
       }
-    } catch {
-      // A pointer that cannot be decoded, such as `#/100%`, leads to nothing.
+
+      try {
+        const target =
+          base &&
+          decodeURIComponent($ref)
+            .split("/")
+            .slice(1)
+            // JSON Pointer escapes, per RFC 6901.
+            .map((segment) =>
+              segment.replaceAll("~1", "/").replaceAll("~0", "~"),
+            )
+            .reduce<unknown>(
+              (node, key) =>
+                Object.hasOwn(Object(node), key)
+                  ? (node as Record<string, unknown>)[key]
+                  : undefined,
+              base,
+            );
+
+        if (target !== undefined) {
+          return true;
+        }
+      } catch {
+        // A pointer that cannot be decoded, such as `#/100%`, leads to nothing.
+      }
+    } else if (typeof id === "string" && !id.startsWith("#")) {
+      base = value;
     }
-  } else if (typeof id === "string" && !id.startsWith("#")) {
-    base = value;
   }
 
-  return Object.values(value).some((child) => refersToId(child, base));
+  return Object.entries(value).some(([key, child]) => {
+    if (isSchemaMap || SUBSCHEMA_KEYS.has(key)) {
+      return refersToId(child, base);
+    }
+
+    return (
+      (key === "dependencies" || SCHEMA_MAP_KEYS.has(key)) &&
+      refersToId(child, base, true)
+    );
+  });
 }
 
 function toIssue(error: AjvErrorObject): StandardSchemaV1.Issue {
