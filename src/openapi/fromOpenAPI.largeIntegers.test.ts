@@ -104,8 +104,11 @@ test.each([
   await client.close();
 });
 
-test("a payload with its own content list keeps every digit", async () => {
-  const body = '{"content":[{"id":1234567890123456789}],"totalPages":1}';
+test.each([
+  '{"content":[{"id":1234567890123456789}],"totalPages":1}',
+  '{"content":[{"id":1234567890123456789}]}',
+  '{"content":[{"type":"text","text":"hi","_meta":{"id":1234567890123456789}}]}',
+])("keeps every digit in a payload's content list: %s", async (body) => {
   const client = await connect(body, { schema: { type: "object" } });
   await client.listTools();
 
