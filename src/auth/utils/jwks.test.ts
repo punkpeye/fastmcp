@@ -45,6 +45,25 @@ describe("JWKSVerifier", () => {
       expect(result.claims?.scope).toEqual(["read:user", "write:data"]);
     });
 
+    it.each([
+      ["a Microsoft Entra ID token", "User.Read Mail.Read"],
+      ["an Okta token", ["User.Read", "Mail.Read"]],
+    ])("should read the scopes of %s from scp", async (_, scp) => {
+      const result = await verifyPayload({ scp, sub: "user-1" });
+
+      expect(result.claims?.scope).toEqual(["User.Read", "Mail.Read"]);
+    });
+
+    it("should prefer scope when a token has both claims", async () => {
+      const result = await verifyPayload({
+        scope: "read:user",
+        scp: "write:data",
+        sub: "user-1",
+      });
+
+      expect(result.claims?.scope).toEqual(["read:user"]);
+    });
+
     it("should default a missing scope to an empty array", async () => {
       const result = await verifyPayload({ sub: "user-1" });
 

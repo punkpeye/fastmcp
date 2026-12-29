@@ -1264,6 +1264,65 @@ test.each([
   },
 );
 
+test.each([
+  { openapi: "3.0.3", required: false },
+  { openapi: "3.0.3", required: true },
+  { openapi: "3.1.0", required: false },
+  { openapi: "3.1.0", required: true },
+])(
+  "a nullable JSON object distinguishes null from an omitted body (OpenAPI $openapi, required=$required)",
+  async ({ openapi, required }) => {
+    const spec = structuredClone(WIDGETS_SPEC);
+    spec.openapi = openapi;
+    const { requestBody } = spec.paths["/widgets"].post;
+    Object.assign(requestBody, { required });
+    Object.assign(
+      requestBody.content["application/json"].schema,
+      openapi === "3.0.3" ? { nullable: true } : { type: ["object", "null"] },
+    );
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+
+    try {
+      const { tools } = await client.listTools();
+      const advertised = jsonSchemaAdapter(tools[0].inputSchema)["~standard"];
+      for (const { args, expectedBody, valid } of [
+        { args: { body: null }, expectedBody: "null", valid: true },
+        {
+          args: { body: { name: "lamp" } },
+          expectedBody: '{"name":"lamp"}',
+          valid: true,
+        },
+        { args: { body: {} }, valid: false },
+        { args: {}, valid: !required },
+      ]) {
+        fetchImpl.mockClear();
+        const result = await client.callTool({
+          arguments: args,
+          name: "createWidget",
+        });
+        const { issues } = await advertised.validate(args);
+        if (valid) {
+          expect(result.isError, JSON.stringify(result.content)).toBeFalsy();
+          expect(issues).toBeUndefined();
+          expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+            "https://api.example.com/widgets",
+            expect.objectContaining({ body: expectedBody }),
+          );
+        } else {
+          expect(result.isError).toBe(true);
+          expect(issues).toBeDefined();
+          expect(fetchImpl).not.toHaveBeenCalled();
+        }
+      }
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
 test("a JSON request body with not rejects the forbidden combination before the request", async () => {
   const spec = structuredClone(WIDGETS_SPEC);
   const media: { schema: Record<string, unknown> } =
@@ -1398,6 +1457,65 @@ test.each(
           expect.objectContaining({ body: undefined }),
         );
       }
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
+test.each([
+  { base: {}, label: "no type", sibling: {} },
+  { base: { type: ["object", "null"] }, label: "null allowed", sibling: {} },
+  { base: {}, label: "nullable reference", sibling: { nullable: true } },
+])(
+  "a form body with fields beside a reference takes only an object: $label",
+  async ({ base, sibling }) => {
+    const spec = {
+      ...structuredClone(WIDGETS_SPEC),
+      components: {
+        schemas: {
+          Base: {
+            properties: { id: { type: "string" } },
+            required: ["id"],
+            ...base,
+          },
+        },
+      },
+      openapi: "3.1.0",
+    };
+    Object.assign(spec.paths["/widgets"].post.requestBody, {
+      content: {
+        [FORM_CONTENT_TYPE]: {
+          schema: {
+            $ref: "#/components/schemas/Base",
+            properties: { label: { type: "string" } },
+            ...sibling,
+          },
+        },
+      },
+    });
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+    try {
+      for (const body of ["id=W1&label=lamp", ["W1"], 1, null]) {
+        const rejected = await client.callTool({
+          arguments: { body },
+          name: "createWidget",
+        });
+        expect(fetchImpl, JSON.stringify(body)).not.toHaveBeenCalled();
+        expect(rejected.isError).toBe(true);
+      }
+
+      await client.callTool({
+        arguments: { body: { id: "W1", label: "lamp" } },
+        name: "createWidget",
+      });
+      expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+        "https://api.example.com/widgets",
+        expect.objectContaining({ body: "id=W1&label=lamp" }),
+      );
     } finally {
       await client.close();
       await server.stop();
@@ -1640,16 +1758,38 @@ test.each([
   },
 );
 
-test("keeps extra fields declared by unevaluatedProperties on a JSON request body", async () => {
+test.each([
+  {
+    cases: [
+      { body: { name: "lamp", "x-color": "blue" }, valid: true },
+      { body: { color: "blue", name: "lamp" }, valid: false },
+    ],
+    rules: { propertyNames: { pattern: "^(name|x-[a-z]+)$" } },
+  },
+  {
+    cases: [
+      { body: {}, valid: true },
+      { body: { name: "lamp" }, valid: false },
+    ],
+    rules: { propertyNames: false },
+  },
+  {
+    cases: [
+      { body: { name: "lamp", sku: "a1" }, valid: true },
+      { body: { name: "lamp" }, valid: true },
+      { body: { name: "lamp", sku: 1 }, valid: false },
+    ],
+    rules: { required: ["name"], unevaluatedProperties: { type: "string" } },
+  },
+])("preserves $rules on a JSON request body", async ({ cases, rules }) => {
   const spec = structuredClone(WIDGETS_SPEC);
   spec.openapi = "3.1.0";
   const media: { schema: Record<string, unknown> } =
     spec.paths["/widgets"].post.requestBody.content["application/json"];
   media.schema = {
+    ...rules,
     properties: { name: { type: "string" } },
-    required: ["name"],
     type: "object",
-    unevaluatedProperties: { type: "string" },
   };
 
   const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
@@ -1658,11 +1798,7 @@ test("keeps extra fields declared by unevaluatedProperties on a JSON request bod
   try {
     const { tools } = await client.listTools();
     const advertised = jsonSchemaAdapter(tools[0].inputSchema)["~standard"];
-    for (const { body, valid } of [
-      { body: { name: "lamp", sku: "a1" }, valid: true },
-      { body: { name: "lamp" }, valid: true },
-      { body: { name: "lamp", sku: 1 }, valid: false },
-    ]) {
+    for (const { body, valid } of cases) {
       fetchImpl.mockClear();
       const validation = await advertised.validate({ body });
       const result = await client.callTool({
@@ -1690,16 +1826,20 @@ test("keeps extra fields declared by unevaluatedProperties on a JSON request bod
   }
 });
 
-test("unevaluatedProperties false still flattens a JSON object", async () => {
+test.each([
+  { propertyNames: true },
+  { propertyNames: {} },
+  { unevaluatedProperties: false },
+])("still flattens a JSON object with %j", async (rules) => {
   const spec = structuredClone(WIDGETS_SPEC);
   spec.openapi = "3.1.0";
   const media: { schema: Record<string, unknown> } =
     spec.paths["/widgets"].post.requestBody.content["application/json"];
   media.schema = {
+    ...rules,
     properties: { name: { type: "string" } },
     required: ["name"],
     type: "object",
-    unevaluatedProperties: false,
   };
 
   const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
@@ -3585,6 +3725,49 @@ test("a pattern with an escape AJV rejects validates input and keeps tools/list 
 
     const result = await client.callTool({
       arguments: { name: "sprocket", opensAt: "09:30" },
+      name: "createTypedWidget",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual(payload);
+  } finally {
+    await Promise.all(server.sessions.map((session) => session.close()));
+    await client.close();
+    await server.stop();
+  }
+});
+
+test("a patternProperties key with an escape AJV rejects validates input and keeps tools/list and structured output working", async () => {
+  const spec = structuredClone(WIDGETS_TYPED_SPEC);
+  spec.openapi = "3.1.0";
+  const operation = spec.paths["/widgets/typed"].post;
+  const patternProperties = { [String.raw`^x\-`]: { type: "integer" } };
+  Object.assign(operation.requestBody.content["application/json"].schema, {
+    patternProperties,
+  });
+  Object.assign(operation.responses[200].content["application/json"].schema, {
+    patternProperties,
+  });
+  const payload = { id: "w1", name: "sprocket", "x-stock": 5 };
+  const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(payload));
+  const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+  const client = await connect(server);
+
+  try {
+    const { tools } = await client.listTools();
+    expect(tools.map(({ name }) => name)).toContain("createTypedWidget");
+
+    const invalid = await client.callTool({
+      arguments: { body: { name: "sprocket", "x-stock": "five" } },
+      name: "createTypedWidget",
+    });
+    expect(invalid).toMatchObject({
+      content: [{ text: expect.stringMatching(/must be integer/) }],
+      isError: true,
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const result = await client.callTool({
+      arguments: { body: { name: "sprocket", "x-stock": 5 } },
       name: "createTypedWidget",
     });
     expect(result.isError).toBeFalsy();
@@ -5513,6 +5696,85 @@ test("enforces both referenced base and sibling requirements on an OpenAPI 3.1 r
       name: "getWidget",
     });
     expect(missingBase.isError).toBe(true);
+  } finally {
+    await server.sessions[0]?.close();
+    await client.close();
+    await server.stop();
+  }
+});
+
+test.each([
+  { allOf: [{ $ref: "#/components/schemas/Owner" }] },
+  { oneOf: [{ $ref: "#/components/schemas/Owner" }] },
+  { $ref: "#/components/schemas/Owner" },
+])("`nullable: true` next to %j accepts null", async (reference) => {
+  const properties = { owner: { ...reference, nullable: true } };
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockImplementationOnce(async () => Response.json({ owner: null }))
+    .mockImplementationOnce(async () => Response.json({ owner: { name: 1 } }));
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      components: {
+        schemas: {
+          Owner: {
+            properties: { name: { type: "string" } },
+            type: "object",
+          },
+          Pet: { properties, required: ["owner"], type: "object" },
+        },
+      },
+      info: { title: "Pets API", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/pet": {
+          put: {
+            operationId: "updatePet",
+            requestBody: {
+              content: {
+                "application/json": { schema: { properties, type: "object" } },
+              },
+              required: true,
+            },
+            responses: {
+              200: {
+                content: {
+                  "application/json": {
+                    schema: { $ref: "#/components/schemas/Pet" },
+                  },
+                },
+                description: "OK",
+              },
+            },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    // Listing first makes the client validate structured content as well.
+    await client.listTools();
+
+    const result = await client.callTool({
+      arguments: { owner: null },
+      name: "updatePet",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({ owner: null });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://api.example.com/pet",
+      expect.objectContaining({ body: '{"owner":null}' }),
+    );
+
+    const mismatch = await client.callTool({
+      arguments: { owner: { name: "Ada" } },
+      name: "updatePet",
+    });
+    expect(mismatch.isError).toBe(true);
   } finally {
     await server.sessions[0]?.close();
     await client.close();

@@ -21,7 +21,8 @@ export type ResourceMapping =
  * OpenAPI's `{petId}` path-parameter syntax is already valid RFC 6570 simple
  * string expansion, so the route's own path is reused verbatim except where
  * a flat key was collision-suffixed. Query parameters are appended as an
- * RFC 6570 query-expansion segment (`{?a,b}`), which `uri-templates`
+ * RFC 6570 query-expansion segment (`{?a,b}`, or `{&a,b}` continuation when
+ * the path already includes a query string), which `uri-templates`
  * (already a FastMCP dependency — see its own resource-template dispatch in
  * FastMCP.ts) parses and fills the same way it does path variables.
  */
@@ -67,9 +68,13 @@ export function buildResourceMapping(
     },
   );
 
+  // Use RFC 6570 §3.2.9 query continuation (`{&...}`) when the operation path
+  // already carries a query string so expansion produces `&k=v` instead of a
+  // second `?`.
+  const queryOperator = path.split("#", 1)[0].includes("?") ? "&" : "?";
   const uriTemplate =
     `openapi://${name}${path}` +
-    (queryKeys.length > 0 ? `{?${queryKeys.join(",")}}` : "");
+    (queryKeys.length > 0 ? `{${queryOperator}${queryKeys.join(",")}}` : "");
 
   return { args, kind: "template", uriTemplate };
 }

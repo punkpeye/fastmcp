@@ -442,6 +442,157 @@ test("removes the draft-04 ids of a schema whose refs are pointers from the root
   expect(invalid.issues?.length).toBeGreaterThan(0);
 });
 
+test("removes unused draft-04 ids when $ref only appears in data or extension keywords", async () => {
+  const sharedId = "http://example.com/shared.json";
+  const schema = jsonSchemaAdapter({
+    $schema: "http://json-schema.org/draft-04/schema#",
+    dependencies: {
+      a: ["b"],
+      c: { default: { $ref: "https://example.com/not-a-schema" } },
+    },
+    id: sharedId,
+    properties: {
+      // A property named `$ref` is a schema-map entry, not a schema keyword.
+      $ref: { type: "string" },
+      a: {
+        const: { $ref: "https://example.com/const" },
+        default: { $ref: "https://example.com/default" },
+        enum: [{ $ref: "https://example.com/enum" }],
+        example: { $ref: "https://example.com/example" },
+        examples: [{ $ref: "https://example.com/examples" }],
+        id: "http://example.com/nested.json",
+        type: "object",
+      },
+      b: {
+        // Local pointer matching the enclosing subschema id is still data here.
+        default: { $ref: "#" },
+        id: "http://example.com/local.json",
+        type: "object",
+      },
+    },
+    type: "object",
+    "x-examples": { first: { $ref: "https://example.com/ext" } },
+  });
+
+  await expect(toJsonSchema(schema)).resolves.toEqual({
+    $schema: "http://json-schema.org/draft-07/schema#",
+    dependencies: {
+      a: ["b"],
+      c: { default: { $ref: "https://example.com/not-a-schema" } },
+    },
+    properties: {
+      $ref: { type: "string" },
+      a: {
+        const: { $ref: "https://example.com/const" },
+        default: { $ref: "https://example.com/default" },
+        enum: [{ $ref: "https://example.com/enum" }],
+        example: { $ref: "https://example.com/example" },
+        examples: [{ $ref: "https://example.com/examples" }],
+        type: "object",
+      },
+      b: {
+        default: { $ref: "#" },
+        type: "object",
+      },
+    },
+    type: "object",
+    "x-examples": { first: { $ref: "https://example.com/ext" } },
+  });
+
+  const server = new FastMCP({
+    name: "Draft-04 data-ref server",
+    version: "1.0.0",
+  });
+  server.addTool({
+    execute: async () => ({ a: {} }),
+    name: "first",
+    outputSchema: jsonSchemaAdapter({
+      $schema: "http://json-schema.org/draft-04/schema#",
+      id: sharedId,
+      properties: {
+        a: { default: { $ref: "https://example.com/doc" }, type: "object" },
+      },
+      required: ["a"],
+      type: "object",
+    }),
+  });
+  server.addTool({
+    execute: async () => ({ text: "ok" }),
+    name: "second",
+    outputSchema: jsonSchemaAdapter({
+      $schema: "http://json-schema.org/draft-04/schema#",
+      id: sharedId,
+      properties: {
+        note: {
+          example: { $ref: "https://example.com/other" },
+          type: "string",
+        },
+        text: { type: "string" },
+      },
+      required: ["text"],
+      type: "object",
+    }),
+  });
+  const port = await getTestPort();
+  const client = new Client({
+    name: "Draft-04 data-ref client",
+    version: "1.0.0",
+  });
+  await server.start({ httpStream: { port }, transportType: "httpStream" });
+
+  try {
+    await client.connect(
+      new StreamableHTTPClientTransport(
+        new URL(`http://localhost:${port}/mcp`),
+      ),
+    );
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.outputSchema?.$id)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    expect(
+      (await client.callTool({ name: "first" })).structuredContent,
+    ).toEqual({ a: {} });
+    expect(
+      (await client.callTool({ name: "second" })).structuredContent,
+    ).toEqual({ text: "ok" });
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
+
+test("keeps draft-04 ids in properties and definitions named like data keywords", async () => {
+  const schema = jsonSchemaAdapter({
+    $schema: "http://json-schema.org/draft-04/schema#",
+    definitions: {
+      example: { id: "example.json", type: "number" },
+    },
+    id: "http://example.com/order.json",
+    properties: {
+      default: { $ref: "http://example.com/example.json" },
+    },
+    type: "object",
+  });
+
+  await expect(toJsonSchema(schema)).resolves.toEqual({
+    $id: "http://example.com/order.json",
+    $schema: "http://json-schema.org/draft-07/schema#",
+    definitions: {
+      example: { $id: "example.json", type: "number" },
+    },
+    properties: {
+      default: { $ref: "http://example.com/example.json" },
+    },
+    type: "object",
+  });
+
+  await expect(schema["~standard"].validate({ default: 3 })).resolves.toEqual({
+    value: { default: 3 },
+  });
+});
+
 test.each([
   ["additionalItems", (item: object) => ({ additionalItems: item, items: [] })],
   ["additionalProperties", (item: object) => ({ additionalProperties: item })],

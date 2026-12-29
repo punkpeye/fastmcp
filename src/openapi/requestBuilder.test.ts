@@ -289,6 +289,54 @@ test.each([
   },
 );
 
+test.each([
+  {
+    expected: "https://api.example.com/v1/?Action=DescribeUsers",
+    label: "alone",
+    path: "/?Action=DescribeUsers",
+    server: "https://api.example.com/v1",
+  },
+  {
+    args: { limit: 5 },
+    expected: "https://api.example.com/v1/?Action=DescribeUsers&limit=5",
+    label: "before a query parameter",
+    path: "/?Action=DescribeUsers",
+    server: "https://api.example.com/v1",
+  },
+  {
+    args: { limit: 5 },
+    expected: "https://api.example.com/v1/?key=1&Action=DescribeUsers&limit=5",
+    label: "after a server query",
+    path: "/?Action=DescribeUsers",
+    server: "https://api.example.com/v1?key=1",
+  },
+  {
+    args: { kind: "a&b" },
+    expected: "https://api.example.com/v1/pets?kind=a%26b",
+    label: "with a path parameter in it",
+    path: "/pets?kind={kind}#list",
+    server: "https://api.example.com/v1",
+  },
+])(
+  "keeps a query in the operation path, $label",
+  async ({ args = {}, expected, path, server }) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("ok"));
+
+    await executeRequest({
+      args,
+      fetchImpl,
+      parameterMap: {
+        kind: { in: "path", name: "kind" },
+        limit: { in: "query", name: "limit" },
+      },
+      route: route({ path }),
+      servers: [{ url: server }],
+    });
+
+    expect(fetchImpl.mock.calls[0][0]).toBe(expected);
+  },
+);
+
 function route(overrides: Partial<HttpRoute>): HttpRoute {
   return {
     deprecated: false,
@@ -1746,6 +1794,33 @@ test("a JSON content header and cookie are JSON text", async () => {
   expect(headers.get("x-filter")).toBe(json);
   expect(headers.get("cookie")).toBe(`filter=${encodeURIComponent(json)}`);
 });
+
+test.each(["json", "array"] as const)(
+  "a header with %s encoding round-trips Unicode through Fetch",
+  async (kind) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));
+    const filter = { city: "東京", label: "café 📈" };
+
+    await executeRequest({
+      args: { filter: kind === "json" ? filter : [filter] },
+      fetchImpl,
+      parameterMap: {
+        filter: {
+          encoding: kind === "json" ? "json" : undefined,
+          in: "header",
+          name: "X-Filter",
+        },
+      },
+      route: route({ path: "/items" }),
+      servers: [{ url: "https://api.example.com" }],
+    });
+
+    const headers = new Headers(fetchImpl.mock.calls[0]![1]?.headers);
+    const value = headers.get("x-filter")!;
+    expect(value).toMatch(/^[\x20-\x7e]+$/);
+    expect(JSON.parse(value)).toEqual(filter);
+  },
+);
 
 test("a JSON content path parameter is one encoded segment", async () => {
   const fetchImpl = vi.fn<typeof fetch>(async () => new Response("{}"));

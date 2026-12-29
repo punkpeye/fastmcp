@@ -1,4 +1,4 @@
-import type { Context } from "hono";
+import type { Context, NotFoundHandler } from "hono";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
@@ -11,6 +11,7 @@ import { setTimeout as delay } from "timers/promises";
 import { expect, test, vi } from "vitest";
 import { z } from "zod";
 
+import { OAuthProxy } from "./auth/OAuthProxy.js";
 import { FastMCP, FastMCPSession } from "./FastMCP.js";
 import { getTestPort } from "./getTestPort.js";
 
@@ -1550,6 +1551,268 @@ test("a route that calls c.notFound() keeps its response, and an unknown path st
     },
   });
 });
+
+test("a notFound handler that answers 200 does not hide the built-in endpoints", async () => {
+  let released = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+
+  await runWithTestServer({
+    run: async ({ port }) => {
+      const health = await fetch(`http://localhost:${port}/health`);
+      expect(await health.text()).toBe("✓ Ok");
+      // The page that was not sent does not stay open.
+      await released.promise;
+
+      // Nor does it when the client left before the handler answered.
+      released = Promise.withResolvers<void>();
+      const controller = new AbortController();
+      const left = fetch(`http://localhost:${port}/health?wait`, {
+        signal: controller.signal,
+      });
+      await waiting.promise;
+      controller.abort();
+      await expect(left).rejects.toThrow();
+      await released.promise;
+
+      const ready = await fetch(`http://localhost:${port}/ready`);
+      expect(await ready.json()).toMatchObject({ status: "ready" });
+
+      const metadata = await fetch(
+        `http://localhost:${port}/.well-known/oauth-protected-resource`,
+      );
+      expect(await metadata.json()).toMatchObject({
+        resource: "https://example.com/mcp",
+      });
+
+      const page = await fetch(`http://localhost:${port}/settings`);
+      expect(page.status).toBe(200);
+      expect(page.headers.get("content-type")).toBe("text/html");
+      expect(await page.text()).toBe("<h1>App</h1>");
+    },
+    server: async () => {
+      const server = new FastMCP({
+        name: "Test",
+        oauth: {
+          enabled: true,
+          protectedResource: {
+            authorizationServers: ["https://auth.example.com"],
+            resource: "https://example.com/mcp",
+          },
+        },
+        version: "1.0.0",
+      });
+
+      server.getApp().notFound(async (c) => {
+        if (c.req.query("wait") !== undefined) {
+          const { outgoing } = c.env as { outgoing: http.ServerResponse };
+          waiting.resolve();
+          await once(outgoing, "close");
+        }
+
+        const page = new ReadableStream<Uint8Array>(
+          {
+            cancel: () => released.resolve(),
+            pull(controller) {
+              controller.enqueue(new TextEncoder().encode("<h1>App</h1>"));
+              controller.close();
+            },
+          },
+          { highWaterMark: 0 },
+        );
+
+        return c.body(page, 200, { "Content-Type": "text/html" });
+      });
+
+      return server;
+    },
+  });
+});
+
+test.each([
+  { body: "{}", name: "a body" },
+  { body: undefined, name: "an empty body" },
+])(
+  "a notFound handler that read a request with $name still answers it",
+  async ({ body }) => {
+    await runWithTestServer({
+      run: async ({ port }) => {
+        const url = `http://localhost:${port}/oauth/register`;
+        const read = await fetch(url, {
+          body,
+          method: "POST",
+          signal: AbortSignal.timeout(3000),
+        });
+        expect(await read.text()).toBe(`read ${body ?? ""}`);
+
+        // The built-in endpoint answers when the handler leaves the body alone.
+        const unread = await fetch(`${url}?unread`, { body, method: "POST" });
+        expect(unread.status).toBe(400);
+      },
+      server: async () => {
+        const proxy = new OAuthProxy({
+          baseUrl: "https://example.com",
+          upstreamAuthorizationEndpoint: "https://auth.example.com/authorize",
+          upstreamClientId: "id",
+          upstreamClientSecret: "secret",
+          upstreamTokenEndpoint: "https://auth.example.com/token",
+        });
+        const server = new FastMCP({
+          name: "Test",
+          oauth: {
+            authorizationServer: proxy.getAuthorizationServerMetadata(),
+            enabled: true,
+            proxy,
+          },
+          version: "1.0.0",
+        });
+
+        server
+          .getApp()
+          .notFound(async (c) =>
+            c.text(
+              c.req.query("unread") === undefined
+                ? `read ${await c.req.text()}`
+                : "App",
+            ),
+          );
+
+        return server;
+      },
+    });
+  },
+);
+
+test("a notFound handler that sets c.res and returns nothing is sent, but not for /health", async () => {
+  await runWithTestServer({
+    run: async ({ port }) => {
+      const page = await fetch(`http://localhost:${port}/settings`);
+      expect(page.status).toBe(200);
+      expect(await page.text()).toBe("App");
+
+      const health = await fetch(`http://localhost:${port}/health`);
+      expect(await health.text()).toBe("✓ Ok");
+    },
+    server: async () => {
+      const server = new FastMCP({ name: "Test", version: "1.0.0" });
+
+      server.getApp().notFound(((c: Context) => {
+        c.res = new Response("App");
+      }) as unknown as NotFoundHandler);
+
+      return server;
+    },
+  });
+});
+
+test("what a route, middleware or the Node response answered is sent, not the built-in endpoint", async () => {
+  const error = vi.fn();
+  // Too long to be sent before the handler returns.
+  const written = "x".repeat(16 * 1024 * 1024);
+
+  await runWithTestServer({
+    run: async ({ port }) => {
+      const url = `http://localhost:${port}`;
+
+      const refused = await fetch(`${url}/health?refuse`);
+      expect(refused.status).toBe(401);
+
+      const removed = await fetch(`${url}/ready`);
+      expect(removed.status).toBe(410);
+
+      const response = await fetch(`${url}/health?write`);
+      expect((await response.text()).length).toBe(written.length);
+      expect(error).not.toHaveBeenCalled();
+    },
+    server: async () => {
+      const server = new FastMCP({
+        logger: {
+          debug: vi.fn(),
+          error,
+          info: vi.fn(),
+          log: vi.fn(),
+          warn: vi.fn(),
+        },
+        name: "Test",
+        version: "1.0.0",
+      });
+      const app = server.getApp();
+
+      app.use("*", async (c, next) => {
+        await next();
+
+        if (c.req.query("refuse") !== undefined) {
+          c.res = new Response("No", { status: 401 });
+        }
+      });
+      app.get("/ready", (c) => c.notFound());
+      app.notFound((c) => {
+        if (c.req.query("write") !== undefined) {
+          const { outgoing } = c.env as { outgoing: http.ServerResponse };
+          outgoing.end(written);
+        }
+
+        return c.text("Gone", 410);
+      });
+
+      return server;
+    },
+  });
+});
+
+test.each([
+  { name: "read part of", path: "/oauth/register" },
+  { name: "started to read", path: "/oauth/register?start" },
+])(
+  "a notFound handler that $name a request body still answers it",
+  async ({ path }) => {
+    await runWithTestServer({
+      run: async ({ port }) => {
+        const request = http.request({ method: "POST", path, port });
+
+        // The request does not end, so only the handler can answer it.
+        if (path.endsWith("?start")) {
+          request.flushHeaders();
+        } else {
+          request.write("{");
+        }
+
+        const [response] = await once(request, "response");
+        expect(response.statusCode).toBe(200);
+        request.destroy();
+      },
+      server: async () => {
+        const proxy = new OAuthProxy({
+          baseUrl: "https://example.com",
+          upstreamAuthorizationEndpoint: "https://auth.example.com/authorize",
+          upstreamClientId: "id",
+          upstreamClientSecret: "secret",
+          upstreamTokenEndpoint: "https://auth.example.com/token",
+        });
+        const server = new FastMCP({
+          name: "Test",
+          oauth: {
+            authorizationServer: proxy.getAuthorizationServerMetadata(),
+            enabled: true,
+            proxy,
+          },
+          version: "1.0.0",
+        });
+
+        server.getApp().notFound(async (c) => {
+          const read = c.req.raw.body?.getReader().read();
+
+          if (c.req.query("start") === undefined) {
+            await read;
+          }
+
+          return c.text("App");
+        });
+
+        return server;
+      },
+    });
+  },
+);
 
 test("custom routes see the address the client used", async () => {
   await runWithTestServer({

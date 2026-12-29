@@ -157,7 +157,7 @@ describe("resolveCimdClient", () => {
     expect(fetchSpy).toHaveBeenCalledOnce();
   });
 
-  it("rejects when the fetch fails", async () => {
+  it("throws when the fetch fails", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => {
@@ -165,12 +165,52 @@ describe("resolveCimdClient", () => {
       }),
     );
 
+    await expect(
+      resolveCimdClient(CLIENT_ID, REDIRECT_URI, alwaysAllow),
+    ).rejects.toThrow("network error");
+  });
+
+  it("throws when the body fails to arrive", async () => {
+    const body = new ReadableStream({
+      pull() {
+        throw new Error("connection reset");
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(body)),
+    );
+
+    await expect(
+      resolveCimdClient(CLIENT_ID, REDIRECT_URI, alwaysAllow),
+    ).rejects.toThrow("connection reset");
+  });
+
+  it.each([408, 429, 500, 503])("throws on a %s response", async (status) => {
+    mockFetchOnce(validDocument(), { status });
+
+    await expect(
+      resolveCimdClient(CLIENT_ID, REDIRECT_URI, alwaysAllow),
+    ).rejects.toThrow(`HTTP ${status}`);
+  });
+
+  it("rejects a redirect without following it", async () => {
+    mockFetchOnce("", {
+      headers: { location: "https://elsewhere.example.com/client.json" },
+      status: 302,
+    });
+
     const client = await resolveCimdClient(
       CLIENT_ID,
       REDIRECT_URI,
       alwaysAllow,
     );
+
     expect(client).toBeNull();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(
+      CLIENT_ID,
+      expect.objectContaining({ redirect: "manual" }),
+    );
   });
 
   it("rejects a non-2xx response", async () => {
@@ -370,7 +410,7 @@ describe("resolveCimdClient", () => {
     expect(client).toBeNull();
   });
 
-  it("never throws — resolves to null even for a malformed URL constructor edge case", async () => {
+  it("resolves to null even for a malformed URL constructor edge case", async () => {
     await expect(
       resolveCimdClient("https://", REDIRECT_URI, alwaysAllow),
     ).resolves.toBeNull();

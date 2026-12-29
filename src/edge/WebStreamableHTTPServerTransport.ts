@@ -112,6 +112,10 @@ export interface WebStreamableHTTPServerTransportOptions {
   /**
    * Function that generates a session ID for the transport.
    * Return undefined to disable session management (stateless mode).
+   *
+   * Request IDs must be unique among the requests in flight on one transport,
+   * so stateless servers should create a transport per request: independent
+   * clients sharing one are answered 400 when their IDs collide.
    */
   sessionIdGenerator: (() => string) | undefined;
 }
@@ -231,13 +235,14 @@ export class WebStreamableHTTPServerTransport implements Transport {
   private _jsonResponseCollectors = new Map<StreamId, PendingJsonResponse>();
   private _onsessionclosed?: (sessionId: string) => Promise<void> | void;
   private _onsessioninitialized?: (sessionId: string) => Promise<void> | void;
+  private _pendingStores = new Map<Promise<EventId>, StreamId>();
   /**
    * Replays whose stream id is still being resolved. `replayEventsAfter` only
    * reveals which stream it was replaying once it settles, so a standalone
    * send during that window has nothing to test against; persist rather than
    * drop, since over-storing for the length of a replay beats losing an event.
    */
-  private _replaysInFlight = new Set<SSEStream>();
+  private _replaysInFlight = new Map<SSEStream, Set<StreamId>>();
 
   private _requestToStreamMapping = new Map<RequestId, StreamId>();
 
@@ -375,7 +380,18 @@ export class WebStreamableHTTPServerTransport implements Transport {
         try {
           let eventId: string | undefined;
           if (store) {
-            eventId = await store.storeEvent(streamId, message);
+            const pending = store.storeEvent(streamId, message);
+            this._pendingStores.set(pending, streamId);
+            try {
+              eventId = await pending;
+              if (this._pendingStores.has(pending)) {
+                for (const changed of this._replaysInFlight.values()) {
+                  changed.add(streamId);
+                }
+              }
+            } finally {
+              this._pendingStores.delete(pending);
+            }
           }
           if (writer) {
             if (eventId === undefined) {
@@ -788,6 +804,27 @@ export class WebStreamableHTTPServerTransport implements Transport {
     const requestIds = messages
       .filter((msg) => isJSONRPCRequest(msg))
       .map((msg) => msg.id);
+
+    // Reject duplicate request IDs within a single batch or colliding with an
+    // already in-flight request before mutating routing state.
+    const seenRequestIds = new Set<RequestId>();
+    for (const id of requestIds) {
+      if (seenRequestIds.has(id)) {
+        return this.createErrorResponse(
+          400,
+          -32600,
+          "Invalid Request: Duplicate request ID in batch",
+        );
+      }
+      if (this._requestToStreamMapping.has(id)) {
+        return this.createErrorResponse(
+          400,
+          -32600,
+          "Invalid Request: Duplicate in-flight request ID",
+        );
+      }
+      seenRequestIds.add(id);
+    }
     // A client that listed only `application/json` said it cannot take a
     // stream, so answering one would hand it a body it never accepted. The
     // stream is still the default: with both listed, or when
@@ -825,23 +862,35 @@ export class WebStreamableHTTPServerTransport implements Transport {
       }
     }
 
-    // A cancelled request is never answered — the SDK suppresses the response
-    // of a request whose abort signal fired — so send() never runs for its id
-    // and nothing else would ever drop its routing entry. Release it here.
-    for (const message of messages) {
-      const cancelled = CancelledNotificationSchema.safeParse(message);
-      if (cancelled.success && cancelled.data.params.requestId !== undefined) {
-        await this.releaseCancelledRequest(cancelled.data.params.requestId);
+    try {
+      // A cancelled request is never answered — the SDK suppresses the response
+      // of a request whose abort signal fired — so send() never runs for its id
+      // and nothing else would ever drop its routing entry. Release it here.
+      for (const message of messages) {
+        const cancelled = CancelledNotificationSchema.safeParse(message);
+        if (
+          cancelled.success &&
+          cancelled.data.params.requestId !== undefined
+        ) {
+          await this.releaseAbandonedRequest(cancelled.data.params.requestId);
+        }
       }
-    }
 
-    // Process messages through the transport
-    const requestInfo = { headers: Object.fromEntries(request.headers) };
-    for (const message of messages) {
-      this.onmessage?.(message, {
-        authInfo: undefined,
-        requestInfo,
-      });
+      // Process messages through the transport
+      const requestInfo = { headers: Object.fromEntries(request.headers) };
+      for (const message of messages) {
+        this.onmessage?.(message, {
+          authInfo: undefined,
+          requestInfo,
+        });
+      }
+    } catch (error) {
+      // This POST fails as a whole, so nothing will answer its requests. Left
+      // in place, their entries would reject every later use of the same IDs.
+      for (const id of requestIds) {
+        await this.releaseAbandonedRequest(id);
+      }
+      throw error;
     }
 
     // Nothing to answer: the batch was only notifications and/or responses
@@ -940,19 +989,37 @@ export class WebStreamableHTTPServerTransport implements Transport {
     // transport has the same ordering for the same reason: it flushes the 200
     // headers before replaying. The cost is that once the headers are out,
     // nothing below can be reported as a status code.
-    this._replaysInFlight.add(stream);
+    const changed = new Set<StreamId>();
+    this._replaysInFlight.set(stream, changed);
     void (async () => {
       try {
-        const streamId = await eventStore.replayEventsAfter(lastEventId, {
-          send: async (eventId, message) => {
-            await this.writeSSEEventWithId(writer, eventId, message);
-          },
-        });
+        // A store can snapshot events before the live writer is registered.
+        // Catch up from the last delivered id, including writes still pending
+        // at the handoff. Never wait for writes on an unrelated stream.
+        let cursor = lastEventId;
+        let streamId: StreamId;
+        for (;;) {
+          changed.clear();
+          streamId = await eventStore.replayEventsAfter(cursor, {
+            send: async (eventId, message) => {
+              await this.writeSSEEventWithId(writer, eventId, message);
+              cursor = eventId;
+            },
+          });
+          if (this._streamGeneration !== generation) return;
 
-        // `close()` or a DELETE may have ended the session while the replay
-        // was running. Teardown already ended this replay's stream.
-        if (this._streamGeneration !== generation) {
-          return;
+          if (this._streamMapping.has(streamId)) break;
+          const pending = [...this._pendingStores]
+            .filter(([, id]) => id === streamId)
+            .map(([write]) => write);
+          if (!pending.length && !changed.has(streamId)) break;
+          if (pending.length) {
+            const settled = await Promise.race([
+              Promise.allSettled(pending),
+              writer.closed.catch(() => undefined),
+            ]);
+            if (!settled || this._streamGeneration !== generation) return;
+          }
         }
 
         // The pre-check above runs against the id the store predicts, and only
@@ -1015,12 +1082,13 @@ export class WebStreamableHTTPServerTransport implements Transport {
   }
 
   /**
-   * Settle the routing state of a request the client cancelled, which will
-   * therefore never produce a response: the same drain `send()` performs once
-   * a response has been written, minus the response. Idempotent, so it is a
-   * no-op if the response won the race against the cancellation.
+   * Settle the routing state of a request that will never produce a response,
+   * because the client cancelled it or dispatching its POST threw: the same
+   * drain `send()` performs once a response has been written, minus the
+   * response. Idempotent, so it is a no-op if the response won the race against
+   * the cancellation.
    */
-  private async releaseCancelledRequest(requestId: RequestId): Promise<void> {
+  private async releaseAbandonedRequest(requestId: RequestId): Promise<void> {
     const streamId = this._requestToStreamMapping.get(requestId);
     if (streamId === undefined) {
       return;
@@ -1157,8 +1225,12 @@ export class WebStreamableHTTPServerTransport implements Transport {
   private async teardownStreams(): Promise<void> {
     this._streamGeneration += 1;
     // A replay can be writing before its store has returned the stream id.
-    const streams = [...this._streamMapping.values(), ...this._replaysInFlight];
+    const streams = [
+      ...this._streamMapping.values(),
+      ...this._replaysInFlight.keys(),
+    ];
     this._replaysInFlight.clear();
+    this._pendingStores.clear();
     this._streamMapping.clear();
     // Per-session, like the session id: this instance stays usable, and the
     // next session starts having opened no standalone stream of its own.

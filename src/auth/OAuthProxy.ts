@@ -143,20 +143,25 @@ export class OAuthProxy {
   private tokenStorage: TokenStorage;
 
   constructor(config: OAuthProxyConfig) {
+    // Spreading an unset option over its default would drop the default, and
+    // turn consent or token swap off for a caller that only meant to pass an
+    // option along.
+    const givenOptions = Object.fromEntries(
+      Object.entries(config).filter(([, value]) => value != null),
+    ) as unknown as OAuthProxyConfig;
+
     this.config = {
       allowPlainPkce: true,
       authorizationCodeTtl: DEFAULT_AUTHORIZATION_CODE_TTL,
       authorizationResponseIss: true,
+      consentRequired: true,
       enableCimd: false,
       enableTokenSwap: true, // Enabled by default for security
       redirectPath: "/oauth/callback",
       transactionTtl: DEFAULT_TRANSACTION_TTL,
       upstreamRequestTimeoutMs: DEFAULT_UPSTREAM_REQUEST_TIMEOUT_MS,
       upstreamTokenEndpointAuthMethod: "client_secret_basic",
-      ...config,
-      // Spreading an explicit `undefined` over the default would turn consent
-      // off for a caller that only meant to pass an option along.
-      consentRequired: config.consentRequired ?? true,
+      ...givenOptions,
     };
 
     // Set up token storage with encryption by default (matches Python's secure defaults)
@@ -1232,6 +1237,17 @@ export class OAuthProxy {
 
     const tokenResponse = await this.fetchUpstream(bodyParams, headers);
 
+    // A deferred exchange answers the client's token request, where an
+    // upstream invalid_client would read as the client's own credentials
+    // failing and make it drop its registration.
+    const toError = (error: string, description?: string) =>
+      forwardsPkce
+        ? new OAuthProxyError(
+            "invalid_grant",
+            `Upstream token exchange failed (${description ? `${error}: ${description}` : error})`,
+          )
+        : new OAuthProxyError(error, description);
+
     if (!tokenResponse.ok) {
       let errorCode = "server_error";
       let errorDescription: string | undefined;
@@ -1245,19 +1261,10 @@ export class OAuthProxy {
       } catch {
         errorDescription = `Upstream returned HTTP ${tokenResponse.status} ${tokenResponse.statusText}`;
       }
-      // A deferred exchange answers the client's token request, where an
-      // upstream invalid_client would read as the client's own credentials
-      // failing and make it drop its registration.
-      if (forwardsPkce) {
-        throw new OAuthProxyError(
-          "invalid_grant",
-          `Upstream token exchange failed (${errorDescription ? `${errorCode}: ${errorDescription}` : errorCode})`,
-        );
-      }
-      throw new OAuthProxyError(errorCode, errorDescription);
+      throw toError(errorCode, errorDescription);
     }
 
-    const tokens = await this.parseTokenResponse(tokenResponse);
+    const tokens = await this.parseTokenResponse(tokenResponse, toError);
     await this.verifyUpstreamAccessToken(
       tokens.access_token,
       forwardsPkce ? "invalid_grant" : "access_denied",
@@ -1502,14 +1509,14 @@ export class OAuthProxy {
     const tokenResponse = await this.fetchUpstream(bodyParams, headers);
 
     if (!tokenResponse.ok) {
-      let errorCode = "invalid_grant";
+      let errorCode = unnamedRefreshError(tokenResponse.status);
       let errorDescription: string | undefined;
       try {
         const error = (await this.parseTokenResponseBody(tokenResponse)) as {
           error?: string;
           error_description?: string;
         };
-        errorCode = error.error || "invalid_grant";
+        errorCode = error.error || errorCode;
         errorDescription = error.error_description;
       } catch {
         errorDescription = `Upstream returned HTTP ${tokenResponse.status} ${tokenResponse.statusText}`;
@@ -1517,7 +1524,10 @@ export class OAuthProxy {
       throw this.toRefreshError(errorCode, errorDescription);
     }
 
-    const tokens = await this.parseTokenResponse(tokenResponse);
+    const tokens = await this.parseTokenResponse(
+      tokenResponse,
+      (code, description) => this.toRefreshError(code, description),
+    );
     await this.verifyUpstreamAccessToken(tokens.access_token, "invalid_grant");
 
     // The client goes on to use either the rotated token or, when the upstream
@@ -2023,8 +2033,14 @@ export class OAuthProxy {
   /**
    * Parse token response that can be either JSON or URL-encoded
    * GitHub Apps return URL-encoded format, most providers return JSON
+   *
+   * `toError` turns a refusal in the body into the error for the client.
    */
-  private async parseTokenResponse(response: Response): Promise<{
+  private async parseTokenResponse(
+    response: Response,
+    toError = (code: string, description?: string) =>
+      new OAuthProxyError(code, description),
+  ): Promise<{
     access_token: string;
     expires_in?: number;
     id_token?: string;
@@ -2053,8 +2069,12 @@ export class OAuthProxy {
         refresh_token_expires_in: z.coerce.number().int().positive().optional(),
         // GitHub separates scopes with commas; RFC 6749 allows commas inside
         // a scope token, so other providers must keep them unchanged.
+        // Twitch sends a JSON array of scopes instead of a string.
         scope: z
-          .string()
+          .union([
+            z.string(),
+            z.array(z.string()).transform((scopes) => scopes.join(" ")),
+          ])
           .transform((scope) =>
             this.config.upstreamTokenEndpoint ===
             "https://github.com/login/oauth/access_token"
@@ -2094,7 +2114,7 @@ export class OAuthProxy {
       return tokenResponseSchema.parse(rawData);
     }
 
-    this.rejectUpstreamError(payload);
+    this.rejectUpstreamError(payload, toError);
     // A provider may send null for a field it has no value for, as Notion does
     // for `refresh_token`. Read it as absent.
     return tokenResponseSchema.parse(
@@ -2110,7 +2130,10 @@ export class OAuthProxy {
     const isForm = response.ok
       ? type.includes(formType)
       : withoutOptionalWhitespace(type.split(";", 1)[0]) === formType;
-    if (!isForm) return response.json();
+    if (!isForm) {
+      const payload: unknown = await response.json();
+      return response.ok ? payload : withoutErrorObject(payload);
+    }
 
     const text = await response.text();
     const params = new URLSearchParams(text);
@@ -2118,7 +2141,7 @@ export class OAuthProxy {
     if (!response.ok) {
       // A provider can send JSON even when it declares a form.
       try {
-        return JSON.parse(text);
+        return withoutErrorObject(JSON.parse(text));
       } catch (cause) {
         if (!error) throw cause;
       }
@@ -2247,14 +2270,14 @@ export class OAuthProxy {
     const tokenResponse = await this.fetchUpstream(bodyParams, headers);
 
     if (!tokenResponse.ok) {
-      let errorCode = "invalid_grant";
+      let errorCode = unnamedRefreshError(tokenResponse.status);
       let errorDescription: string | undefined = "Upstream refresh failed";
       try {
         const error = (await this.parseTokenResponseBody(tokenResponse)) as {
           error?: string;
           error_description?: string;
         };
-        errorCode = error.error || "invalid_grant";
+        errorCode = error.error || errorCode;
         errorDescription = error.error_description || "Upstream refresh failed";
       } catch {
         errorDescription = `Upstream returned HTTP ${tokenResponse.status} ${tokenResponse.statusText}`;
@@ -2262,7 +2285,10 @@ export class OAuthProxy {
       throw this.toRefreshError(errorCode, errorDescription);
     }
 
-    const tokens = await this.parseTokenResponse(tokenResponse);
+    const tokens = await this.parseTokenResponse(
+      tokenResponse,
+      (code, description) => this.toRefreshError(code, description),
+    );
     await this.verifyUpstreamAccessToken(tokens.access_token, "invalid_grant");
 
     // Handle token rotation: if upstream doesn't return new refresh token,
@@ -2286,13 +2312,16 @@ export class OAuthProxy {
    * recognised here, from the body, rather than left to fail the token schema
    * parse. Without this the upstream's own diagnosis (`bad_verification_code`,
    * `invalid_grant`, …) is replaced by a `ZodError`, which the routes answer as
-   * `server_error` (callback) or `invalid_request` (token).
+   * `server_error`.
    *
    * The upstream's code is kept as the `OAuthProxyError` code, and its
    * description when it sent one, so the client is told what the provider
    * actually refused.
    */
-  private rejectUpstreamError(payload: unknown): void {
+  private rejectUpstreamError(
+    payload: unknown,
+    toError: (code: string, description?: string) => OAuthProxyError,
+  ): void {
     if (!payload || typeof payload !== "object") {
       return;
     }
@@ -2307,7 +2336,7 @@ export class OAuthProxy {
       return;
     }
 
-    throw new OAuthProxyError(
+    throw toError(
       error,
       typeof error_description === "string" ? error_description : undefined,
     );
@@ -2321,7 +2350,9 @@ export class OAuthProxy {
    * `expiresAt` the resolver stamped on it, so the store drops it once it
    * lapses and the next call re-fetches the document. Every lookup goes
    * through here, so a lapse always means "re-resolve", never "unknown
-   * client" mid-flow.
+   * client" mid-flow. A document that cannot be read for now is
+   * `server_error`, as for an upstream timeout: `invalid_client` would make the
+   * client drop its tokens.
    */
   private async resolveClient(
     clientId: string,
@@ -2338,7 +2369,12 @@ export class OAuthProxy {
       clientId,
       requestedRedirectUri,
       (uri) => this.validateRedirectUri(uri),
-    );
+    ).catch(() => {
+      throw new OAuthProxyError(
+        "server_error",
+        "Client metadata document could not be fetched",
+      );
+    });
 
     if (resolved) {
       await this.stateStore.saveRegisteredClient(resolved);
@@ -2564,6 +2600,26 @@ export class OAuthProxy {
 }
 
 /**
+ * A provider may refuse a token request with the error object of its own API
+ * instead of an OAuth error, as Facebook does:
+ * `{"error":{"message":"…","type":"OAuthException","code":100}}`. Its message
+ * becomes the description, and no code is left, so the caller's own applies.
+ */
+const withoutErrorObject = (payload: unknown): unknown => {
+  const error = (payload as { error?: unknown } | null)?.error;
+
+  if (typeof error !== "object" || error === null) {
+    return payload;
+  }
+
+  const { message } = error as { message?: unknown };
+
+  return {
+    error_description: typeof message === "string" ? message : undefined,
+  };
+};
+
+/**
  * A client that holds no secret: one resolved from a Client ID Metadata
  * Document, or one registered with `token_endpoint_auth_method: "none"`.
  *
@@ -2573,6 +2629,14 @@ export class OAuthProxy {
  */
 const isPublicClient = (client: ProxyDCRClient): boolean =>
   client.source === "cimd" || client.tokenEndpointAuthMethod === "none";
+
+/**
+ * The error code for a refused refresh whose response names none. A 5xx or a
+ * 429 says nothing about the grant, and `invalid_grant` would make the client
+ * drop a refresh token that is still good.
+ */
+const unnamedRefreshError = (status: number): string =>
+  status === 429 || status >= 500 ? "server_error" : "invalid_grant";
 
 /** How an error message names a client that has not authenticated. */
 const describeUnauthenticatedClient = (client: ProxyDCRClient): string => {

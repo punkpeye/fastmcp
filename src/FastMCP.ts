@@ -72,6 +72,8 @@ import {
   zodInputSchema,
   zodOutputSchema,
 } from "./strictInputSchema.js";
+import { withUnicodePatterns } from "./unicodePatterns.js";
+import { assertTemplateArguments, matchUriTemplate } from "./uriTemplate.js";
 
 export interface Logger {
   debug(...args: unknown[]): void;
@@ -3259,7 +3261,7 @@ export class FastMCPSession<
           if (tool.outputSchema) {
             try {
               outputSchema = objectRootSchema(
-                await outputJsonSchema(tool.outputSchema),
+                withUnicodePatterns(await outputJsonSchema(tool.outputSchema)),
               );
             } catch (error) {
               this.#logger.warn(
@@ -3713,37 +3715,6 @@ export class FastMCPSession<
 }
 
 /**
- * Rejects a template match that leaves out a `required` argument, as a prompt
- * call does: a query expression such as `{?status}` also matches a URI
- * without `status`. An empty `?status=` still counts as given.
- */
-function assertTemplateArguments(
-  template: {
-    arguments?: ReadonlyArray<{
-      description?: string;
-      name: string;
-      required?: boolean;
-    }>;
-    name: string;
-  },
-  match: object,
-): void {
-  const missing = template.arguments?.find(
-    (argument) =>
-      argument.required === true && !Object.hasOwn(match, argument.name),
-  );
-
-  if (missing) {
-    throw new McpError(
-      ErrorCode.InvalidParams,
-      `Resource template '${template.name}' requires argument '${missing.name}': ${
-        missing.description || "No description provided"
-      }`,
-    );
-  }
-}
-
-/**
  * Converts camelCase to snake_case for OAuth endpoint responses
  */
 function camelToSnakeCase(str: string): string {
@@ -3772,10 +3743,6 @@ function convertObjectToSnakeCase(
  */
 function cookieHeaders(req: http.IncomingMessage): Record<string, string> {
   return req.headers.cookie ? { cookie: req.headers.cookie } : {};
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -3847,148 +3814,6 @@ function isStreamableHttpTransport(transport: Transport): boolean {
 
 function joinPaths(basePath: "" | `/${string}`, path: string): `/${string}` {
   return `${basePath}${normalizePath(path)}` as `/${string}`;
-}
-
-/**
- * `uri-templates` ends a variable at the first occurrence of the literal that
- * follows it, so `file:///{+path}/{name}.md` reads `file:///a/b/c.md` as
- * `path: "a"`, `name: "b/c"`. That is a split no expansion produces, because
- * `{name}` percent-encodes its "/", so the read is refused although
- * `path: "a/b"`, `name: "c"` expands to exactly this URI. For a template made
- * of `{name}` and `{+name}` expressions only, look for the split by matching
- * each `{name}` within one segment and each `{+name}` across segments.
- */
-function matchSplitByExpansion(
-  template: ReturnType<typeof parseURITemplate>,
-  uri: string,
-): Record<string, string> | undefined {
-  // Matching backtracks, and each further expression multiplies the work, so
-  // bound it: a long URI or a template with more than two expressions is left
-  // to the first answer.
-  if (uri.length > MAX_SPLIT_MATCH_URI_LENGTH) {
-    return undefined;
-  }
-
-  const names: string[] = [];
-  const reservedNames = new Set<string>();
-  let pattern = "";
-  let last = 0;
-
-  for (const expression of template.template.matchAll(/\{([^}]*)\}/g)) {
-    const body = expression[1];
-    const reserved = body.startsWith("+");
-    const name = reserved ? body.slice(1) : body;
-
-    if (!/^\w+$/.test(name) || names.includes(name)) {
-      return undefined;
-    }
-
-    if (names.length === MAX_SPLIT_MATCH_EXPRESSIONS) {
-      return undefined;
-    }
-
-    pattern += escapeRegExp(template.template.slice(last, expression.index));
-    pattern += reserved ? "([^?#]*)" : "([^/?#]*)";
-    names.push(name);
-
-    if (reserved) {
-      reservedNames.add(name);
-    }
-
-    last = expression.index + expression[0].length;
-  }
-
-  pattern += escapeRegExp(template.template.slice(last));
-
-  const found = new RegExp(`^${pattern}$`).exec(uri);
-
-  if (!found) {
-    return undefined;
-  }
-
-  const match: Record<string, string> = {};
-
-  try {
-    names.forEach((name, index) => {
-      const value = found[index + 1];
-      // As in the first answer, a `{+name}` value is kept as written:
-      // reserved expansion passes percent-encoded triples through.
-      match[name] = reservedNames.has(name) ? value : decodeURIComponent(value);
-    });
-  } catch {
-    return undefined;
-  }
-
-  // Only a split that expands back to this URI's segments counts.
-  return template.fill(match).split(/[?#]/, 1)[0].split("/").length ===
-    uri.split(/[?#]/, 1)[0].split("/").length
-    ? match
-    : undefined;
-}
-
-const MAX_SPLIT_MATCH_EXPRESSIONS = 2;
-const MAX_SPLIT_MATCH_URI_LENGTH = 2048;
-
-/**
- * Matches `uri` against a parsed resource template. `uri-templates` matches
- * greedily, so `{id}` in `docs://{id}` also takes `x/history`, `x?a=1` or
- * `x#f`: values that simple expansion would percent-encode and so can never
- * produce that URI. Accept a match only if expanding it back yields the same
- * shape as `uri`: as many path segments, and a query and a fragment only where
- * `uri` has them. A template with a query (`{?q}`, `{&q}`) or fragment
- * (`{#f}`) expression may still meet one it doesn't fill, such as extra query
- * parameters, so that part is only compared when the template has none.
- * Query order and percent-encoding may differ. A malformed percent-escape
- * (`%ZZ`) can't come from expanding a template either, so it doesn't match.
- */
-function matchUriTemplate(
-  template: ReturnType<typeof parseURITemplate>,
-  uri: string,
-): Record<string, string> | undefined {
-  let match: Record<string, string> | undefined;
-
-  try {
-    match = template.fromUri(uri);
-  } catch (error) {
-    // `fromUri` decodes values with `decodeURIComponent`, which throws on it.
-    if (error instanceof URIError) {
-      return undefined;
-    }
-
-    throw error;
-  }
-
-  if (!match) {
-    return undefined;
-  }
-
-  // Normalize scalar captures without changing query lists or exploded values.
-  const scalarNames = new Set(template.varNames);
-  for (const [expression] of template.template.matchAll(/\{[^}]*\}/g)) {
-    if (/^\{[?&]/.test(expression) || expression.includes("*")) {
-      for (const name of parseURITemplate(expression).varNames) {
-        scalarNames.delete(name);
-      }
-    }
-  }
-  for (const [name, value] of Object.entries(match)) {
-    if (scalarNames.has(name) && Array.isArray(value)) {
-      match[name] = value.join(",");
-    }
-  }
-
-  const checksQuery = !/\{[?&]/.test(template.template);
-  const checksFragment = !template.template.includes("{#");
-  const shape = (value: string) =>
-    [
-      value.split(/[?#]/, 1)[0].split("/").length,
-      checksQuery && value.includes("?"),
-      checksFragment && value.includes("#"),
-    ].join();
-
-  return shape(template.fill(match)) === shape(uri)
-    ? match
-    : matchSplitByExpansion(template, uri);
 }
 
 function normalizeBasePath(path: string | undefined): "" | `/${string}` {
@@ -4437,8 +4262,11 @@ export class FastMCP<
 
   #authenticate: Authenticate<T> | undefined;
   #honoApp = new Hono();
+  #httpStreamLifecycle: Promise<void> = Promise.resolve();
   #httpStreamServer: null | SSEServer = null;
   #logger: Logger;
+  /** The status that a handler set with `notFound()` answered a request with. */
+  #notFoundStatuses = new WeakMap<http.IncomingMessage, number>();
   #options: ServerOptions<T>;
   #prompts: InputPrompt<T>[] = [];
   /** The auth provider's base URL, when it supplied the OAuth config. */
@@ -4482,6 +4310,30 @@ export class FastMCP<
 
       return c.text("404 Not Found", 404);
     });
+
+    // The built-in endpoints come before a handler the app sets, whatever it
+    // answers. Its status tells its response from one that middleware put in
+    // its place, such as a 401.
+    const { notFound } = this.#honoApp;
+    this.#honoApp.notFound = (handler) =>
+      notFound((c) => {
+        const { incoming } = (c.env ?? {}) as {
+          incoming?: http.IncomingMessage;
+        };
+        const record = (response: Response) => {
+          if (incoming) {
+            // Hono also takes a handler that sets `c.res` and returns nothing.
+            this.#notFoundStatuses.set(incoming, (response ?? c.res).status);
+          }
+
+          return response;
+        };
+        const response = handler(c);
+
+        return response instanceof Promise
+          ? response.then(record)
+          : record(response);
+      });
 
     // If auth provider is specified, use it to configure authenticate and oauth
     if (options.auth) {
@@ -5032,194 +4884,194 @@ export class FastMCP<
         this.#serverState = ServerState.Running;
       }
     } else if (config.transportType === "httpStream") {
-      if (this.#httpStreamServer) {
-        throw new Error("HTTP server is already running");
-      }
+      await this.#serializeHttpStreamLifecycle(async () => {
+        if (this.#httpStreamServer) {
+          throw new Error("HTTP server is already running");
+        }
 
-      const httpConfig = config.httpStream;
-      const protocol =
-        httpConfig.sslCert || httpConfig.sslKey ? "https" : "http";
-      const streamEndpoint = joinPaths(
-        httpConfig.basePath,
-        httpConfig.endpoint,
-      );
-      this.#useEndpointAsResource(httpConfig.endpoint);
+        const httpConfig = config.httpStream;
+        const protocol =
+          httpConfig.sslCert || httpConfig.sslKey ? "https" : "http";
+        const streamEndpoint = joinPaths(
+          httpConfig.basePath,
+          httpConfig.endpoint,
+        );
+        this.#useEndpointAsResource(httpConfig.endpoint);
 
-      const originPolicy = resolveOriginPolicy(
-        httpConfig.host,
-        httpConfig.cors,
-        this.#oauthProxyOrigin(),
-      );
-
-      if (httpConfig.stateless) {
-        // Stateless mode - create new server instance for each request
-        this.#logger.info(
-          `[FastMCP info] Starting server in stateless mode on HTTP Stream at ${protocol}://${httpConfig.host}:${httpConfig.port}${streamEndpoint}`,
+        const originPolicy = resolveOriginPolicy(
+          httpConfig.host,
+          httpConfig.cors,
+          this.#oauthProxyOrigin(),
         );
 
-        // Shared per-request memo: mcp-proxy's gating call and the
-        // `createServer` call below collapse into one real `authenticate`
-        // invocation per request (see `#memoizedAuthenticate`).
-        const authenticate = this.#authenticate
-          ? this.#memoizedAuthenticate()
-          : undefined;
+        if (httpConfig.stateless) {
+          // Stateless mode - create new server instance for each request
+          this.#logger.info(
+            `[FastMCP info] Starting server in stateless mode on HTTP Stream at ${protocol}://${httpConfig.host}:${httpConfig.port}${streamEndpoint}`,
+          );
 
-        this.#httpStreamServer = await startHTTPServer<FastMCPSession<T>>({
-          ...(authenticate ? { authenticate } : {}),
-          beforeDispatch: ({ message, request, server }) =>
-            this.#originRefusal(request, originPolicy) ??
-            this.#answerScopeChallenge(message, server),
-          cors: originPolicy.cors,
-          createServer: async (request) => {
-            // Before a session exists, and before `authenticate` is asked.
-            const refusal = this.#originRefusal(request, originPolicy);
+          // Shared per-request memo: mcp-proxy's gating call and the
+          // `createServer` call below collapse into one real `authenticate`
+          // invocation per request (see `#memoizedAuthenticate`).
+          const authenticate = this.#authenticate
+            ? this.#memoizedAuthenticate()
+            : undefined;
 
-            if (refusal) {
-              throw refusal;
-            }
+          this.#httpStreamServer = await startHTTPServer<FastMCPSession<T>>({
+            ...(authenticate ? { authenticate } : {}),
+            beforeDispatch: ({ message, request, server }) =>
+              this.#originRefusal(request, originPolicy) ??
+              this.#answerScopeChallenge(message, server),
+            cors: originPolicy.cors,
+            createServer: async (request) => {
+              // Before a session exists, and before `authenticate` is asked.
+              const refusal = this.#originRefusal(request, originPolicy);
 
-            let auth: T | undefined;
+              if (refusal) {
+                throw refusal;
+              }
 
-            if (authenticate) {
-              auth = this.#requireAuthenticated(await authenticate(request));
-            }
+              let auth: T | undefined;
 
-            // Extract session ID from headers
-            const sessionId = Array.isArray(request.headers["mcp-session-id"])
-              ? request.headers["mcp-session-id"][0]
-              : request.headers["mcp-session-id"];
+              if (authenticate) {
+                auth = this.#requireAuthenticated(await authenticate(request));
+              }
 
-            // In stateless mode, create a new session for each request
-            // without persisting it in the sessions array
-            return this.#createSession(
-              auth,
-              sessionId,
-              true,
-              httpConfig.enableJsonResponse,
-            );
-          },
-          enableJsonResponse: httpConfig.enableJsonResponse,
-          eventStore: httpConfig.eventStore,
-          host: httpConfig.host,
-          ...this.#httpStreamOAuthConfig(),
-          // In stateless mode, we don't track sessions
-          onClose: async () => {
-            // No session tracking in stateless mode
-          },
-          onConnect: async () => {
-            // No persistent session tracking in stateless mode
-            this.#logger.debug(
-              `[FastMCP debug] Stateless HTTP Stream request handled`,
-            );
-          },
-          onUnhandledRequest: async (req, res) => {
-            await this.#handleUnhandledRequest(
-              req,
-              res,
-              true,
-              httpConfig.host,
-              streamEndpoint,
-              httpConfig.basePath,
-              originPolicy,
-            );
-          },
-          port: httpConfig.port,
-          sseEndpoint: httpConfig.sseEndpoint,
-          sslCa: httpConfig.sslCa,
-          sslCert: httpConfig.sslCert,
-          sslKey: httpConfig.sslKey,
-          stateless: true,
-          streamEndpoint,
-        });
-      } else {
-        // Regular mode with session management
-        // Shared per-request memo: mcp-proxy's gating call and the
-        // `createServer` call below collapse into one real `authenticate`
-        // invocation per request (see `#memoizedAuthenticate`).
-        const authenticate = this.#authenticate
-          ? this.#memoizedAuthenticate()
-          : undefined;
+              // Extract session ID from headers
+              const sessionId = Array.isArray(request.headers["mcp-session-id"])
+                ? request.headers["mcp-session-id"][0]
+                : request.headers["mcp-session-id"];
 
-        this.#httpStreamServer = await startHTTPServer<FastMCPSession<T>>({
-          ...(authenticate ? { authenticate } : {}),
-          beforeDispatch: ({ message, request, server }) =>
-            this.#originRefusal(request, originPolicy) ??
-            this.#answerScopeChallenge(message, server),
-          cors: originPolicy.cors,
-          createServer: async (request) => {
-            // Before a session exists, and before `authenticate` is asked.
-            const refusal = this.#originRefusal(request, originPolicy);
+              // In stateless mode, create a new session for each request
+              // without persisting it in the sessions array
+              return this.#createSession(
+                auth,
+                sessionId,
+                true,
+                httpConfig.enableJsonResponse,
+              );
+            },
+            enableJsonResponse: httpConfig.enableJsonResponse,
+            eventStore: httpConfig.eventStore,
+            host: httpConfig.host,
+            ...this.#httpStreamOAuthConfig(),
+            // In stateless mode, we don't track sessions
+            onClose: async () => {
+              // No session tracking in stateless mode
+            },
+            onConnect: async () => {
+              // No persistent session tracking in stateless mode
+              this.#logger.debug(
+                `[FastMCP debug] Stateless HTTP Stream request handled`,
+              );
+            },
+            onUnhandledRequest: async (req, res) => {
+              await this.#handleUnhandledRequest(
+                req,
+                res,
+                true,
+                httpConfig.host,
+                streamEndpoint,
+                httpConfig.basePath,
+                originPolicy,
+              );
+            },
+            port: httpConfig.port,
+            sseEndpoint: httpConfig.sseEndpoint,
+            sslCa: httpConfig.sslCa,
+            sslCert: httpConfig.sslCert,
+            sslKey: httpConfig.sslKey,
+            stateless: true,
+            streamEndpoint,
+          });
+        } else {
+          // Regular mode with session management
+          // Shared per-request memo: mcp-proxy's gating call and the
+          // `createServer` call below collapse into one real `authenticate`
+          // invocation per request (see `#memoizedAuthenticate`).
+          const authenticate = this.#authenticate
+            ? this.#memoizedAuthenticate()
+            : undefined;
 
-            if (refusal) {
-              throw refusal;
-            }
+          this.#httpStreamServer = await startHTTPServer<FastMCPSession<T>>({
+            ...(authenticate ? { authenticate } : {}),
+            beforeDispatch: ({ message, request, server }) =>
+              this.#originRefusal(request, originPolicy) ??
+              this.#answerScopeChallenge(message, server),
+            cors: originPolicy.cors,
+            createServer: async (request) => {
+              // Before a session exists, and before `authenticate` is asked.
+              const refusal = this.#originRefusal(request, originPolicy);
 
-            let auth: T | undefined;
+              if (refusal) {
+                throw refusal;
+              }
 
-            if (authenticate) {
-              auth = this.#requireAuthenticated(await authenticate(request));
-            }
+              let auth: T | undefined;
 
-            // Extract session ID from headers
-            const sessionId = Array.isArray(request.headers["mcp-session-id"])
-              ? request.headers["mcp-session-id"][0]
-              : request.headers["mcp-session-id"];
+              if (authenticate) {
+                auth = this.#requireAuthenticated(await authenticate(request));
+              }
 
-            return this.#createSession(
-              auth,
-              sessionId,
-              false,
-              httpConfig.enableJsonResponse,
-            );
-          },
-          enableJsonResponse: httpConfig.enableJsonResponse,
-          eventStore: httpConfig.eventStore,
-          host: httpConfig.host,
-          ...this.#httpStreamOAuthConfig(),
-          onClose: async (session) => {
-            const sessionIndex = this.#sessions.indexOf(session);
+              // Extract session ID from headers
+              const sessionId = Array.isArray(request.headers["mcp-session-id"])
+                ? request.headers["mcp-session-id"][0]
+                : request.headers["mcp-session-id"];
 
-            if (sessionIndex !== -1) this.#sessions.splice(sessionIndex, 1);
+              return this.#createSession(
+                auth,
+                sessionId,
+                false,
+                httpConfig.enableJsonResponse,
+              );
+            },
+            enableJsonResponse: httpConfig.enableJsonResponse,
+            eventStore: httpConfig.eventStore,
+            host: httpConfig.host,
+            ...this.#httpStreamOAuthConfig(),
+            onClose: async (session) => {
+              // Also called for a session that never got to `onConnect`, such
+              // as one built for a protocol revision that is then refused.
+              this.#removeSession(session);
+            },
+            onConnect: async (session) => {
+              this.#addSession(session);
 
-            this.emit("disconnect", {
-              session: session as FastMCPSession<FastMCPSessionAuth>,
-            });
-          },
-          onConnect: async (session) => {
-            this.#addSession(session);
+              this.#logger.info(
+                `[FastMCP info] HTTP Stream session established`,
+              );
 
-            this.#logger.info(`[FastMCP info] HTTP Stream session established`);
+              this.emit("connect", {
+                session: session as FastMCPSession<FastMCPSessionAuth>,
+              });
+            },
 
-            this.emit("connect", {
-              session: session as FastMCPSession<FastMCPSessionAuth>,
-            });
-          },
+            onUnhandledRequest: async (req, res) => {
+              await this.#handleUnhandledRequest(
+                req,
+                res,
+                false,
+                httpConfig.host,
+                streamEndpoint,
+                httpConfig.basePath,
+                originPolicy,
+              );
+            },
+            port: httpConfig.port,
+            sseEndpoint: httpConfig.sseEndpoint,
+            sslCa: httpConfig.sslCa,
+            sslCert: httpConfig.sslCert,
+            sslKey: httpConfig.sslKey,
+            stateless: httpConfig.stateless,
+            streamEndpoint,
+          });
 
-          onUnhandledRequest: async (req, res) => {
-            await this.#handleUnhandledRequest(
-              req,
-              res,
-              false,
-              httpConfig.host,
-              streamEndpoint,
-              httpConfig.basePath,
-              originPolicy,
-            );
-          },
-          port: httpConfig.port,
-          sseEndpoint: httpConfig.sseEndpoint,
-          sslCa: httpConfig.sslCa,
-          sslCert: httpConfig.sslCert,
-          sslKey: httpConfig.sslKey,
-          stateless: httpConfig.stateless,
-          streamEndpoint,
-        });
-
-        this.#logger.info(
-          `[FastMCP info] server is running on HTTP Stream at ${protocol}://${httpConfig.host}:${httpConfig.port}${streamEndpoint}`,
-        );
-      }
-      this.#serverState = ServerState.Running;
+          this.#logger.info(
+            `[FastMCP info] server is running on HTTP Stream at ${protocol}://${httpConfig.host}:${httpConfig.port}${streamEndpoint}`,
+          );
+        }
+        this.#serverState = ServerState.Running;
+      });
     } else {
       throw new Error("Invalid transport type");
     }
@@ -5231,15 +5083,28 @@ export class FastMCP<
    * updates until they are closed.
    */
   public async stop() {
-    await Promise.all(
+    // Both are started before either is awaited: the httpStream transition must
+    // take its place in the queue in call order, not a tick after a `start()`
+    // issued right behind this `stop()`.
+    const stdioClosed = Promise.all(
       [...this.#stdioSessions].map((session) => session.close()),
     );
+    const httpStreamClosed = this.#serializeHttpStreamLifecycle(async () => {
+      const httpStreamServer = this.#httpStreamServer;
 
-    if (this.#httpStreamServer) {
-      await this.#httpStreamServer.close();
+      // Forgotten before it is awaited, so a failed close is not retried
+      // against a server that already started shutting down.
       this.#httpStreamServer = null;
-    }
-    this.#serverState = ServerState.Stopped;
+      try {
+        await httpStreamServer?.close();
+      } finally {
+        // Inside the transition, not after it: a `start()` queued behind this
+        // stop has already set Running by the time the caller resumes.
+        this.#serverState = ServerState.Stopped;
+      }
+    });
+
+    await Promise.all([stdioClosed, httpStreamClosed]);
   }
 
   /**
@@ -5548,8 +5413,8 @@ export class FastMCP<
         : `${scheme}://${urlHost(host)}`,
     );
     const basePathRelativePath = stripBasePath(url.pathname, basePath);
-    // A 404 the app chose to send, used if no endpoint below answers.
-    let routeNotFound: Response | undefined;
+    // A response the app chose to send if no endpoint below answers.
+    let fallbackResponse: Response | undefined;
 
     // Try Hono routes first - users may have added routes via getApp()
     try {
@@ -5562,7 +5427,24 @@ export class FastMCP<
         outgoing: res,
       });
 
-      if (honoResponse.status !== 404) {
+      const [matched] = this.#honoApp.router.match(
+        webRequest.method === "HEAD" ? "GET" : webRequest.method,
+        this.#honoApp.getPath(webRequest),
+      );
+      // Middleware matches any path, so matching it alone does not count.
+      const isRouted = matched.some(([[handler]]) => isRouteHandler(handler));
+
+      // The endpoints below cannot answer once the handler has written to the
+      // Node response or started to read the request body, or the client has
+      // gone.
+      const isNotFoundHandlerResponse =
+        !isRouted &&
+        honoResponse.status === this.#notFoundStatuses.get(req) &&
+        !res.headersSent &&
+        !res.destroyed &&
+        req.readableFlowing === null;
+
+      if (honoResponse.status !== 404 && !isNotFoundHandlerResponse) {
         await this.#writeRouteResponse(res, honoResponse);
         return;
       }
@@ -5570,18 +5452,15 @@ export class FastMCP<
       // A route that answers 404 itself (say, for an unknown id) keeps its
       // response, but the endpoints below get the request first, so a
       // catch-all route cannot hide /health. The same goes for a 404 from
-      // middleware or from a handler set with `notFound()`. Middleware matches
-      // any path, so matching it alone does not count.
-      const [matched] = this.#honoApp.router.match(
-        webRequest.method === "HEAD" ? "GET" : webRequest.method,
-        this.#honoApp.getPath(webRequest),
-      );
-
+      // middleware, and for any response of a handler set with `notFound()`.
       if (
+        honoResponse.status !== 404 ||
         !this.#unmatchedRequests.has(req) ||
-        matched.some(([[handler]]) => isRouteHandler(handler))
+        isRouted
       ) {
-        routeNotFound = honoResponse;
+        fallbackResponse = honoResponse;
+        // Release a body that is not sent because an endpoint answered.
+        res.once("close", () => void cancelResponseBody(honoResponse));
       }
     } catch (error) {
       // A streaming custom route may fail after its first chunk has committed
@@ -6083,10 +5962,13 @@ export class FastMCP<
                   .writeHead(200, OAUTH_CREDENTIAL_RESPONSE_HEADERS)
                   .end(JSON.stringify(response));
               } catch (error) {
+                // Whatever is wrong with the request is thrown with a
+                // `toJSON`. Anything else, such as an upstream that cannot
+                // be reached, is not the client's doing.
                 const body = (
                   error as { toJSON?: () => unknown }
                 ).toJSON?.() || {
-                  error: "invalid_request",
+                  error: "server_error",
                 };
 
                 if ((body as { error?: unknown }).error === "invalid_client") {
@@ -6113,10 +5995,10 @@ export class FastMCP<
       }
     }
 
-    // No endpoint above answered: send the app's own 404.
-    if (routeNotFound) {
+    // No endpoint above answered: send the app's own response.
+    if (fallbackResponse) {
       try {
-        await this.#writeRouteResponse(res, routeNotFound);
+        await this.#writeRouteResponse(res, fallbackResponse);
       } catch (error) {
         if (!res.headersSent) {
           throw error;
@@ -6502,6 +6384,26 @@ export class FastMCP<
     for (const session of [...this.#sessions]) {
       session.resourceTemplatesListChanged(templates);
     }
+  }
+
+  /**
+   * Runs one httpStream start or stop at a time, in call order.
+   *
+   * `start()` only learns its listener once `startHTTPServer` resolves, and
+   * `stop()` closes whatever it finds at that moment. Left to interleave, a
+   * second `start()` passes the "already running" check and overwrites the
+   * first listener's handle (leaking a server `stop()` can never reach), a
+   * `stop()` issued mid-start finds nothing and returns while the listener
+   * comes up behind it, and two `stop()` calls close the same server twice.
+   * A failed transition does not poison the queue for the next one.
+   */
+  #serializeHttpStreamLifecycle<R>(transition: () => Promise<R>): Promise<R> {
+    const run = this.#httpStreamLifecycle.then(transition);
+    this.#httpStreamLifecycle = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   /**
