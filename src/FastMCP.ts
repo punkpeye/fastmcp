@@ -5177,13 +5177,9 @@ export class FastMCP<
           host: httpConfig.host,
           ...this.#httpStreamOAuthConfig(),
           onClose: async (session) => {
-            const sessionIndex = this.#sessions.indexOf(session);
-
-            if (sessionIndex !== -1) this.#sessions.splice(sessionIndex, 1);
-
-            this.emit("disconnect", {
-              session: session as FastMCPSession<FastMCPSessionAuth>,
-            });
+            // Also called for a session that never got to `onConnect`, such as
+            // one built for a protocol revision that is then refused.
+            this.#removeSession(session);
           },
           onConnect: async (session) => {
             this.#addSession(session);
