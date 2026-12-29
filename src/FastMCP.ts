@@ -72,6 +72,7 @@ import {
   zodInputSchema,
   zodOutputSchema,
 } from "./strictInputSchema.js";
+import { withUnicodePatterns } from "./unicodePatterns.js";
 import { assertTemplateArguments, matchUriTemplate } from "./uriTemplate.js";
 
 export interface Logger {
@@ -3260,7 +3261,7 @@ export class FastMCPSession<
           if (tool.outputSchema) {
             try {
               outputSchema = objectRootSchema(
-                await outputJsonSchema(tool.outputSchema),
+                withUnicodePatterns(await outputJsonSchema(tool.outputSchema)),
               );
             } catch (error) {
               this.#logger.warn(

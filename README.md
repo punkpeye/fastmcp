@@ -466,6 +466,49 @@ server.addResourceTemplate({
 });
 ```
 
+##### Cloudflare Bindings
+
+Tools, prompts and resources receive the bindings of the Worker (KV namespaces, D1 databases, R2 buckets, variables and secrets) as `context.env`. Pass their type to `EdgeFastMCP` to have them typed:
+
+```ts
+interface Env {
+  DB: D1Database;
+  NOTES: KVNamespace;
+}
+
+const server = new EdgeFastMCP<Env>({
+  name: "Notes",
+  version: "1.0.0",
+});
+
+server.addTool({
+  name: "save_note",
+  description: "Save a note",
+  parameters: z.object({
+    id: z.string(),
+    text: z.string(),
+  }),
+  execute: async ({ id, text }, { env, executionContext }) => {
+    await env.NOTES.put(id, text);
+
+    // Runs after the response was sent
+    executionContext?.waitUntil(
+      env.DB.prepare("INSERT INTO log (note) VALUES (?)").bind(id).run(),
+    );
+
+    return `Saved ${id}`;
+  },
+});
+
+server.addResource({
+  name: "Latest note",
+  uri: "note://latest",
+  load: async ({ env }) => (await env.NOTES.get("latest")) ?? "No note yet",
+});
+```
+
+A prompt's `load` receives the context after its arguments.
+
 ##### Edge Runtime Differences
 
 When running on edge runtimes:
@@ -766,6 +809,8 @@ server.addTool({
 ```
 
 When `outputSchema` is provided, FastMCP validates `structuredContent` before sending the tool result. Invalid structured output is returned to the client as a tool error instead of silently violating the advertised schema.
+
+Clients compile the regular expressions of an output schema with JavaScript's `u` flag. FastMCP removes the escapes that this flag rejects, such as `\:`, from the schema it advertises. An expression that is still not valid is left out there. The tool's own validation does not change.
 
 `EdgeFastMCP` tools accept `outputSchema` too.
 
@@ -1687,7 +1732,7 @@ async load() {
 }
 ```
 
-`load` also receives `auth` (the value returned by your `authenticate` function, if any) and a `context` object as its second and third arguments. `context` mirrors the `client`, `log`, `session`, and `sessionId` fields available to `tool.execute` (see [Session ID and Request ID Tracking](#session-id-and-request-id-tracking)); `reportProgress` and `streamContent` are not included since they are tied to a tool call's progress token:
+`load` also receives `auth` (the value returned by your `authenticate` function, if any) and a `context` object as its first and second arguments. `context` is `undefined` when [`embedded()`](#loaders-that-use-auth) is called without one. It mirrors the `client`, `log`, `session`, and `sessionId` fields available to `tool.execute` (see [Session ID and Request ID Tracking](#session-id-and-request-id-tracking)); `reportProgress` and `streamContent` are not included since they are tied to a tool call's progress token:
 
 ```ts
 server.addResource({
@@ -1695,7 +1740,9 @@ server.addResource({
   name: "Application Logs",
   mimeType: "text/plain",
   async load(auth, context) {
-    context.log.info("loading application logs", { requestedBy: auth?.userId });
+    context?.log.info("loading application logs", {
+      requestedBy: auth?.userId,
+    });
 
     return {
       text: await readLogFile(),
@@ -1748,7 +1795,7 @@ server.addResourceTemplate({
 });
 ```
 
-Like plain resources, `load` also receives `auth` and `context` as its second and third arguments (see [Resources](#resources)).
+As with plain resources, `load` also receives `auth` and `context`, here as its second and third arguments (see [Resources](#resources)).
 
 A `{name}` expression matches within one path segment, as in RFC 6570, so `file:///logs/a/b.log` does not match the template above. Use `{+name}` for a value that spans segments, e.g. `file:///{+path}`. Values arrive percent-decoded (`file:///logs/..%2Fsecret.log` gives `name: "../secret"`), so validate them before using them as paths.
 
@@ -1939,7 +1986,7 @@ server.addPrompt({
 });
 ```
 
-Like resources, `load` also receives `auth` and `context` as its second and third arguments (see [Resources](#resources)):
+As with resources, `load` also receives `auth` and `context`, here as its second and third arguments (see [Resources](#resources)):
 
 ```ts
 server.addPrompt({
@@ -1953,7 +2000,7 @@ server.addPrompt({
     },
   ],
   load: async (args, auth, context) => {
-    context.log.debug("generating git commit prompt", { user: auth?.userId });
+    context?.log.debug("generating git commit prompt", { user: auth?.userId });
 
     return `Generate a concise but descriptive commit message for these changes:\n\n${args.changes}`;
   },
@@ -2225,7 +2272,7 @@ For non-OAuth scenarios (API keys, custom tokens), use the `authenticate` option
 const server = new FastMCP({
   name: "My Server",
   version: "1.0.0",
-  authenticate: (request) => {
+  authenticate: async (request) => {
     const apiKey = request.headers["x-api-key"];
 
     if (apiKey !== "123") {
@@ -2242,7 +2289,7 @@ const server = new FastMCP({
 server.addTool({
   name: "sayHello",
   execute: async (args, { session }) => {
-    return `Hello, ${session.id}!`;
+    return `Hello, ${session?.id}!`;
   },
 });
 ```
@@ -2373,6 +2420,11 @@ const server = new FastMCP({
           return publicKey;
         },
         algorithms: ["RS256"],
+        // A valid signature only shows who signed the token, so also check
+        // that this issuer created it for this server.
+        allowedIss: "https://auth.example.com",
+        allowedAud: "mcp://my-server",
+        requiredClaims: ["aud", "iss", "exp"],
       });
 
       // Verify the JWT token
@@ -2642,6 +2694,8 @@ const server = new FastMCP({
 });
 ```
 
+`EdgeFastMCP` accepts `instructions` too.
+
 ### Server icons and metadata
 
 You can advertise icons and related metadata for your server. Clients that support icons can show them in their UI:
@@ -2661,7 +2715,7 @@ const server = new FastMCP({
 });
 ```
 
-An optional `title` is also passed through to MCP `initialize` (`serverInfo`), for clients that prefer a display name over the server `name`.
+An optional `title` is also passed through to MCP `initialize` (`serverInfo`), for clients that prefer a display name over the server `name`. `EdgeFastMCP` accepts `icons`, `title` and `websiteUrl` too.
 
 ### Sessions
 

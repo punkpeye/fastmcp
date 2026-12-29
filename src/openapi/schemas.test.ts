@@ -808,6 +808,27 @@ test("a pattern that is not a JavaScript regular expression is dropped, but a pr
   });
 });
 
+test("a patternProperties key loses the escapes AJV rejects, and one that is still not valid accepts any key", () => {
+  expect(
+    rewriteComponentRefs({
+      additionalProperties: false,
+      patternProperties: {
+        "(?i)^y-": { type: "string" },
+        "^x-": { minLength: 1 },
+        "^x\\-": { pattern: "\\:", type: "string" },
+      },
+      type: "object",
+    }),
+  ).toEqual({
+    additionalProperties: false,
+    patternProperties: {
+      ".*": {},
+      "^x-": { allOf: [{ minLength: 1 }, { pattern: ":", type: "string" }] },
+    },
+    type: "object",
+  });
+});
+
 test("boolean exclusive bounds are converted in nested and shared schemas, but not in property names", () => {
   const document: BundledOpenApiDocument = {
     components: {
