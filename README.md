@@ -453,6 +453,19 @@ server.addTool({
 export default server;
 ```
 
+Resource templates work as they do in [`FastMCP`](#resource-templates), except that `EdgeFastMCP` has no argument completion:
+
+```ts
+server.addResourceTemplate({
+  uriTemplate: "docs://{section}/{page}",
+  name: "Documentation",
+  mimeType: "text/markdown",
+  load: async ({ section, page }) => {
+    return { text: `Example content of ${page} in ${section}` };
+  },
+});
+```
+
 ##### Cloudflare Bindings
 
 Tools, prompts and resources receive the bindings of the Worker (KV namespaces, D1 databases, R2 buckets, variables and secrets) as `context.env`. Pass their type to `EdgeFastMCP` to have them typed:
@@ -494,7 +507,7 @@ server.addResource({
 });
 ```
 
-A prompt's `load` receives the context after its arguments.
+A prompt's or resource template's `load` receives the context after its arguments.
 
 ##### Edge Runtime Differences
 

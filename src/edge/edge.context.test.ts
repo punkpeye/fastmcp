@@ -30,6 +30,12 @@ const createServer = () => {
     uri: "note://latest",
   });
 
+  server.addResourceTemplate({
+    load: async ({ id }, { env }) => env.NOTES.get(id) ?? "No such note",
+    name: "Note",
+    uriTemplate: "note://notes/{id}",
+  });
+
   server.addPrompt({
     arguments: [{ name: "id", required: true }],
     load: async ({ id }, { env }) => `Summarize: ${env.NOTES.get(id)}`,
@@ -59,7 +65,7 @@ const resultOf = async (response: Response) => {
 };
 
 describe("EdgeFastMCP context", () => {
-  it("passes the runtime's bindings to tools, resources and prompts", async () => {
+  it("passes the runtime's bindings to tools, resources, templates and prompts", async () => {
     const server = createServer();
     const env = { NOTES: new Map<string, string>() };
 
@@ -90,6 +96,15 @@ describe("EdgeFastMCP context", () => {
     ).toMatchObject({
       messages: [{ content: { text: "Summarize: Buy milk" } }],
     });
+
+    expect(
+      await resultOf(
+        await server.fetch(
+          request("resources/read", { uri: "note://notes/latest" }),
+          env,
+        ),
+      ),
+    ).toMatchObject({ contents: [{ text: "Buy milk" }] });
   });
 
   it("keeps the bindings of concurrent requests apart", async () => {
