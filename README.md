@@ -2360,6 +2360,11 @@ const server = new FastMCP({
           return publicKey;
         },
         algorithms: ["RS256"],
+        // A valid signature only shows who signed the token, so also check
+        // that this issuer created it for this server.
+        allowedIss: "https://auth.example.com",
+        allowedAud: "mcp://my-server",
+        requiredClaims: ["aud", "iss", "exp"],
       });
 
       // Verify the JWT token
