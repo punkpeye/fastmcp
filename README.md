@@ -2679,6 +2679,8 @@ const server = new FastMCP({
 });
 ```
 
+`EdgeFastMCP` accepts `instructions` too.
+
 ### Server icons and metadata
 
 You can advertise icons and related metadata for your server. Clients that support icons can show them in their UI:
@@ -2698,7 +2700,7 @@ const server = new FastMCP({
 });
 ```
 
-An optional `title` is also passed through to MCP `initialize` (`serverInfo`), for clients that prefer a display name over the server `name`.
+An optional `title` is also passed through to MCP `initialize` (`serverInfo`), for clients that prefer a display name over the server `name`. `EdgeFastMCP` accepts `icons`, `title` and `websiteUrl` too.
 
 ### Sessions
 
