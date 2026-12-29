@@ -137,6 +137,20 @@ export interface EdgeResource {
  */
 export interface EdgeTool<TParams = unknown, TOutput = never> {
   /**
+   * Metadata passed through to `tools/list`, such as the MCP ext-apps link to
+   * an interactive UI component.
+   * @see https://modelcontextprotocol.github.io/ext-apps/
+   */
+  _meta?: {
+    /** Additional metadata fields */
+    [key: string]: unknown;
+    /** UI component configuration */
+    ui?: {
+      /** URI of the resource serving the UI (e.g., "ui://my-tool/app.html") */
+      resourceUri?: string;
+    };
+  };
+  /**
    * Hints about the tool's behavior, advertised to clients in `tools/list`.
    */
   annotations?: ToolAnnotations;
@@ -1077,6 +1091,7 @@ export class EdgeFastMCP {
               inputSchema,
               name: tool.name,
               ...(outputSchema && { outputSchema }),
+              ...(tool._meta && { _meta: tool._meta }),
             },
           ];
         }),

@@ -857,6 +857,47 @@ describe("EdgeFastMCP", () => {
     expect(tools[1]).not.toHaveProperty("annotations");
   });
 
+  it("lists a tool's _meta, as FastMCP does", async () => {
+    const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
+    const _meta = {
+      "example.com/category": { name: "weather" },
+      ui: { resourceUri: "ui://weather/app.html" },
+    };
+
+    server.addTool({
+      _meta,
+      description: "Get the weather",
+      execute: async () => "Sunny",
+      name: "getWeather",
+    });
+    server.addTool({
+      description: "Say hello",
+      execute: async () => "Hello",
+      name: "hello",
+    });
+    server.addResource({
+      load: async () => "<html></html>",
+      mimeType: "text/html;profile=mcp-app",
+      name: "Weather app",
+      uri: "ui://weather/app.html",
+    });
+
+    const { tools } = await postResult(server, "tools/list");
+    expect(tools[0]._meta).toEqual(_meta);
+    expect(tools[1]).not.toHaveProperty("_meta");
+
+    const { contents } = await postResult(server, "resources/read", {
+      uri: tools[0]._meta.ui.resourceUri,
+    });
+    expect(contents).toEqual([
+      {
+        mimeType: "text/html;profile=mcp-app",
+        text: "<html></html>",
+        uri: "ui://weather/app.html",
+      },
+    ]);
+  });
+
   it("should call a tool", async () => {
     const server = new EdgeFastMCP({
       name: "TestServer",
