@@ -1049,6 +1049,8 @@ Limits worth knowing:
 - **Nothing is killed for you.** FastMCP stops waiting for the tool, but the
   promise `execute` returned keeps running until it settles. A tool that ignores
   the signal still runs to completion — it just does so with nowhere to report.
+  The exception is a pending [`elicit`](#elicitation): it rejects, and the client
+  is told to stop asking the user.
 - **An HTTP client that vanishes mid-request is not detected.** The MCP SDK only
   aborts a request's own signal for an explicit `notifications/cancelled`, and
   `StreamableHTTPServerTransport` does not treat an abandoned response stream as
