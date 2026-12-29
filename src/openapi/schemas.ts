@@ -263,7 +263,7 @@ export function buildFlatSchema(
   for (const [name, { required: isRequired, schema }] of bodyProperties) {
     const key = name === "__proto__" ? allocateAlias(`${name}__body`) : name;
     properties[key] = omitRequiredByAnnotation(
-      rewriteComponentRefs(schema),
+      rewriteComponentRefs(allowNullBesideComposition(schema)),
       "schema",
       "readOnly",
       sharedDefs,
@@ -568,6 +568,41 @@ export function rewriteComponentRefs<TValue>(
 }
 
 /**
+ * OpenAPI 3.0 specs often spell a nullable reference as `nullable: true`
+ * next to `allOf`, `anyOf`, `oneOf` or `$ref`. Widening `type` cannot express
+ * that, because the composition still rejects null, so it moves into one branch
+ * of an `anyOf` beside a null one. The other keywords stay where they are.
+ */
+function allowNullBesideComposition<TValue>(value: TValue): TValue {
+  if (
+    !value ||
+    typeof value !== "object" ||
+    (value as OpenApiSchema).nullable !== true
+  ) {
+    return value;
+  }
+
+  const composition: [string, unknown][] = [];
+  const rest: [string, unknown][] = [];
+
+  for (const entry of Object.entries(value)) {
+    const isComposition = ["$ref", "allOf", "anyOf", "oneOf"].includes(
+      entry[0],
+    );
+    (isComposition ? composition : rest).push(entry);
+  }
+
+  if (composition.length === 0) {
+    return value;
+  }
+
+  return {
+    ...Object.fromEntries(rest),
+    anyOf: [Object.fromEntries(composition), { type: "null" }],
+  } as TValue;
+}
+
+/**
  * `unevaluatedProperties: false` closes the object the way
  * `additionalProperties: false` does, so named properties can still be
  * flattened. `true` or a schema accepts further fields and has to stay whole.
@@ -650,22 +685,22 @@ function declaresAnnotation(
     }
   }
 
-  const branches = schema.allOf;
+  // The null branch of a nullable reference is not another way to write the
+  // property, so its one other branch applies as an `allOf` branch does.
+  const alternatives = Array.isArray(schema.anyOf)
+    ? schema.anyOf.filter((branch) => branch?.type !== "null")
+    : [];
+  const branches = [
+    ...(Array.isArray(schema.allOf) ? schema.allOf : []),
+    ...(alternatives.length === 1 ? alternatives : []),
+  ];
 
-  return (
-    Array.isArray(branches) &&
-    branches.some(
-      (branch) =>
-        branch !== null &&
-        typeof branch === "object" &&
-        !Array.isArray(branch) &&
-        declaresAnnotation(
-          branch as OpenApiSchema,
-          annotation,
-          sharedDefs,
-          seen,
-        ),
-    )
+  return branches.some(
+    (branch) =>
+      branch !== null &&
+      typeof branch === "object" &&
+      !Array.isArray(branch) &&
+      declaresAnnotation(branch as OpenApiSchema, annotation, sharedDefs, seen),
   );
 }
 
@@ -1468,6 +1503,21 @@ function rewriteNode(
 
       if (key === "dependencies" || key === "dependentRequired") {
         return [key, rewriteNode(entryValue, "dependencyMap", stripExamples)];
+      }
+
+      if (key === "items" || key === "additionalProperties") {
+        entryValue = allowNullBesideComposition(entryValue);
+      } else if (
+        key === "properties" &&
+        entryValue !== null &&
+        typeof entryValue === "object"
+      ) {
+        entryValue = Object.fromEntries(
+          Object.entries(entryValue).map(([name, property]) => [
+            name,
+            allowNullBesideComposition(property),
+          ]),
+        );
       }
 
       return [key, rewriteNode(entryValue, childMode(key), stripExamples)];

@@ -5562,3 +5562,82 @@ test("enforces both referenced base and sibling requirements on an OpenAPI 3.1 r
     await server.stop();
   }
 });
+
+test.each([
+  { allOf: [{ $ref: "#/components/schemas/Owner" }] },
+  { oneOf: [{ $ref: "#/components/schemas/Owner" }] },
+  { $ref: "#/components/schemas/Owner" },
+])("`nullable: true` next to %j accepts null", async (reference) => {
+  const properties = { owner: { ...reference, nullable: true } };
+  const fetchImpl = vi
+    .fn<typeof fetch>()
+    .mockImplementationOnce(async () => Response.json({ owner: null }))
+    .mockImplementationOnce(async () => Response.json({ owner: { name: 1 } }));
+  const server = await fromOpenAPI({
+    fetch: fetchImpl,
+    spec: {
+      components: {
+        schemas: {
+          Owner: {
+            properties: { name: { type: "string" } },
+            type: "object",
+          },
+          Pet: { properties, required: ["owner"], type: "object" },
+        },
+      },
+      info: { title: "Pets API", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/pet": {
+          put: {
+            operationId: "updatePet",
+            requestBody: {
+              content: {
+                "application/json": { schema: { properties, type: "object" } },
+              },
+              required: true,
+            },
+            responses: {
+              200: {
+                content: {
+                  "application/json": {
+                    schema: { $ref: "#/components/schemas/Pet" },
+                  },
+                },
+                description: "OK",
+              },
+            },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    // Listing first makes the client validate structured content as well.
+    await client.listTools();
+
+    const result = await client.callTool({
+      arguments: { owner: null },
+      name: "updatePet",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent).toEqual({ owner: null });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://api.example.com/pet",
+      expect.objectContaining({ body: '{"owner":null}' }),
+    );
+
+    const mismatch = await client.callTool({
+      arguments: { owner: { name: "Ada" } },
+      name: "updatePet",
+    });
+    expect(mismatch.isError).toBe(true);
+  } finally {
+    await server.sessions[0]?.close();
+    await client.close();
+    await server.stop();
+  }
+});

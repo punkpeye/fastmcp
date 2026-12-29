@@ -2959,3 +2959,48 @@ test("still resolves an own-property component schema named `__proto__`", () => 
     (flatSchema.$defs as Record<string, OpenApiSchema>)["__proto__"],
   ).toEqual(protoSchema);
 });
+
+test("a nullable reference keeps the `readOnly` of its component", () => {
+  const { flatSchema } = buildFlatSchema(
+    route({
+      method: "post",
+      requestBody: {
+        content: {
+          "application/json": { schema: { $ref: "#/components/schemas/Pet" } },
+        },
+        required: true,
+      },
+    }),
+    buildSharedDefs({
+      components: {
+        schemas: {
+          DeletedAt: { readOnly: true, type: "string" },
+          Pet: {
+            properties: {
+              deletedAt: {
+                allOf: [{ $ref: "#/components/schemas/DeletedAt" }],
+                nullable: true,
+              },
+              name: { type: "string" },
+            },
+            required: ["deletedAt", "name"],
+            type: "object",
+          },
+        },
+      },
+      info: { title: "Pets API" },
+      openapi: "3.0.3",
+    }),
+  );
+
+  expect((flatSchema.$defs as Record<string, unknown>).Pet).toEqual({
+    properties: {
+      deletedAt: {
+        anyOf: [{ allOf: [{ $ref: "#/$defs/DeletedAt" }] }, { type: "null" }],
+      },
+      name: { type: "string" },
+    },
+    required: ["name"],
+    type: "object",
+  });
+});
