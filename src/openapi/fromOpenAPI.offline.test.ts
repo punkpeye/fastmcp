@@ -1264,15 +1264,22 @@ test.each([
   },
 );
 
-test.each([false, true])(
-  "a nullable JSON object distinguishes null from an omitted body (required=%s)",
-  async (required) => {
+test.each([
+  { openapi: "3.0.3", required: false },
+  { openapi: "3.0.3", required: true },
+  { openapi: "3.1.0", required: false },
+  { openapi: "3.1.0", required: true },
+])(
+  "a nullable JSON object distinguishes null from an omitted body (OpenAPI $openapi, required=$required)",
+  async ({ openapi, required }) => {
     const spec = structuredClone(WIDGETS_SPEC);
+    spec.openapi = openapi;
     const { requestBody } = spec.paths["/widgets"].post;
     Object.assign(requestBody, { required });
-    Object.assign(requestBody.content["application/json"].schema, {
-      nullable: true,
-    });
+    Object.assign(
+      requestBody.content["application/json"].schema,
+      openapi === "3.0.3" ? { nullable: true } : { type: ["object", "null"] },
+    );
     const fetchImpl = vi.fn<typeof fetch>(async () => new Response("OK"));
     const server = await fromOpenAPI({ fetch: fetchImpl, spec });
     const client = await connect(server);
