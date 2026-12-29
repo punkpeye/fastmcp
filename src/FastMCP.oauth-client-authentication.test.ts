@@ -68,6 +68,7 @@ describe("OAuth proxy client authentication", () => {
 
   /** When set, the upstream token endpoint refuses with this error. */
   let upstreamRefusal: { error: string; error_description: string } | undefined;
+  let upstreamRefusalStatus: number;
 
   /** When set, answers in place of the upstream token endpoint. */
   let upstreamAnswer: (() => Response) | undefined;
@@ -108,7 +109,9 @@ describe("OAuth proxy client authentication", () => {
       }
 
       if (upstreamRefusal) {
-        return Response.json(upstreamRefusal, { status: 401 });
+        return Response.json(upstreamRefusal, {
+          status: upstreamRefusalStatus,
+        });
       }
 
       issued++;
@@ -1027,13 +1030,15 @@ describe("OAuth proxy client authentication", () => {
 
   describe("an upstream that refuses the proxy's own credentials", () => {
     it.each([
-      { enableTokenSwap: true, error: "invalid_client" },
-      { enableTokenSwap: true, error: "unauthorized_client" },
-      { enableTokenSwap: false, error: "invalid_client" },
-      { enableTokenSwap: false, error: "unauthorized_client" },
+      { enableTokenSwap: true, error: "invalid_client", status: 401 },
+      { enableTokenSwap: true, error: "invalid_client", status: 200 },
+      { enableTokenSwap: true, error: "unauthorized_client", status: 401 },
+      { enableTokenSwap: false, error: "invalid_client", status: 401 },
+      { enableTokenSwap: false, error: "invalid_client", status: 200 },
+      { enableTokenSwap: false, error: "unauthorized_client", status: 401 },
     ])(
-      "does not refuse the refreshing client with $error (token swap: $enableTokenSwap)",
-      async ({ enableTokenSwap, error }) => {
+      "does not refuse the refreshing client with $error (token swap: $enableTokenSwap, HTTP $status)",
+      async ({ enableTokenSwap, error, status }) => {
         const http = await serve({ enableTokenSwap });
         const { body: client } = await http.register();
         const credentials = {
@@ -1045,6 +1050,7 @@ describe("OAuth proxy client authentication", () => {
         );
 
         upstreamRefusal = { error, error_description: "Secret expired" };
+        upstreamRefusalStatus = status;
         const refused = await http.refresh(tokens.refresh_token, credentials);
 
         expect(refused.response.status).toBe(400);

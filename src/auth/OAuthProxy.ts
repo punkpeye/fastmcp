@@ -1237,6 +1237,17 @@ export class OAuthProxy {
 
     const tokenResponse = await this.fetchUpstream(bodyParams, headers);
 
+    // A deferred exchange answers the client's token request, where an
+    // upstream invalid_client would read as the client's own credentials
+    // failing and make it drop its registration.
+    const toError = (error: string, description?: string) =>
+      forwardsPkce
+        ? new OAuthProxyError(
+            "invalid_grant",
+            `Upstream token exchange failed (${description ? `${error}: ${description}` : error})`,
+          )
+        : new OAuthProxyError(error, description);
+
     if (!tokenResponse.ok) {
       let errorCode = "server_error";
       let errorDescription: string | undefined;
@@ -1250,19 +1261,10 @@ export class OAuthProxy {
       } catch {
         errorDescription = `Upstream returned HTTP ${tokenResponse.status} ${tokenResponse.statusText}`;
       }
-      // A deferred exchange answers the client's token request, where an
-      // upstream invalid_client would read as the client's own credentials
-      // failing and make it drop its registration.
-      if (forwardsPkce) {
-        throw new OAuthProxyError(
-          "invalid_grant",
-          `Upstream token exchange failed (${errorDescription ? `${errorCode}: ${errorDescription}` : errorCode})`,
-        );
-      }
-      throw new OAuthProxyError(errorCode, errorDescription);
+      throw toError(errorCode, errorDescription);
     }
 
-    const tokens = await this.parseTokenResponse(tokenResponse);
+    const tokens = await this.parseTokenResponse(tokenResponse, toError);
     await this.verifyUpstreamAccessToken(
       tokens.access_token,
       forwardsPkce ? "invalid_grant" : "access_denied",
@@ -1522,7 +1524,10 @@ export class OAuthProxy {
       throw this.toRefreshError(errorCode, errorDescription);
     }
 
-    const tokens = await this.parseTokenResponse(tokenResponse);
+    const tokens = await this.parseTokenResponse(
+      tokenResponse,
+      (code, description) => this.toRefreshError(code, description),
+    );
     await this.verifyUpstreamAccessToken(tokens.access_token, "invalid_grant");
 
     // The client goes on to use either the rotated token or, when the upstream
@@ -2028,8 +2033,14 @@ export class OAuthProxy {
   /**
    * Parse token response that can be either JSON or URL-encoded
    * GitHub Apps return URL-encoded format, most providers return JSON
+   *
+   * `toError` turns a refusal in the body into the error for the client.
    */
-  private async parseTokenResponse(response: Response): Promise<{
+  private async parseTokenResponse(
+    response: Response,
+    toError = (code: string, description?: string) =>
+      new OAuthProxyError(code, description),
+  ): Promise<{
     access_token: string;
     expires_in?: number;
     id_token?: string;
@@ -2103,7 +2114,7 @@ export class OAuthProxy {
       return tokenResponseSchema.parse(rawData);
     }
 
-    this.rejectUpstreamError(payload);
+    this.rejectUpstreamError(payload, toError);
     // A provider may send null for a field it has no value for, as Notion does
     // for `refresh_token`. Read it as absent.
     return tokenResponseSchema.parse(
@@ -2274,7 +2285,10 @@ export class OAuthProxy {
       throw this.toRefreshError(errorCode, errorDescription);
     }
 
-    const tokens = await this.parseTokenResponse(tokenResponse);
+    const tokens = await this.parseTokenResponse(
+      tokenResponse,
+      (code, description) => this.toRefreshError(code, description),
+    );
     await this.verifyUpstreamAccessToken(tokens.access_token, "invalid_grant");
 
     // Handle token rotation: if upstream doesn't return new refresh token,
@@ -2304,7 +2318,10 @@ export class OAuthProxy {
    * description when it sent one, so the client is told what the provider
    * actually refused.
    */
-  private rejectUpstreamError(payload: unknown): void {
+  private rejectUpstreamError(
+    payload: unknown,
+    toError: (code: string, description?: string) => OAuthProxyError,
+  ): void {
     if (!payload || typeof payload !== "object") {
       return;
     }
@@ -2319,7 +2336,7 @@ export class OAuthProxy {
       return;
     }
 
-    throw new OAuthProxyError(
+    throw toError(
       error,
       typeof error_description === "string" ? error_description : undefined,
     );
