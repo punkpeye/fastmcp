@@ -128,3 +128,59 @@ describe("EdgeFastMCP honours the Accept header", () => {
     expect(response.headers.get("content-type")).toBe("application/json");
   });
 });
+
+describe("EdgeFastMCP response serialization", () => {
+  const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
+  server.addTool({
+    description: "Return a database row with a bigint id",
+    execute: async () => ({
+      content: [{ text: "row", type: "text" }],
+      structuredContent: { id: 9007199254740993n },
+    }),
+    name: "row",
+  });
+  const row = {
+    id: "row",
+    jsonrpc: "2.0",
+    method: "tools/call",
+    params: { name: "row" },
+  };
+
+  it.each(["application/json", "text/event-stream"])(
+    "keeps the other 99 replies when one result cannot be encoded as %s",
+    async (accept) => {
+      const pings = Array.from({ length: 99 }, (_, id) => ({
+        id,
+        jsonrpc: "2.0",
+        method: "ping",
+      }));
+      const batch = [...pings.slice(0, 50), row, ...pings.slice(50)];
+      const response = await post(server, batch, accept);
+      expect(response.status).toBe(200);
+      const replies =
+        accept === "application/json"
+          ? await response.json()
+          : frames(await response.text());
+      expect(replies).toEqual(
+        batch.map(({ id }) =>
+          id === "row"
+            ? {
+                error: { code: -32603, message: expect.any(String) },
+                id,
+                jsonrpc: "2.0",
+              }
+            : { id, jsonrpc: "2.0", result: {} },
+        ),
+      );
+    },
+  );
+
+  it("answers a single call with its original id and no array envelope", async () => {
+    const response = await post(server, row, "application/json");
+    expect(await response.json()).toMatchObject({
+      error: { code: -32603 },
+      id: "row",
+      jsonrpc: "2.0",
+    });
+  });
+});

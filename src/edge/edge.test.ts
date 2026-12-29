@@ -801,7 +801,10 @@ describe("EdgeFastMCP", () => {
             name: "greet",
           }),
         ).toMatchObject({ isError: true });
-        expect(execute).toHaveBeenCalledExactlyOnceWith({ name: "World" });
+        expect(execute).toHaveBeenCalledExactlyOnceWith(
+          { name: "World" },
+          expect.anything(),
+        );
       } finally {
         await client.close();
         await session.close();
@@ -837,6 +840,22 @@ describe("EdgeFastMCP", () => {
 
     const body: JsonResponse = await response.json();
     expect(body.result.tools[0].inputSchema).toEqual({ type: "object" });
+  });
+
+  it("lists a tool without parameters as taking none, as FastMCP does", async () => {
+    const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
+    server.addTool({
+      description: "Say hello",
+      execute: async () => "Hello",
+      name: "hello",
+    });
+
+    const { tools } = await postResult(server, "tools/list");
+    expect(tools[0].inputSchema).toEqual({
+      additionalProperties: false,
+      properties: {},
+      type: "object",
+    });
   });
 
   it("keeps a record argument's value schema in tools/list, as FastMCP does", async () => {
@@ -900,6 +919,47 @@ describe("EdgeFastMCP", () => {
     const { tools } = await postResult(server, "tools/list");
     expect(tools[0].annotations).toEqual(annotations);
     expect(tools[1]).not.toHaveProperty("annotations");
+  });
+
+  it("lists a tool's _meta, as FastMCP does", async () => {
+    const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
+    const _meta = {
+      "example.com/category": { name: "weather" },
+      ui: { resourceUri: "ui://weather/app.html" },
+    };
+
+    server.addTool({
+      _meta,
+      description: "Get the weather",
+      execute: async () => "Sunny",
+      name: "getWeather",
+    });
+    server.addTool({
+      description: "Say hello",
+      execute: async () => "Hello",
+      name: "hello",
+    });
+    server.addResource({
+      load: async () => "<html></html>",
+      mimeType: "text/html;profile=mcp-app",
+      name: "Weather app",
+      uri: "ui://weather/app.html",
+    });
+
+    const { tools } = await postResult(server, "tools/list");
+    expect(tools[0]._meta).toEqual(_meta);
+    expect(tools[1]).not.toHaveProperty("_meta");
+
+    const { contents } = await postResult(server, "resources/read", {
+      uri: tools[0]._meta.ui.resourceUri,
+    });
+    expect(contents).toEqual([
+      {
+        mimeType: "text/html;profile=mcp-app",
+        text: "<html></html>",
+        uri: "ui://weather/app.html",
+      },
+    ]);
   });
 
   it("should call a tool", async () => {
@@ -1222,7 +1282,10 @@ describe("EdgeFastMCP", () => {
     expect(body.result.content).toEqual([
       { text: "TRANSFORMED", type: "text" },
     ]);
-    expect(execute).toHaveBeenCalledWith({ normalized: "TRANSFORMED" });
+    expect(execute).toHaveBeenCalledWith(
+      { normalized: "TRANSFORMED" },
+      expect.anything(),
+    );
   });
 
   it("should list resources", async () => {
@@ -1578,7 +1641,15 @@ describe("EdgeFastMCP", () => {
     }
 
     expect((await postResult(server, "tools/list")).tools).toEqual([
-      { description: "v2", inputSchema: { type: "object" }, name: "greet" },
+      {
+        description: "v2",
+        inputSchema: {
+          additionalProperties: false,
+          properties: {},
+          type: "object",
+        },
+        name: "greet",
+      },
     ]);
     expect(
       (await postResult(server, "tools/call", { name: "greet" })).content,

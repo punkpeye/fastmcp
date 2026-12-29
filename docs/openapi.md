@@ -203,7 +203,7 @@ const server = new FastMCP({
 await fromOpenAPI({
   spec: "https://api.example.com/openapi.json",
   server,
-  headers: (context) =>
+  headers: (context): Record<string, string> =>
     context?.session?.token
       ? { Authorization: `Bearer ${context.session.token}` }
       : {},
