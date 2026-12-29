@@ -4262,6 +4262,7 @@ export class FastMCP<
 
   #authenticate: Authenticate<T> | undefined;
   #honoApp = new Hono();
+  #httpStreamLifecycle: Promise<void> = Promise.resolve();
   #httpStreamServer: null | SSEServer = null;
   #logger: Logger;
   #options: ServerOptions<T>;
@@ -4857,194 +4858,198 @@ export class FastMCP<
         this.#serverState = ServerState.Running;
       }
     } else if (config.transportType === "httpStream") {
-      if (this.#httpStreamServer) {
-        throw new Error("HTTP server is already running");
-      }
+      await this.#serializeHttpStreamLifecycle(async () => {
+        if (this.#httpStreamServer) {
+          throw new Error("HTTP server is already running");
+        }
 
-      const httpConfig = config.httpStream;
-      const protocol =
-        httpConfig.sslCert || httpConfig.sslKey ? "https" : "http";
-      const streamEndpoint = joinPaths(
-        httpConfig.basePath,
-        httpConfig.endpoint,
-      );
-      this.#useEndpointAsResource(httpConfig.endpoint);
+        const httpConfig = config.httpStream;
+        const protocol =
+          httpConfig.sslCert || httpConfig.sslKey ? "https" : "http";
+        const streamEndpoint = joinPaths(
+          httpConfig.basePath,
+          httpConfig.endpoint,
+        );
+        this.#useEndpointAsResource(httpConfig.endpoint);
 
-      const originPolicy = resolveOriginPolicy(
-        httpConfig.host,
-        httpConfig.cors,
-        this.#oauthProxyOrigin(),
-      );
-
-      if (httpConfig.stateless) {
-        // Stateless mode - create new server instance for each request
-        this.#logger.info(
-          `[FastMCP info] Starting server in stateless mode on HTTP Stream at ${protocol}://${httpConfig.host}:${httpConfig.port}${streamEndpoint}`,
+        const originPolicy = resolveOriginPolicy(
+          httpConfig.host,
+          httpConfig.cors,
+          this.#oauthProxyOrigin(),
         );
 
-        // Shared per-request memo: mcp-proxy's gating call and the
-        // `createServer` call below collapse into one real `authenticate`
-        // invocation per request (see `#memoizedAuthenticate`).
-        const authenticate = this.#authenticate
-          ? this.#memoizedAuthenticate()
-          : undefined;
+        if (httpConfig.stateless) {
+          // Stateless mode - create new server instance for each request
+          this.#logger.info(
+            `[FastMCP info] Starting server in stateless mode on HTTP Stream at ${protocol}://${httpConfig.host}:${httpConfig.port}${streamEndpoint}`,
+          );
 
-        this.#httpStreamServer = await startHTTPServer<FastMCPSession<T>>({
-          ...(authenticate ? { authenticate } : {}),
-          beforeDispatch: ({ message, request, server }) =>
-            this.#originRefusal(request, originPolicy) ??
-            this.#answerScopeChallenge(message, server),
-          cors: originPolicy.cors,
-          createServer: async (request) => {
-            // Before a session exists, and before `authenticate` is asked.
-            const refusal = this.#originRefusal(request, originPolicy);
+          // Shared per-request memo: mcp-proxy's gating call and the
+          // `createServer` call below collapse into one real `authenticate`
+          // invocation per request (see `#memoizedAuthenticate`).
+          const authenticate = this.#authenticate
+            ? this.#memoizedAuthenticate()
+            : undefined;
 
-            if (refusal) {
-              throw refusal;
-            }
+          this.#httpStreamServer = await startHTTPServer<FastMCPSession<T>>({
+            ...(authenticate ? { authenticate } : {}),
+            beforeDispatch: ({ message, request, server }) =>
+              this.#originRefusal(request, originPolicy) ??
+              this.#answerScopeChallenge(message, server),
+            cors: originPolicy.cors,
+            createServer: async (request) => {
+              // Before a session exists, and before `authenticate` is asked.
+              const refusal = this.#originRefusal(request, originPolicy);
 
-            let auth: T | undefined;
+              if (refusal) {
+                throw refusal;
+              }
 
-            if (authenticate) {
-              auth = this.#requireAuthenticated(await authenticate(request));
-            }
+              let auth: T | undefined;
 
-            // Extract session ID from headers
-            const sessionId = Array.isArray(request.headers["mcp-session-id"])
-              ? request.headers["mcp-session-id"][0]
-              : request.headers["mcp-session-id"];
+              if (authenticate) {
+                auth = this.#requireAuthenticated(await authenticate(request));
+              }
 
-            // In stateless mode, create a new session for each request
-            // without persisting it in the sessions array
-            return this.#createSession(
-              auth,
-              sessionId,
-              true,
-              httpConfig.enableJsonResponse,
-            );
-          },
-          enableJsonResponse: httpConfig.enableJsonResponse,
-          eventStore: httpConfig.eventStore,
-          host: httpConfig.host,
-          ...this.#httpStreamOAuthConfig(),
-          // In stateless mode, we don't track sessions
-          onClose: async () => {
-            // No session tracking in stateless mode
-          },
-          onConnect: async () => {
-            // No persistent session tracking in stateless mode
-            this.#logger.debug(
-              `[FastMCP debug] Stateless HTTP Stream request handled`,
-            );
-          },
-          onUnhandledRequest: async (req, res) => {
-            await this.#handleUnhandledRequest(
-              req,
-              res,
-              true,
-              httpConfig.host,
-              streamEndpoint,
-              httpConfig.basePath,
-              originPolicy,
-            );
-          },
-          port: httpConfig.port,
-          sseEndpoint: httpConfig.sseEndpoint,
-          sslCa: httpConfig.sslCa,
-          sslCert: httpConfig.sslCert,
-          sslKey: httpConfig.sslKey,
-          stateless: true,
-          streamEndpoint,
-        });
-      } else {
-        // Regular mode with session management
-        // Shared per-request memo: mcp-proxy's gating call and the
-        // `createServer` call below collapse into one real `authenticate`
-        // invocation per request (see `#memoizedAuthenticate`).
-        const authenticate = this.#authenticate
-          ? this.#memoizedAuthenticate()
-          : undefined;
+              // Extract session ID from headers
+              const sessionId = Array.isArray(request.headers["mcp-session-id"])
+                ? request.headers["mcp-session-id"][0]
+                : request.headers["mcp-session-id"];
 
-        this.#httpStreamServer = await startHTTPServer<FastMCPSession<T>>({
-          ...(authenticate ? { authenticate } : {}),
-          beforeDispatch: ({ message, request, server }) =>
-            this.#originRefusal(request, originPolicy) ??
-            this.#answerScopeChallenge(message, server),
-          cors: originPolicy.cors,
-          createServer: async (request) => {
-            // Before a session exists, and before `authenticate` is asked.
-            const refusal = this.#originRefusal(request, originPolicy);
+              // In stateless mode, create a new session for each request
+              // without persisting it in the sessions array
+              return this.#createSession(
+                auth,
+                sessionId,
+                true,
+                httpConfig.enableJsonResponse,
+              );
+            },
+            enableJsonResponse: httpConfig.enableJsonResponse,
+            eventStore: httpConfig.eventStore,
+            host: httpConfig.host,
+            ...this.#httpStreamOAuthConfig(),
+            // In stateless mode, we don't track sessions
+            onClose: async () => {
+              // No session tracking in stateless mode
+            },
+            onConnect: async () => {
+              // No persistent session tracking in stateless mode
+              this.#logger.debug(
+                `[FastMCP debug] Stateless HTTP Stream request handled`,
+              );
+            },
+            onUnhandledRequest: async (req, res) => {
+              await this.#handleUnhandledRequest(
+                req,
+                res,
+                true,
+                httpConfig.host,
+                streamEndpoint,
+                httpConfig.basePath,
+                originPolicy,
+              );
+            },
+            port: httpConfig.port,
+            sseEndpoint: httpConfig.sseEndpoint,
+            sslCa: httpConfig.sslCa,
+            sslCert: httpConfig.sslCert,
+            sslKey: httpConfig.sslKey,
+            stateless: true,
+            streamEndpoint,
+          });
+        } else {
+          // Regular mode with session management
+          // Shared per-request memo: mcp-proxy's gating call and the
+          // `createServer` call below collapse into one real `authenticate`
+          // invocation per request (see `#memoizedAuthenticate`).
+          const authenticate = this.#authenticate
+            ? this.#memoizedAuthenticate()
+            : undefined;
 
-            if (refusal) {
-              throw refusal;
-            }
+          this.#httpStreamServer = await startHTTPServer<FastMCPSession<T>>({
+            ...(authenticate ? { authenticate } : {}),
+            beforeDispatch: ({ message, request, server }) =>
+              this.#originRefusal(request, originPolicy) ??
+              this.#answerScopeChallenge(message, server),
+            cors: originPolicy.cors,
+            createServer: async (request) => {
+              // Before a session exists, and before `authenticate` is asked.
+              const refusal = this.#originRefusal(request, originPolicy);
 
-            let auth: T | undefined;
+              if (refusal) {
+                throw refusal;
+              }
 
-            if (authenticate) {
-              auth = this.#requireAuthenticated(await authenticate(request));
-            }
+              let auth: T | undefined;
 
-            // Extract session ID from headers
-            const sessionId = Array.isArray(request.headers["mcp-session-id"])
-              ? request.headers["mcp-session-id"][0]
-              : request.headers["mcp-session-id"];
+              if (authenticate) {
+                auth = this.#requireAuthenticated(await authenticate(request));
+              }
 
-            return this.#createSession(
-              auth,
-              sessionId,
-              false,
-              httpConfig.enableJsonResponse,
-            );
-          },
-          enableJsonResponse: httpConfig.enableJsonResponse,
-          eventStore: httpConfig.eventStore,
-          host: httpConfig.host,
-          ...this.#httpStreamOAuthConfig(),
-          onClose: async (session) => {
-            const sessionIndex = this.#sessions.indexOf(session);
+              // Extract session ID from headers
+              const sessionId = Array.isArray(request.headers["mcp-session-id"])
+                ? request.headers["mcp-session-id"][0]
+                : request.headers["mcp-session-id"];
 
-            if (sessionIndex !== -1) this.#sessions.splice(sessionIndex, 1);
+              return this.#createSession(
+                auth,
+                sessionId,
+                false,
+                httpConfig.enableJsonResponse,
+              );
+            },
+            enableJsonResponse: httpConfig.enableJsonResponse,
+            eventStore: httpConfig.eventStore,
+            host: httpConfig.host,
+            ...this.#httpStreamOAuthConfig(),
+            onClose: async (session) => {
+              const sessionIndex = this.#sessions.indexOf(session);
 
-            this.emit("disconnect", {
-              session: session as FastMCPSession<FastMCPSessionAuth>,
-            });
-          },
-          onConnect: async (session) => {
-            this.#addSession(session);
+              if (sessionIndex !== -1) this.#sessions.splice(sessionIndex, 1);
 
-            this.#logger.info(`[FastMCP info] HTTP Stream session established`);
+              this.emit("disconnect", {
+                session: session as FastMCPSession<FastMCPSessionAuth>,
+              });
+            },
+            onConnect: async (session) => {
+              this.#addSession(session);
 
-            this.emit("connect", {
-              session: session as FastMCPSession<FastMCPSessionAuth>,
-            });
-          },
+              this.#logger.info(
+                `[FastMCP info] HTTP Stream session established`,
+              );
 
-          onUnhandledRequest: async (req, res) => {
-            await this.#handleUnhandledRequest(
-              req,
-              res,
-              false,
-              httpConfig.host,
-              streamEndpoint,
-              httpConfig.basePath,
-              originPolicy,
-            );
-          },
-          port: httpConfig.port,
-          sseEndpoint: httpConfig.sseEndpoint,
-          sslCa: httpConfig.sslCa,
-          sslCert: httpConfig.sslCert,
-          sslKey: httpConfig.sslKey,
-          stateless: httpConfig.stateless,
-          streamEndpoint,
-        });
+              this.emit("connect", {
+                session: session as FastMCPSession<FastMCPSessionAuth>,
+              });
+            },
 
-        this.#logger.info(
-          `[FastMCP info] server is running on HTTP Stream at ${protocol}://${httpConfig.host}:${httpConfig.port}${streamEndpoint}`,
-        );
-      }
-      this.#serverState = ServerState.Running;
+            onUnhandledRequest: async (req, res) => {
+              await this.#handleUnhandledRequest(
+                req,
+                res,
+                false,
+                httpConfig.host,
+                streamEndpoint,
+                httpConfig.basePath,
+                originPolicy,
+              );
+            },
+            port: httpConfig.port,
+            sseEndpoint: httpConfig.sseEndpoint,
+            sslCa: httpConfig.sslCa,
+            sslCert: httpConfig.sslCert,
+            sslKey: httpConfig.sslKey,
+            stateless: httpConfig.stateless,
+            streamEndpoint,
+          });
+
+          this.#logger.info(
+            `[FastMCP info] server is running on HTTP Stream at ${protocol}://${httpConfig.host}:${httpConfig.port}${streamEndpoint}`,
+          );
+        }
+        this.#serverState = ServerState.Running;
+      });
     } else {
       throw new Error("Invalid transport type");
     }
@@ -5056,15 +5061,28 @@ export class FastMCP<
    * updates until they are closed.
    */
   public async stop() {
-    await Promise.all(
+    // Both are started before either is awaited: the httpStream transition must
+    // take its place in the queue in call order, not a tick after a `start()`
+    // issued right behind this `stop()`.
+    const stdioClosed = Promise.all(
       [...this.#stdioSessions].map((session) => session.close()),
     );
+    const httpStreamClosed = this.#serializeHttpStreamLifecycle(async () => {
+      const httpStreamServer = this.#httpStreamServer;
 
-    if (this.#httpStreamServer) {
-      await this.#httpStreamServer.close();
+      // Forgotten before it is awaited, so a failed close is not retried
+      // against a server that already started shutting down.
       this.#httpStreamServer = null;
-    }
-    this.#serverState = ServerState.Stopped;
+      try {
+        await httpStreamServer?.close();
+      } finally {
+        // Inside the transition, not after it: a `start()` queued behind this
+        // stop has already set Running by the time the caller resumes.
+        this.#serverState = ServerState.Stopped;
+      }
+    });
+
+    await Promise.all([stdioClosed, httpStreamClosed]);
   }
 
   /**
@@ -6317,6 +6335,26 @@ export class FastMCP<
     for (const session of [...this.#sessions]) {
       session.resourceTemplatesListChanged(templates);
     }
+  }
+
+  /**
+   * Runs one httpStream start or stop at a time, in call order.
+   *
+   * `start()` only learns its listener once `startHTTPServer` resolves, and
+   * `stop()` closes whatever it finds at that moment. Left to interleave, a
+   * second `start()` passes the "already running" check and overwrites the
+   * first listener's handle (leaking a server `stop()` can never reach), a
+   * `stop()` issued mid-start finds nothing and returns while the listener
+   * comes up behind it, and two `stop()` calls close the same server twice.
+   * A failed transition does not poison the queue for the next one.
+   */
+  #serializeHttpStreamLifecycle<R>(transition: () => Promise<R>): Promise<R> {
+    const run = this.#httpStreamLifecycle.then(transition);
+    this.#httpStreamLifecycle = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
   }
 
   /**
