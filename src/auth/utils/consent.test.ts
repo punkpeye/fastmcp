@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { ConsentData } from "../types.js";
 
@@ -42,6 +42,37 @@ describe("ConsentManager.validateConsentCookie", () => {
     expect(
       manager.validateConsentCookie(`${payloadB64}.${signature}extra`),
     ).toBeNull();
+  });
+
+  it("rejects a valid cookie with extra dot-separated segments", () => {
+    const cookie = manager.signConsentCookie(data);
+
+    expect(manager.validateConsentCookie(`${cookie}.extra`)).toBeNull();
+  });
+
+  it("rejects a signed cookie with a missing or non-numeric timestamp", () => {
+    const cookie = manager.signConsentCookie({
+      ...data,
+      timestamp: undefined as unknown as number,
+    });
+
+    expect(manager.validateConsentCookie(cookie)).toBeNull();
+  });
+
+  it("does not derive its default signing key from Date.now() and Math.random()", () => {
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000);
+    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.5);
+
+    try {
+      const first = new ConsentManager("");
+      const second = new ConsentManager("");
+      const cookie = first.signConsentCookie(data);
+
+      expect(second.validateConsentCookie(cookie)).toBeNull();
+    } finally {
+      randomSpy.mockRestore();
+      nowSpy.mockRestore();
+    }
   });
 });
 

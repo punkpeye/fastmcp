@@ -3,7 +3,7 @@
  * Handles user consent flow for OAuth authorization
  */
 
-import { createHmac } from "crypto";
+import { createHmac, randomBytes } from "crypto";
 
 import type { ConsentData, OAuthTransaction } from "../types.js";
 
@@ -313,7 +313,13 @@ ${
    */
   validateConsentCookie(cookie: string): ConsentData | null {
     try {
-      const [payloadB64, signature] = cookie.split(".");
+      const parts = cookie.split(".");
+
+      if (parts.length !== 2) {
+        return null;
+      }
+
+      const [payloadB64, signature] = parts;
 
       if (!payloadB64 || !signature) {
         return null;
@@ -333,6 +339,13 @@ ${
       const data = JSON.parse(payload) as ConsentData;
 
       // Check if consent is still valid (5 minutes)
+      if (
+        typeof data?.timestamp !== "number" ||
+        !Number.isFinite(data.timestamp)
+      ) {
+        return null;
+      }
+
       const age = Date.now() - data.timestamp;
       if (age > 5 * 60 * 1000) {
         return null;
@@ -396,7 +409,7 @@ ${
    * Generate default signing key if none provided
    */
   private generateDefaultKey(): string {
-    return `fastmcp-consent-${Date.now()}-${Math.random()}`;
+    return randomBytes(32).toString("hex");
   }
 
   /**
