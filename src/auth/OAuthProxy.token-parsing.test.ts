@@ -648,6 +648,48 @@ describe("OAuthProxy - Token Response Parsing", () => {
       }
     });
 
+    it.each([
+      { contentType: "application/json", enableTokenSwap: true },
+      { contentType: "application/json", enableTokenSwap: false },
+      {
+        contentType: "application/x-www-form-urlencoded",
+        enableTokenSwap: true,
+      },
+    ])(
+      "answers a refresh refused with an error object by its message ($contentType, token swap: $enableTokenSwap)",
+      async ({ contentType, enableTokenSwap }) => {
+        const proxy = new OAuthProxy({ ...baseConfig, enableTokenSwap });
+        const request = await issueRefreshRequest(proxy, "expired-token");
+        const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(
+          async () =>
+            new Response(
+              JSON.stringify({
+                error: {
+                  code: 190,
+                  message: "Session has expired.",
+                  type: "OAuthException",
+                },
+              }),
+              { headers: { "Content-Type": contentType }, status: 400 },
+            ),
+        );
+
+        try {
+          const error = await proxy
+            .exchangeRefreshToken(request)
+            .catch((e: any) => e);
+
+          expect(error.toJSON()).toEqual({
+            error: "invalid_grant",
+            error_description: "Session has expired.",
+          });
+        } finally {
+          upstream.mockRestore();
+          proxy.destroy();
+        }
+      },
+    );
+
     it("should handle non-JSON error from upstream token endpoint without crashing", async () => {
       // Disable token swap so exchangeRefreshToken goes through handlePassthroughRefresh
       const proxy = new OAuthProxy({
