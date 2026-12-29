@@ -1502,14 +1502,14 @@ export class OAuthProxy {
     const tokenResponse = await this.fetchUpstream(bodyParams, headers);
 
     if (!tokenResponse.ok) {
-      let errorCode = "invalid_grant";
+      let errorCode = unnamedRefreshError(tokenResponse.status);
       let errorDescription: string | undefined;
       try {
         const error = (await this.parseTokenResponseBody(tokenResponse)) as {
           error?: string;
           error_description?: string;
         };
-        errorCode = error.error || "invalid_grant";
+        errorCode = error.error || errorCode;
         errorDescription = error.error_description;
       } catch {
         errorDescription = `Upstream returned HTTP ${tokenResponse.status} ${tokenResponse.statusText}`;
@@ -2251,14 +2251,14 @@ export class OAuthProxy {
     const tokenResponse = await this.fetchUpstream(bodyParams, headers);
 
     if (!tokenResponse.ok) {
-      let errorCode = "invalid_grant";
+      let errorCode = unnamedRefreshError(tokenResponse.status);
       let errorDescription: string | undefined = "Upstream refresh failed";
       try {
         const error = (await this.parseTokenResponseBody(tokenResponse)) as {
           error?: string;
           error_description?: string;
         };
-        errorCode = error.error || "invalid_grant";
+        errorCode = error.error || errorCode;
         errorDescription = error.error_description || "Upstream refresh failed";
       } catch {
         errorDescription = `Upstream returned HTTP ${tokenResponse.status} ${tokenResponse.statusText}`;
@@ -2584,6 +2584,14 @@ export class OAuthProxy {
  */
 const isPublicClient = (client: ProxyDCRClient): boolean =>
   client.source === "cimd" || client.tokenEndpointAuthMethod === "none";
+
+/**
+ * The error code for a refused refresh whose response names none. A 5xx or a
+ * 429 says nothing about the grant, and `invalid_grant` would make the client
+ * drop a refresh token that is still good.
+ */
+const unnamedRefreshError = (status: number): string =>
+  status === 429 || status >= 500 ? "server_error" : "invalid_grant";
 
 /** How an error message names a client that has not authenticated. */
 const describeUnauthenticatedClient = (client: ProxyDCRClient): string => {
