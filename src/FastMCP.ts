@@ -4413,8 +4413,10 @@ export class FastMCP<
   #sessions: FastMCPSession<T>[] = [];
 
   /**
-   * In-flight stateless HTTP requests, keyed by JSON-RPC id. A cancel arrives
-   * on a different temporary session, so the original request is found here.
+   * In-flight stateless HTTP requests, keyed by caller and JSON-RPC id. A
+   * cancel arrives on a different temporary session, so the original request
+   * is found here. Request ids are only unique per client, so the caller key
+   * keeps one client's cancel from aborting another's call.
    */
   #statelessRequests = new Map<string, Set<AbortController>>();
   #stdioSessions = new Set<FastMCPSession<T>>();
@@ -5080,6 +5082,7 @@ export class FastMCP<
                 sessionId,
                 true,
                 httpConfig.enableJsonResponse,
+                this.#statelessCallerKey(request, auth),
               );
             },
             enableJsonResponse: httpConfig.enableJsonResponse,
@@ -5209,6 +5212,20 @@ export class FastMCP<
   }
 
   /**
+   * How many stateless calls are still registered for cancellation. Zero once
+   * every tracked call has finished, failed, or been cancelled.
+   */
+  statelessInflightCount(): number {
+    let count = 0;
+
+    for (const controllers of this.#statelessRequests.values()) {
+      count += controllers.size;
+    }
+
+    return count;
+  }
+
+  /**
    * Stops transports created by `start()`. Transports passed to `connect()`
    * remain open and belong to the caller, and continue receiving registration
    * updates until they are closed.
@@ -5295,9 +5312,13 @@ export class FastMCP<
     );
   }
 
-  #cancelStatelessRequest(requestId: RequestId, reason?: unknown): void {
+  #cancelStatelessRequest(
+    callerKey: string,
+    requestId: RequestId,
+    reason?: unknown,
+  ): void {
     const controllers = this.#statelessRequests.get(
-      this.#statelessRequestKey(requestId),
+      this.#statelessRequestKey(callerKey, requestId),
     );
 
     if (!controllers) {
@@ -5412,6 +5433,7 @@ export class FastMCP<
     sessionId?: string,
     stateless = false,
     enableJsonResponse?: boolean,
+    statelessCallerKey?: string,
   ): FastMCPSession<T> {
     // Check if authentication failed
     if (
@@ -5433,12 +5455,20 @@ export class FastMCP<
     const session = new FastMCPSession<T>({
       auth,
       authRequired,
-      ...(stateless
+      ...(stateless && statelessCallerKey
         ? {
             cancelStatelessRequest: (requestId, reason) =>
-              this.#cancelStatelessRequest(requestId, reason),
+              this.#cancelStatelessRequest(
+                statelessCallerKey,
+                requestId,
+                reason,
+              ),
             trackStatelessRequest: (requestId, controller) =>
-              this.#trackStatelessRequest(requestId, controller),
+              this.#trackStatelessRequest(
+                statelessCallerKey,
+                requestId,
+                controller,
+              ),
           }
         : {}),
       enableJsonResponse,
@@ -6549,6 +6579,38 @@ export class FastMCP<
   }
 
   /**
+   * A stateless cancel can only be aimed at the caller that started the call.
+   * Authenticated requests are identified by the bearer token, or by the auth
+   * object when `authenticate` does not use `Authorization`. Unauthenticated
+   * stateless HTTP has no session id and no caller identity, so those calls
+   * are not registered.
+   */
+  #statelessCallerKey(
+    request: http.IncomingMessage,
+    auth: T | undefined,
+  ): string | undefined {
+    if (!this.#authenticate) {
+      return undefined;
+    }
+
+    const authorization = request.headers.authorization;
+
+    if (typeof authorization === "string" && authorization !== "") {
+      return `authorization:${authorization}`;
+    }
+
+    if (auth === undefined) {
+      return undefined;
+    }
+
+    try {
+      return `session:${JSON.stringify(auth)}`;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
    * Runs one httpStream start or stop at a time, in call order.
    *
    * `start()` only learns its listener once `startHTTPServer` resolves, and
@@ -6559,8 +6621,8 @@ export class FastMCP<
    * comes up behind it, and two `stop()` calls close the same server twice.
    * A failed transition does not poison the queue for the next one.
    */
-  #statelessRequestKey(requestId: RequestId): string {
-    return `${typeof requestId}:${String(requestId)}`;
+  #statelessRequestKey(callerKey: string, requestId: RequestId): string {
+    return `${callerKey}\0${typeof requestId}:${String(requestId)}`;
   }
 
   /**
@@ -6573,10 +6635,11 @@ export class FastMCP<
   }
 
   #trackStatelessRequest(
+    callerKey: string,
     requestId: RequestId,
     controller: AbortController,
   ): () => void {
-    const key = this.#statelessRequestKey(requestId);
+    const key = this.#statelessRequestKey(callerKey, requestId);
     let controllers = this.#statelessRequests.get(key);
 
     if (!controllers) {
