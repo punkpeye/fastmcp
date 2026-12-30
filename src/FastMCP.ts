@@ -47,6 +47,7 @@ import {
   UnsubscribeRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { StandardSchemaV1 } from "@standard-schema/spec";
+import { createHash } from "crypto";
 import { EventEmitter } from "events";
 import { readFile } from "fs/promises";
 import Fuse from "fuse.js";
@@ -2377,22 +2378,12 @@ export class FastMCPSession<
   }
 
   #requestSignal(
-    requestSignal: AbortSignal | undefined,
+    requestSignal: AbortSignal,
     statelessSignal: AbortSignal | undefined,
-  ): AbortSignal | undefined {
-    const signals = [requestSignal, statelessSignal].filter(
-      (signal) => signal !== undefined,
-    );
-
-    if (signals.length === 0) {
-      return undefined;
-    }
-
-    if (signals.length === 1) {
-      return signals[0];
-    }
-
-    return AbortSignal.any(signals);
+  ): AbortSignal {
+    return statelessSignal
+      ? AbortSignal.any([requestSignal, statelessSignal])
+      : requestSignal;
   }
 
   /**
@@ -2699,11 +2690,13 @@ export class FastMCPSession<
 
   /**
    * Stateless HTTP answers `notifications/cancelled` on a fresh session, so the
-   * SDK abort controller of the original request never hears it. Track the
-   * in-flight call on the parent server and abort this signal when that
-   * notification arrives.
+   * original request never hears it. Track the call on the parent server and
+   * drop the entry when the request or session ends.
    */
-  #watchStatelessRequest(requestId: RequestId): {
+  #watchStatelessRequest(
+    requestId: RequestId,
+    requestSignal: AbortSignal,
+  ): {
     end: () => void;
     signal?: AbortSignal;
   } {
@@ -2712,7 +2705,19 @@ export class FastMCPSession<
     }
 
     const controller = new AbortController();
-    const end = this.#trackStatelessRequest(requestId, controller);
+    const untrack = this.#trackStatelessRequest(requestId, controller);
+    const end = () => {
+      requestSignal.removeEventListener("abort", end);
+      this.#abortController.signal.removeEventListener("abort", end);
+      untrack();
+    };
+
+    requestSignal.addEventListener("abort", end, { once: true });
+    this.#abortController.signal.addEventListener("abort", end, { once: true });
+
+    if (requestSignal.aborted || this.#abortController.signal.aborted) {
+      end();
+    }
 
     return { end, signal: controller.signal };
   }
@@ -3015,7 +3020,10 @@ export class FastMCPSession<
         }
 
         let result: Awaited<ReturnType<Prompt<T>["load"]>>;
-        const statelessWatch = this.#watchStatelessRequest(extra.requestId);
+        const statelessWatch = this.#watchStatelessRequest(
+          extra.requestId,
+          extra.signal,
+        );
 
         try {
           result = await prompt.load(
@@ -3111,6 +3119,7 @@ export class FastMCPSession<
               let result: ResourceResult | ResourceResult[];
               const statelessWatch = this.#watchStatelessRequest(
                 extra.requestId,
+                extra.signal,
               );
 
               try {
@@ -3173,7 +3182,10 @@ export class FastMCPSession<
           }
 
           let maybeArrayResult: Awaited<ReturnType<Resource<T>["load"]>>;
-          const statelessWatch = this.#watchStatelessRequest(extra.requestId);
+          const statelessWatch = this.#watchStatelessRequest(
+            extra.requestId,
+            extra.signal,
+          );
 
           try {
             maybeArrayResult = await resource.load(
@@ -3501,7 +3513,10 @@ export class FastMCPSession<
         // the tool settles — a fired-and-forgotten timeout would abort the
         // signal after a successful call and run the tool's cleanup for it.
         const timeoutAbort = new AbortController();
-        const statelessWatch = this.#watchStatelessRequest(extra.requestId);
+        const statelessWatch = this.#watchStatelessRequest(
+          extra.requestId,
+          extra.signal,
+        );
 
         // `AbortSignal.any()` avoids manual listeners on the long-lived sources.
         // Forward only while this call is active, so a completed call's signal
@@ -5213,7 +5228,7 @@ export class FastMCP<
 
   /**
    * How many stateless calls are still registered for cancellation. Zero once
-   * every tracked call has finished, failed, or been cancelled.
+   * every tracked call has finished, failed, been cancelled, or disconnected.
    */
   statelessInflightCount(): number {
     let count = 0;
@@ -5223,6 +5238,11 @@ export class FastMCP<
     }
 
     return count;
+  }
+
+  /** Registry keys for in-flight stateless calls. Used to assert credentials are hashed. */
+  statelessInflightKeys(): string[] {
+    return [...this.#statelessRequests.keys()];
   }
 
   /**
@@ -5246,6 +5266,7 @@ export class FastMCP<
       try {
         await httpStreamServer?.close();
       } finally {
+        this.#clearStatelessRequests();
         // Inside the transition, not after it: a `start()` queued behind this
         // stop has already set Running by the time the caller resumes.
         this.#serverState = ServerState.Stopped;
@@ -5328,6 +5349,16 @@ export class FastMCP<
     for (const controller of controllers) {
       controller.abort(reason);
     }
+  }
+
+  #clearStatelessRequests(): void {
+    for (const controllers of this.#statelessRequests.values()) {
+      for (const controller of controllers) {
+        controller.abort();
+      }
+    }
+
+    this.#statelessRequests.clear();
   }
 
   /**
@@ -6569,6 +6600,17 @@ export class FastMCP<
     }
   }
 
+  /**
+   * Runs one httpStream start or stop at a time, in call order.
+   *
+   * `start()` only learns its listener once `startHTTPServer` resolves, and
+   * `stop()` closes whatever it finds at that moment. Left to interleave, a
+   * second `start()` passes the "already running" check and overwrites the
+   * first listener's handle (leaking a server `stop()` can never reach), a
+   * `stop()` issued mid-start finds nothing and returns while the listener
+   * comes up behind it, and two `stop()` calls close the same server twice.
+   * A failed transition does not poison the queue for the next one.
+   */
   #serializeHttpStreamLifecycle<R>(transition: () => Promise<R>): Promise<R> {
     const run = this.#httpStreamLifecycle.then(transition);
     this.#httpStreamLifecycle = run.then(
@@ -6580,10 +6622,10 @@ export class FastMCP<
 
   /**
    * A stateless cancel can only be aimed at the caller that started the call.
-   * Authenticated requests are identified by the bearer token, or by the auth
-   * object when `authenticate` does not use `Authorization`. Unauthenticated
-   * stateless HTTP has no session id and no caller identity, so those calls
-   * are not registered.
+   * The key is a SHA-256 digest of the `Authorization` header, or of the auth
+   * object when that header is absent, so the map never holds a raw credential.
+   * Unauthenticated stateless HTTP has no caller identity, so those calls are
+   * not registered.
    */
   #statelessCallerKey(
     request: http.IncomingMessage,
@@ -6596,7 +6638,7 @@ export class FastMCP<
     const authorization = request.headers.authorization;
 
     if (typeof authorization === "string" && authorization !== "") {
-      return `authorization:${authorization}`;
+      return `authorization:${createHash("sha256").update(authorization).digest("hex")}`;
     }
 
     if (auth === undefined) {
@@ -6604,23 +6646,12 @@ export class FastMCP<
     }
 
     try {
-      return `session:${JSON.stringify(auth)}`;
+      return `session:${createHash("sha256").update(JSON.stringify(auth)).digest("hex")}`;
     } catch {
       return undefined;
     }
   }
 
-  /**
-   * Runs one httpStream start or stop at a time, in call order.
-   *
-   * `start()` only learns its listener once `startHTTPServer` resolves, and
-   * `stop()` closes whatever it finds at that moment. Left to interleave, a
-   * second `start()` passes the "already running" check and overwrites the
-   * first listener's handle (leaking a server `stop()` can never reach), a
-   * `stop()` issued mid-start finds nothing and returns while the listener
-   * comes up behind it, and two `stop()` calls close the same server twice.
-   * A failed transition does not poison the queue for the next one.
-   */
   #statelessRequestKey(callerKey: string, requestId: RequestId): string {
     return `${callerKey}\0${typeof requestId}:${String(requestId)}`;
   }
@@ -6652,7 +6683,10 @@ export class FastMCP<
     return () => {
       controllers.delete(controller);
 
-      if (controllers.size === 0) {
+      if (
+        controllers.size === 0 &&
+        this.#statelessRequests.get(key) === controllers
+      ) {
         this.#statelessRequests.delete(key);
       }
     };

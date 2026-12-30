@@ -78,6 +78,43 @@ const abortReason = (signal: AbortSignal, timeoutMs = 2000) =>
     );
   });
 
+const bearerAuthenticate =
+  (...tokens: string[]) =>
+  async (request: { headers: { authorization?: string } }) => {
+    const header = request.headers.authorization;
+    const token = header?.startsWith("Bearer ")
+      ? header.slice("Bearer ".length)
+      : undefined;
+
+    return token && tokens.includes(token) ? { token } : undefined;
+  };
+
+const startStatelessServer = async (server: { start: FastMCP["start"] }) => {
+  const port = await getTestPort();
+  await server.start({
+    httpStream: { port, stateless: true },
+    transportType: "httpStream",
+  });
+  return port;
+};
+
+const postMcp = (
+  port: number,
+  body: unknown,
+  token?: string,
+  signal?: AbortSignal,
+) =>
+  fetch(`http://localhost:${port}/mcp`, {
+    body: JSON.stringify(body),
+    headers: {
+      Accept: "application/json, text/event-stream",
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    method: "POST",
+    signal,
+  });
+
 describe("Tool Execution AbortSignal and Cancellation", () => {
   it("keeps a completed call's signal active after close", async () => {
     let capturedSignal: AbortSignal | undefined;
@@ -173,20 +210,8 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
       alice: Promise.withResolvers<AbortSignal>(),
       bob: Promise.withResolvers<AbortSignal>(),
     };
-    const port = await getTestPort();
     const server = new FastMCP<{ token: string }>({
-      authenticate: async (request) => {
-        const header = request.headers.authorization;
-        const token = header?.startsWith("Bearer ")
-          ? header.slice("Bearer ".length)
-          : undefined;
-
-        if (!token) {
-          return undefined as unknown as { token: string };
-        }
-
-        return { token };
-      },
+      authenticate: bearerAuthenticate("alice", "bob"),
       name: "Test",
       ping: { enabled: false },
       version: "1.0.0",
@@ -204,44 +229,29 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
       parameters: z.object({}),
     });
 
-    await server.start({
-      httpStream: { port, stateless: true },
-      transportType: "httpStream",
-    });
-
-    const post = (token: string, body: unknown) =>
-      fetch(`http://localhost:${port}/mcp`, {
-        body: JSON.stringify(body),
-        headers: {
-          Accept: "application/json, text/event-stream",
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        method: "POST",
-      });
+    const port = await startStatelessServer(server);
+    const call = {
+      id: 1,
+      jsonrpc: "2.0",
+      method: "tools/call",
+      params: { arguments: {}, name: "slowTool" },
+    };
 
     try {
-      const aliceCall = post("alice", {
-        id: 1,
-        jsonrpc: "2.0",
-        method: "tools/call",
-        params: { arguments: {}, name: "slowTool" },
-      });
-      const bobCall = post("bob", {
-        id: 1,
-        jsonrpc: "2.0",
-        method: "tools/call",
-        params: { arguments: {}, name: "slowTool" },
-      });
-
+      const aliceCall = postMcp(port, call, "alice");
+      const bobCall = postMcp(port, call, "bob");
       const aliceSignal = await started.alice.promise;
       const bobSignal = await started.bob.promise;
 
-      await post("bob", {
-        jsonrpc: "2.0",
-        method: "notifications/cancelled",
-        params: { requestId: 1 },
-      });
+      await postMcp(
+        port,
+        {
+          jsonrpc: "2.0",
+          method: "notifications/cancelled",
+          params: { requestId: 1 },
+        },
+        "bob",
+      );
 
       await expect(abortReason(bobSignal, 1500)).resolves.toBeDefined();
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -257,12 +267,8 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
   it("aborts the signal when the authenticated client cancels a stateless HTTP call", async () => {
     let observed: Promise<unknown> | undefined;
     const started = Promise.withResolvers<void>();
-    const port = await getTestPort();
     const server = new FastMCP<{ token: string }>({
-      authenticate: async (request) => {
-        const header = request.headers.authorization;
-        return header === "Bearer alice" ? { token: "alice" } : undefined;
-      },
+      authenticate: bearerAuthenticate("alice"),
       name: "Test",
       ping: { enabled: false },
       version: "1.0.0",
@@ -278,11 +284,7 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
       parameters: z.object({}),
     });
 
-    await server.start({
-      httpStream: { port, stateless: true },
-      transportType: "httpStream",
-    });
-
+    const port = await startStatelessServer(server);
     const client = new Client(
       { name: "test-client", version: "1.0.0" },
       { capabilities: {} },
@@ -305,9 +307,6 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
       cancel.abort();
 
       await expect(call).resolves.toBe("cancelled");
-      // Stateless mode handles the cancel POST on a new session, so the
-      // in-flight call never sees `notifications/cancelled` unless FastMCP
-      // routes it back to the same authenticated caller.
       await expect(observed).resolves.toBeDefined();
       expect(server.statelessInflightCount()).toBe(0);
     } finally {
@@ -316,10 +315,62 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
     }
   });
 
+  it("does not store the raw bearer token in the cancellation registry", async () => {
+    const token = "super-secret-token-xyz";
+    const started = Promise.withResolvers<void>();
+    const server = new FastMCP<{ token: string }>({
+      authenticate: bearerAuthenticate(token),
+      name: "Test",
+      ping: { enabled: false },
+      version: "1.0.0",
+    });
+    server.addTool({
+      execute: async () => {
+        started.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+        return "done";
+      },
+      name: "slowTool",
+      parameters: z.object({}),
+    });
+
+    const port = await startStatelessServer(server);
+    const cancel = new AbortController();
+
+    try {
+      const call = postMcp(
+        port,
+        {
+          id: 1,
+          jsonrpc: "2.0",
+          method: "tools/call",
+          params: { arguments: {}, name: "slowTool" },
+        },
+        token,
+        cancel.signal,
+      ).catch(() => "aborted");
+
+      await started.promise;
+      await expect
+        .poll(() => server.statelessInflightCount(), { timeout: 1500 })
+        .toBe(1);
+
+      const keys = server.statelessInflightKeys();
+      expect(keys).toHaveLength(1);
+      expect(keys[0]).not.toContain(token);
+      expect(keys[0]).not.toContain("Bearer");
+      expect(keys[0]).toMatch(/^authorization:[0-9a-f]{64}\0number:1$/);
+
+      cancel.abort();
+      await call;
+    } finally {
+      await server.stop();
+    }
+  });
+
   it("does not route an unauthenticated stateless cancel, which has no caller identity", async () => {
     let observed: Promise<unknown> | undefined;
     const started = Promise.withResolvers<void>();
-    const port = await getTestPort();
     const server = new FastMCP({
       name: "Test",
       ping: { enabled: false },
@@ -336,11 +387,7 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
       parameters: z.object({}),
     });
 
-    await server.start({
-      httpStream: { port, stateless: true },
-      transportType: "httpStream",
-    });
-
+    const port = await startStatelessServer(server);
     const client = new Client(
       { name: "test-client", version: "1.0.0" },
       { capabilities: {} },
@@ -369,13 +416,11 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
     }
   });
 
-  it("drops a stateless cancellation entry when the call finishes, fails, or is cancelled", async () => {
-    const port = await getTestPort();
+  it("drops a stateless cancellation entry when the call finishes, fails, is cancelled, or disconnects", async () => {
+    const started = Promise.withResolvers<void>();
+    const promptStarted = Promise.withResolvers<void>();
     const server = new FastMCP<{ token: string }>({
-      authenticate: async (request) =>
-        request.headers.authorization === "Bearer alice"
-          ? { token: "alice" }
-          : undefined,
+      authenticate: bearerAuthenticate("alice"),
       name: "Test",
       ping: { enabled: false },
       version: "1.0.0",
@@ -385,7 +430,12 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
         if (mode === "fail") {
           throw new Error("boom");
         }
+        if (mode === "hang") {
+          started.resolve();
+          await new Promise(() => {});
+        }
         if (mode === "slow") {
+          started.resolve();
           await new Promise((resolve) => setTimeout(resolve, 4000));
         }
         return "done";
@@ -393,12 +443,16 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
       name: "work",
       parameters: z.object({ mode: z.string() }),
     });
-
-    await server.start({
-      httpStream: { port, stateless: true },
-      transportType: "httpStream",
+    server.addPrompt({
+      load: async () => {
+        promptStarted.resolve();
+        await new Promise(() => {});
+        return "never";
+      },
+      name: "hangPrompt",
     });
 
+    const port = await startStatelessServer(server);
     const client = new Client(
       { name: "test-client", version: "1.0.0" },
       { capabilities: {} },
@@ -428,14 +482,74 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
           signal: cancel.signal,
         })
         .catch(() => "cancelled");
-      await expect
-        .poll(() => server.statelessInflightCount(), { timeout: 1500 })
-        .toBe(1);
+      await started.promise;
+      expect(server.statelessInflightCount()).toBe(1);
       cancel.abort();
       await expect(slow).resolves.toBe("cancelled");
       await expect
         .poll(() => server.statelessInflightCount(), { timeout: 1500 })
         .toBe(0);
+
+      const disconnect = new AbortController();
+      const hung = postMcp(
+        port,
+        {
+          id: 7,
+          jsonrpc: "2.0",
+          method: "tools/call",
+          params: { arguments: { mode: "hang" }, name: "work" },
+        },
+        "alice",
+        disconnect.signal,
+      ).catch(() => "aborted");
+      await expect
+        .poll(() => server.statelessInflightCount(), { timeout: 1500 })
+        .toBe(1);
+      disconnect.abort();
+      await hung;
+      await expect
+        .poll(() => server.statelessInflightCount(), { timeout: 1500 })
+        .toBe(0);
+
+      const promptDisconnect = new AbortController();
+      const hungPrompt = postMcp(
+        port,
+        {
+          id: 8,
+          jsonrpc: "2.0",
+          method: "prompts/get",
+          params: { name: "hangPrompt" },
+        },
+        "alice",
+        promptDisconnect.signal,
+      ).catch(() => "aborted");
+      await promptStarted.promise;
+      expect(server.statelessInflightCount()).toBe(1);
+      promptDisconnect.abort();
+      await hungPrompt;
+      await expect
+        .poll(() => server.statelessInflightCount(), { timeout: 1500 })
+        .toBe(0);
+
+      const leftoverAbort = new AbortController();
+      const leftover = postMcp(
+        port,
+        {
+          id: 9,
+          jsonrpc: "2.0",
+          method: "prompts/get",
+          params: { name: "hangPrompt" },
+        },
+        "alice",
+        leftoverAbort.signal,
+      ).catch(() => "stopped");
+      await expect
+        .poll(() => server.statelessInflightCount(), { timeout: 1500 })
+        .toBe(1);
+      await server.stop();
+      leftoverAbort.abort();
+      await leftover;
+      expect(server.statelessInflightCount()).toBe(0);
     } finally {
       await client.close().catch(() => {});
       await server.stop();
