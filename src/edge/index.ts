@@ -225,12 +225,14 @@ export interface EdgeTool<TParams = unknown, TOutput = never, TEnv = unknown> {
   annotations?: ToolAnnotations;
   description: string;
   /**
-   * A tool with an `outputSchema` may return its structured payload directly.
+   * May return a string, a single content block, or a result with a `content`
+   * list. A tool with an `outputSchema` may return its structured payload
+   * directly.
    */
   execute: (
     params: TParams,
     context: EdgeContext<TEnv>,
-  ) => Promise<EdgeToolResult | NoInfer<TOutput> | string>;
+  ) => Promise<EdgeContentBlock | EdgeToolResult | NoInfer<TOutput> | string>;
   name: string;
   /**
    * Describes the tool's `structuredContent`. It is advertised in
@@ -240,18 +242,20 @@ export interface EdgeTool<TParams = unknown, TOutput = never, TEnv = unknown> {
   parameters?: StandardSchemaV1<TParams> | z.ZodType<TParams>;
 }
 
+type EdgeContentBlock = {
+  data?: string;
+  mimeType?: string;
+  text?: string;
+  type: string;
+};
+
 type EdgeResourceResult =
   | { blob?: string; mimeType?: string; text?: string }
   | string;
 
 type EdgeToolResult = {
   _meta?: Record<string, unknown>;
-  content: Array<{
-    data?: string;
-    mimeType?: string;
-    text?: string;
-    type: string;
-  }>;
+  content: EdgeContentBlock[];
   isError?: boolean;
   structuredContent?: Record<string, unknown>;
 };
@@ -1165,20 +1169,9 @@ export class EdgeFastMCP<TEnv = unknown> {
     try {
       const result = await tool.execute(args, context);
 
-      // Normalize string results while preserving explicit tool results.
-      // Copy the result's fields rather than the object itself, so a tool
-      // that returns nothing still fails below instead of answering with no
-      // result.
       const toolResult = tool.outputSchema
         ? await structuredResult(tool.name, tool.outputSchema, result)
-        : typeof result === "string"
-          ? { content: [{ text: result, type: "text" }] }
-          : {
-              _meta: result._meta,
-              content: result.content,
-              isError: result.isError,
-              structuredContent: result.structuredContent,
-            };
+        : contentResult(tool.name, result);
 
       return {
         id,
@@ -1410,6 +1403,39 @@ export class EdgeFastMCP<TEnv = unknown> {
         : c.text("404 Not Found", 404),
     );
   }
+}
+
+/**
+ * The result of a tool without an outputSchema. A string or a single content
+ * block is wrapped, as in FastMCP. Anything else without a `content` list has
+ * nothing the client could show, so it is reported as a tool error rather than
+ * answered with an empty success.
+ */
+function contentResult(
+  toolName: string,
+  result: EdgeContentBlock | EdgeToolResult | string,
+): EdgeToolResult {
+  if (typeof result === "string") {
+    return { content: [{ text: result, type: "text" }] };
+  }
+
+  // A tool in plain JavaScript may return nothing, which fails below.
+  const { _meta, content, isError, structuredContent } = (result ??
+    {}) as EdgeToolResult;
+
+  if (Array.isArray(content)) {
+    return { _meta, content, isError, structuredContent };
+  }
+
+  const wrapped = ToolResultSchema.safeParse({ content: [result] });
+
+  if (!wrapped.success) {
+    throw new Error(
+      `Tool '${toolName}' returned no MCP content. Please return a string, a content block or a \`content\` list, or declare an outputSchema.`,
+    );
+  }
+
+  return wrapped.data as EdgeToolResult;
 }
 
 /**
