@@ -415,7 +415,13 @@ export function buildOutputSchema(
   }
 
   const schemas: OpenApiSchema[] = [];
-  for (const [, response] of successEntries) {
+  for (const [code, response] of successEntries) {
+    // Like HEAD, 204 and 205 cannot carry content (RFC 9110 §§ 15.3.5–6),
+    // even if the spec reuses a JSON response schema for them.
+    if (code === "204" || code === "205") {
+      return undefined;
+    }
+
     // A request sends one media type, but the server can return any declared
     // JSON representation. Keep the exact-key preference for the same type.
     const jsonTypes = new Set(

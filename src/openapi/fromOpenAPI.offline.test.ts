@@ -3956,34 +3956,42 @@ test("outputSchema: a 200 response can return either of two JSON media types", a
   }
 });
 
-test("outputSchema: an additional empty success keeps plain-text success results", async () => {
-  const spec = structuredClone(WIDGETS_TYPED_SPEC);
-  Object.assign(spec.paths["/widgets/typed"].post.responses, {
-    204: { description: "No content" },
-  });
-  const fetchImpl = vi.fn<typeof fetch>(
-    async () => new Response(null, { status: 204 }),
-  );
-  const server = await fromOpenAPI({ fetch: fetchImpl, spec });
-  const client = await connect(server);
-
-  try {
-    const { tools } = await client.listTools();
-    expect(
-      tools.find((tool) => tool.name === "createTypedWidget")?.outputSchema,
-    ).toBeUndefined();
-    const result = await client.callTool({
-      arguments: { name: "sprocket" },
-      name: "createTypedWidget",
+test.each([
+  { status: 204, withSchema: false },
+  { status: 204, withSchema: true },
+  { status: 205, withSchema: true },
+])(
+  "outputSchema: a $status success stays plain text (withSchema: $withSchema)",
+  async ({ status, withSchema }) => {
+    const spec = structuredClone(WIDGETS_TYPED_SPEC);
+    const { responses } = spec.paths["/widgets/typed"].post;
+    Object.assign(responses, {
+      [status]: withSchema ? responses[200] : { description: "No content" },
     });
-    expect(result.isError).toBeFalsy();
-    expect(result.structuredContent).toBeUndefined();
-  } finally {
-    await Promise.all(server.sessions.map((session) => session.close()));
-    await client.close();
-    await server.stop();
-  }
-});
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () => new Response(null, { status }),
+    );
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+
+    try {
+      const { tools } = await client.listTools();
+      const result = await client.callTool({
+        arguments: { name: "sprocket" },
+        name: "createTypedWidget",
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toBeUndefined();
+      expect(
+        tools.find((tool) => tool.name === "createTypedWidget")?.outputSchema,
+      ).toBeUndefined();
+    } finally {
+      await Promise.all(server.sessions.map((session) => session.close()));
+      await client.close();
+      await server.stop();
+    }
+  },
+);
 
 test("outputSchema: a schema-matching JSON response returns structuredContent", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
