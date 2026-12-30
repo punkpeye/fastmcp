@@ -302,12 +302,15 @@ export function buildFlatSchema(
   const usedDefs = sharedDefs && filterReferencedDefs(properties, sharedDefs);
 
   if (usedDefs) {
-    flatSchema.$defs = omitRequiredByAnnotation(
+    flatSchema.$defs = allowNullInNullableDefs(
+      omitRequiredByAnnotation(
+        usedDefs,
+        "schemaMap",
+        "readOnly",
+        sharedDefs,
+      ) as Record<string, OpenApiSchema>,
       usedDefs,
-      "schemaMap",
-      "readOnly",
-      sharedDefs,
-    ) as Record<string, OpenApiSchema>;
+    );
   }
 
   return {
@@ -321,6 +324,12 @@ export function buildFlatSchema(
   };
 }
 
+/**
+ * The document's component schemas, rewritten for use as `$defs`. A nullable
+ * composition or reference keeps its `nullable` here, so that code following
+ * a `$ref` still sees the schema itself; `allowNullInNullableDefs` turns it
+ * into a null branch when the definition is added to a tool's schema.
+ */
 export function buildSharedDefs(
   document: BundledOpenApiDocument,
 ): Record<string, OpenApiSchema> | undefined {
@@ -330,7 +339,19 @@ export function buildSharedDefs(
     return undefined;
   }
 
-  return rewriteNode(schemas, "schemaMap") as Record<string, OpenApiSchema>;
+  const sharedDefs = rewriteNode(schemas, "schemaMap") as Record<
+    string,
+    OpenApiSchema
+  >;
+
+  return Object.fromEntries(
+    Object.entries(sharedDefs).map(([name, schema]) => [
+      name,
+      allowNullBesideComposition(schemas[name]) === schemas[name]
+        ? schema
+        : { ...schema, nullable: true },
+    ]),
+  );
 }
 
 const SUCCESS_STATUS_PATTERN = /^2(?:\d\d|XX)$/;
@@ -493,12 +514,21 @@ export function buildOutputSchema(
       : {}),
   };
 
-  return omitRequiredByAnnotation(
+  const result = omitRequiredByAnnotation(
     outputSchema,
     "schema",
     "writeOnly",
     sharedDefs,
   ) as JsonSchemaObject;
+
+  if (usedDefs) {
+    result.$defs = allowNullInNullableDefs(
+      result.$defs as Record<string, OpenApiSchema>,
+      usedDefs,
+    );
+  }
+
+  return result;
 }
 
 /**
@@ -601,6 +631,27 @@ function allowNullBesideComposition<TValue>(value: TValue): TValue {
     ...Object.fromEntries(rest),
     anyOf: [Object.fromEntries(composition), { type: "null" }],
   } as TValue;
+}
+
+/**
+ * Lets the definitions that `buildSharedDefs` left marked `nullable` accept
+ * null. Runs last, because the steps before it look for `required` names in
+ * the `allOf` that this moves into a branch.
+ */
+function allowNullInNullableDefs(
+  defs: Record<string, OpenApiSchema>,
+  sharedDefs: Record<string, OpenApiSchema>,
+): Record<string, OpenApiSchema> {
+  return Object.fromEntries(
+    Object.entries(defs).map(([name, schema]) => [
+      name,
+      sharedDefs[name].nullable === true
+        ? normalizeNullable(
+            allowNullBesideComposition({ ...schema, nullable: true }),
+          )
+        : schema,
+    ]),
+  );
 }
 
 /**

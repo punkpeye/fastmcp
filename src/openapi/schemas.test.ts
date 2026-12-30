@@ -3004,3 +3004,80 @@ test("a nullable reference keeps the `readOnly` of its component", () => {
     type: "object",
   });
 });
+
+test("a response that is a nullable component itself keeps its output schema", () => {
+  const outputSchema = buildOutputSchema(
+    route({
+      responses: {
+        "200": {
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/NullablePet" },
+            },
+          },
+        },
+      },
+    }),
+    buildSharedDefs({
+      components: {
+        schemas: {
+          NullablePet: {
+            allOf: [{ $ref: "#/components/schemas/Pet" }],
+            nullable: true,
+          },
+          Pet: { properties: { id: { type: "string" } }, type: "object" },
+        },
+      },
+      info: { title: "Pets API" },
+      openapi: "3.0.3",
+    }),
+  );
+
+  expect(outputSchema).toEqual({
+    $defs: { Pet: { properties: { id: { type: "string" } }, type: "object" } },
+    allOf: [{ $ref: "#/$defs/Pet" }],
+    type: "object",
+  });
+});
+
+test("a nullable component leaves out a required `readOnly` name from its `allOf`", () => {
+  const { flatSchema } = buildFlatSchema(
+    route({
+      method: "post",
+      requestBody: {
+        content: {
+          "application/json": {
+            schema: {
+              properties: { pet: { $ref: "#/components/schemas/NullablePet" } },
+              type: "object",
+            },
+          },
+        },
+        required: true,
+      },
+    }),
+    buildSharedDefs({
+      components: {
+        schemas: {
+          NullablePet: {
+            allOf: [{ properties: { id: { readOnly: true, type: "string" } } }],
+            nullable: true,
+            required: ["id", "name"],
+          },
+        },
+      },
+      info: { title: "Pets API" },
+      openapi: "3.0.3",
+    }),
+  );
+
+  expect((flatSchema.$defs as Record<string, unknown>).NullablePet).toEqual({
+    anyOf: [
+      {
+        allOf: [{ properties: { id: { readOnly: true, type: "string" } } }],
+      },
+      { type: "null" },
+    ],
+    required: ["name"],
+  });
+});
