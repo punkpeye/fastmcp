@@ -234,7 +234,12 @@ export function buildFlatSchema(
       const key = collides ? allocateAlias(base) : name;
 
       const input = parameterInput(param);
-      const schema = rewriteComponentRefs(input.schema);
+      const schema = omitRequiredByAnnotation(
+        rewriteComponentRefs(input.schema),
+        "schema",
+        "readOnly",
+        sharedDefs,
+      ) as OpenApiSchema;
 
       // Specs usually describe a parameter on the parameter itself, not on its
       // schema; a description the schema states stays.

@@ -5321,6 +5321,85 @@ test("a required name declared on an allOf target is not required on the wrong s
   }
 });
 
+test.each(["deepObject", "application/json"])(
+  "inline %s query parameters do not require readOnly properties on input",
+  async (encoding) => {
+    const item = { quantity: 2, sku: "desk" };
+    const quote = { ...item, subtotal: 150 };
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(quote));
+    const schema = {
+      properties: {
+        quantity: { type: "integer" },
+        sku: { type: "string" },
+        subtotal: { readOnly: true, type: "number" },
+      },
+      required: ["sku", "quantity", "subtotal"],
+      type: "object",
+    };
+    const content = { "application/json": { schema } };
+    const server = await fromOpenAPI({
+      fetch: fetchImpl,
+      spec: {
+        info: { title: "Pricing", version: "1.0.0" },
+        openapi: "3.0.3",
+        paths: {
+          "/quote": {
+            get: {
+              operationId: "quote",
+              parameters: [
+                {
+                  in: "query",
+                  name: "item",
+                  required: true,
+                  ...(encoding === "deepObject"
+                    ? { explode: true, schema, style: "deepObject" }
+                    : { content }),
+                },
+              ],
+              responses: { 200: { content, description: "OK" } },
+            },
+          },
+        },
+        servers: [{ url: "https://api.example.com" }],
+      },
+    });
+    const client = await connect(server);
+
+    try {
+      const { tools } = await client.listTools();
+      expect(tools[0]?.inputSchema.required).toEqual(["item"]);
+      expect(tools[0]?.inputSchema.properties).toMatchObject({
+        item: {
+          properties: { subtotal: { readOnly: true } },
+          required: ["sku", "quantity"],
+        },
+      });
+      expect(tools[0]?.outputSchema?.required).toEqual([
+        "sku",
+        "quantity",
+        "subtotal",
+      ]);
+
+      const missing = await client.callTool({
+        arguments: { item: { sku: "desk" } },
+        name: "quote",
+      });
+      expect(missing.isError).toBe(true);
+      expect(fetchImpl).not.toHaveBeenCalled();
+
+      const result = await client.callTool({
+        arguments: { item },
+        name: "quote",
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toEqual(quote);
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
 test("a query parameter declared with application/json content is advertised as that object and sent as one JSON value", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
     async () =>
