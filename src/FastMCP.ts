@@ -8,6 +8,7 @@ import {
   Annotations,
   AudioContentSchema,
   CallToolRequestSchema,
+  CancelledNotificationSchema,
   ClientCapabilities,
   CompleteRequest,
   CompleteRequestSchema,
@@ -1617,6 +1618,7 @@ export class FastMCPSession<
 
   #auth: T | undefined;
   #authRequired: boolean;
+  #cancelStatelessRequest?: (requestId: RequestId, reason?: unknown) => void;
   #capabilities: ServerCapabilities = {};
   #clientCapabilities?: ClientCapabilities;
   #connectionState: "closed" | "connecting" | "error" | "ready" = "connecting";
@@ -1671,6 +1673,11 @@ export class FastMCPSession<
 
   #tools: Tool<T>[];
 
+  #trackStatelessRequest?: (
+    requestId: RequestId,
+    controller: AbortController,
+  ) => () => void;
+
   #transportType?: "httpStream" | "stdio";
 
   /**
@@ -1687,6 +1694,7 @@ export class FastMCPSession<
   constructor({
     auth,
     authRequired = false,
+    cancelStatelessRequest,
     enableJsonResponse,
     hasTools,
     icons,
@@ -1704,6 +1712,7 @@ export class FastMCPSession<
     streamKeepalive,
     title,
     tools,
+    trackStatelessRequest,
     transportType,
     utils,
     version,
@@ -1716,6 +1725,7 @@ export class FastMCPSession<
      * gated by `canAccess` (see `toolsVisibleTo`).
      */
     authRequired?: boolean;
+    cancelStatelessRequest?: (requestId: RequestId, reason?: unknown) => void;
     enableJsonResponse?: boolean;
     /**
      * Whether the server has any tools at all, including ones this session's
@@ -1737,6 +1747,10 @@ export class FastMCPSession<
     streamKeepalive?: ServerOptions<T>["streamKeepalive"];
     title?: string;
     tools: Tool<T>[];
+    trackStatelessRequest?: (
+      requestId: RequestId,
+      controller: AbortController,
+    ) => () => void;
     transportType?: "httpStream" | "stdio";
     utils?: ServerOptions<T>["utils"];
     version: string;
@@ -1745,6 +1759,8 @@ export class FastMCPSession<
     super();
 
     this.#auth = auth;
+    this.#cancelStatelessRequest = cancelStatelessRequest;
+    this.#trackStatelessRequest = trackStatelessRequest;
     this.#authRequired = authRequired;
     this.#enableJsonResponse = enableJsonResponse;
     this.#logger = logger;
@@ -1808,6 +1824,7 @@ export class FastMCPSession<
     this.setupLoggingHandlers();
     this.setupRootsHandlers();
     this.setupCompleteHandlers();
+    this.setupStatelessCancellationHandler();
 
     if (supportsTools) {
       this.setupToolHandlers(
@@ -2359,6 +2376,25 @@ export class FastMCPSession<
     }
   }
 
+  #requestSignal(
+    requestSignal: AbortSignal | undefined,
+    statelessSignal: AbortSignal | undefined,
+  ): AbortSignal | undefined {
+    const signals = [requestSignal, statelessSignal].filter(
+      (signal) => signal !== undefined,
+    );
+
+    if (signals.length === 0) {
+      return undefined;
+    }
+
+    if (signals.length === 1) {
+      return signals[0];
+    }
+
+    return AbortSignal.any(signals);
+  }
+
   /**
    * The challenge a call to `tool` gets while the session's token lacks the
    * tool's `scopes`, or `undefined` when it may run. Applied on the same terms
@@ -2661,6 +2697,26 @@ export class FastMCPSession<
     return parsed.value as Record<string, unknown>;
   }
 
+  /**
+   * Stateless HTTP answers `notifications/cancelled` on a fresh session, so the
+   * SDK abort controller of the original request never hears it. Track the
+   * in-flight call on the parent server and abort this signal when that
+   * notification arrives.
+   */
+  #watchStatelessRequest(requestId: RequestId): {
+    end: () => void;
+    signal?: AbortSignal;
+  } {
+    if (!this.#stateless || !this.#trackStatelessRequest) {
+      return { end: () => {} };
+    }
+
+    const controller = new AbortController();
+    const end = this.#trackStatelessRequest(requestId, controller);
+
+    return { end, signal: controller.signal };
+  }
+
   private addPrompt(inputPrompt: InputPrompt<T>) {
     const completers: Record<string, ArgumentValueCompleter<T>> = Object.create(
       null,
@@ -2959,6 +3015,7 @@ export class FastMCPSession<
         }
 
         let result: Awaited<ReturnType<Prompt<T>["load"]>>;
+        const statelessWatch = this.#watchStatelessRequest(extra.requestId);
 
         try {
           result = await prompt.load(
@@ -2968,7 +3025,7 @@ export class FastMCPSession<
               request.params?._meta,
               extra.sendNotification,
               extra.requestId,
-              extra.signal,
+              this.#requestSignal(extra.signal, statelessWatch.signal),
             ),
           );
         } catch (error) {
@@ -2982,6 +3039,8 @@ export class FastMCPSession<
             ErrorCode.InternalError,
             `Failed to load prompt '${request.params.name}': ${errorMessage}`,
           );
+        } finally {
+          statelessWatch.end();
         }
 
         if (typeof result === "string") {
@@ -3050,6 +3109,9 @@ export class FastMCPSession<
               assertTemplateArguments(resourceTemplate, match);
 
               let result: ResourceResult | ResourceResult[];
+              const statelessWatch = this.#watchStatelessRequest(
+                extra.requestId,
+              );
 
               try {
                 result = await resourceTemplate.load(
@@ -3059,7 +3121,7 @@ export class FastMCPSession<
                     request.params?._meta,
                     extra.sendNotification,
                     extra.requestId,
-                    extra.signal,
+                    this.#requestSignal(extra.signal, statelessWatch.signal),
                   ),
                 );
               } catch (error) {
@@ -3074,6 +3136,8 @@ export class FastMCPSession<
                   `Failed to load resource '${resourceTemplate.name}' (${request.params.uri}): ${errorMessage}`,
                   { uri: request.params.uri },
                 );
+              } finally {
+                statelessWatch.end();
               }
 
               const resources = Array.isArray(result) ? result : [result];
@@ -3109,6 +3173,7 @@ export class FastMCPSession<
           }
 
           let maybeArrayResult: Awaited<ReturnType<Resource<T>["load"]>>;
+          const statelessWatch = this.#watchStatelessRequest(extra.requestId);
 
           try {
             maybeArrayResult = await resource.load(
@@ -3117,7 +3182,7 @@ export class FastMCPSession<
                 request.params?._meta,
                 extra.sendNotification,
                 extra.requestId,
-                extra.signal,
+                this.#requestSignal(extra.signal, statelessWatch.signal),
               ),
             );
           } catch (error) {
@@ -3134,6 +3199,8 @@ export class FastMCPSession<
                 uri: resource.uri,
               },
             );
+          } finally {
+            statelessWatch.end();
           }
 
           const resourceResults = Array.isArray(maybeArrayResult)
@@ -3246,6 +3313,27 @@ export class FastMCPSession<
         "[FastMCP debug] roots capability not available, not setting up notification handler",
       );
     }
+  }
+
+  private setupStatelessCancellationHandler() {
+    if (!this.#stateless || !this.#cancelStatelessRequest) {
+      return;
+    }
+
+    // The SDK ignores a missing request ID, and it also ignores `0` because it
+    // checks `if (!requestId)`. Stateless cancellation has to accept `0`.
+    this.#server.setNotificationHandler(
+      CancelledNotificationSchema,
+      (notification) => {
+        const { reason, requestId } = notification.params;
+
+        if (requestId === undefined) {
+          return;
+        }
+
+        this.#cancelStatelessRequest?.(requestId, reason);
+      },
+    );
   }
 
   private setupToolHandlers(tools: Tool<T>[]) {
@@ -3413,6 +3501,7 @@ export class FastMCPSession<
         // the tool settles — a fired-and-forgotten timeout would abort the
         // signal after a successful call and run the tool's cleanup for it.
         const timeoutAbort = new AbortController();
+        const statelessWatch = this.#watchStatelessRequest(extra.requestId);
 
         // `AbortSignal.any()` avoids manual listeners on the long-lived sources.
         // Forward only while this call is active, so a completed call's signal
@@ -3424,6 +3513,7 @@ export class FastMCPSession<
           // Only ever aborted for an explicit `notifications/cancelled`; the
           // session signal above is what covers a client that simply left.
           ...(extra.signal ? [extra.signal] : []),
+          ...(statelessWatch.signal ? [statelessWatch.signal] : []),
         ]);
         const callAbort = new AbortController();
         const forwardAbort = () => callAbort.abort(sourceSignal.reason);
@@ -3740,6 +3830,7 @@ export class FastMCPSession<
           };
         } finally {
           sourceSignal.removeEventListener("abort", forwardAbort);
+          statelessWatch.end();
         }
 
         return result;
@@ -4320,6 +4411,12 @@ export class FastMCP<
    */
   #sessionRegistrations = new WeakMap<FastMCPSession<T>, Registrations<T>>();
   #sessions: FastMCPSession<T>[] = [];
+
+  /**
+   * In-flight stateless HTTP requests, keyed by JSON-RPC id. A cancel arrives
+   * on a different temporary session, so the original request is found here.
+   */
+  #statelessRequests = new Map<string, Set<AbortController>>();
   #stdioSessions = new Set<FastMCPSession<T>>();
 
   #tools: Tool<T>[] = [];
@@ -5198,6 +5295,20 @@ export class FastMCP<
     );
   }
 
+  #cancelStatelessRequest(requestId: RequestId, reason?: unknown): void {
+    const controllers = this.#statelessRequests.get(
+      this.#statelessRequestKey(requestId),
+    );
+
+    if (!controllers) {
+      return;
+    }
+
+    for (const controller of controllers) {
+      controller.abort(reason);
+    }
+  }
+
   /**
    * Connects `session` to `transport` and lists it in `sessions` until the
    * transport closes. The close is watched from before the session connects,
@@ -5322,6 +5433,14 @@ export class FastMCP<
     const session = new FastMCPSession<T>({
       auth,
       authRequired,
+      ...(stateless
+        ? {
+            cancelStatelessRequest: (requestId, reason) =>
+              this.#cancelStatelessRequest(requestId, reason),
+            trackStatelessRequest: (requestId, controller) =>
+              this.#trackStatelessRequest(requestId, controller),
+          }
+        : {}),
       enableJsonResponse,
       hasTools: this.#tools.length > 0,
       icons: this.#options.icons,
@@ -6420,6 +6539,15 @@ export class FastMCP<
     }
   }
 
+  #serializeHttpStreamLifecycle<R>(transition: () => Promise<R>): Promise<R> {
+    const run = this.#httpStreamLifecycle.then(transition);
+    this.#httpStreamLifecycle = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
   /**
    * Runs one httpStream start or stop at a time, in call order.
    *
@@ -6431,13 +6559,8 @@ export class FastMCP<
    * comes up behind it, and two `stop()` calls close the same server twice.
    * A failed transition does not poison the queue for the next one.
    */
-  #serializeHttpStreamLifecycle<R>(transition: () => Promise<R>): Promise<R> {
-    const run = this.#httpStreamLifecycle.then(transition);
-    this.#httpStreamLifecycle = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    return run;
+  #statelessRequestKey(requestId: RequestId): string {
+    return `${typeof requestId}:${String(requestId)}`;
   }
 
   /**
@@ -6447,6 +6570,29 @@ export class FastMCP<
     for (const session of [...this.#sessions]) {
       session.toolsListChanged(tools);
     }
+  }
+
+  #trackStatelessRequest(
+    requestId: RequestId,
+    controller: AbortController,
+  ): () => void {
+    const key = this.#statelessRequestKey(requestId);
+    let controllers = this.#statelessRequests.get(key);
+
+    if (!controllers) {
+      controllers = new Set();
+      this.#statelessRequests.set(key, controllers);
+    }
+
+    controllers.add(controller);
+
+    return () => {
+      controllers.delete(controller);
+
+      if (controllers.size === 0) {
+        this.#statelessRequests.delete(key);
+      }
+    };
   }
 
   /**

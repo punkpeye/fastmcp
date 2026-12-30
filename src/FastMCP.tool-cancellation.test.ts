@@ -168,6 +168,52 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
     });
   });
 
+  it("aborts the signal when the client cancels a stateless HTTP call", async () => {
+    let observed: Promise<unknown> | undefined;
+    let started: (() => void) | undefined;
+    const toolStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+
+    await runWithTestServer({
+      run: async ({ client }) => {
+        const cancel = new AbortController();
+
+        const call = client
+          .callTool({ arguments: {}, name: "slowTool" }, undefined, {
+            signal: cancel.signal,
+          })
+          .catch(() => "cancelled");
+
+        await toolStarted;
+        cancel.abort();
+
+        await expect(call).resolves.toBe("cancelled");
+
+        // Stateless mode handles the cancel POST on a new session, so the
+        // in-flight call never sees `notifications/cancelled` unless FastMCP
+        // routes it back to the request that is still running.
+        await expect(observed).resolves.toBeDefined();
+      },
+      server: async () => {
+        const server = new FastMCP({ name: "Test", version: "1.0.0" });
+        server.addTool({
+          description: "Runs until cancelled",
+          execute: async (_args, context) => {
+            observed = abortReason(context.signal);
+            started?.();
+            await new Promise((resolve) => setTimeout(resolve, 5000));
+            return "done";
+          },
+          name: "slowTool",
+          parameters: z.object({}),
+        });
+        return server;
+      },
+      stateless: true,
+    });
+  });
+
   it("aborts the signal when the client cancels the call", async () => {
     let observed: Promise<unknown> | undefined;
     let started: (() => void) | undefined;
