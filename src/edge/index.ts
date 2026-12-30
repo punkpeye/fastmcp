@@ -242,11 +242,20 @@ export interface EdgeTool<TParams = unknown, TOutput = never, TEnv = unknown> {
   parameters?: StandardSchemaV1<TParams> | z.ZodType<TParams>;
 }
 
+/**
+ * The fields of every MCP content block. `type` stays a plain string, so a
+ * block that is built outside of `execute` needs no `as const`.
+ */
 type EdgeContentBlock = {
   data?: string;
+  description?: string;
   mimeType?: string;
+  name?: string;
+  resource?: { blob?: string; mimeType?: string; text?: string; uri: string };
   text?: string;
+  title?: string;
   type: string;
+  uri?: string;
 };
 
 type EdgeResourceResult =

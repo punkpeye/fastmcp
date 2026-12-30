@@ -33,6 +33,23 @@ describe("EdgeFastMCP tool results", () => {
     expect(await callTool(async () => block)).toEqual({ content: [block] });
   });
 
+  it("wraps a single resource or resource_link block", async () => {
+    const resource = { text: "# Guide", uri: "docs://guide" };
+
+    expect(
+      await callTool(async () => ({ resource, type: "resource" })),
+    ).toEqual({ content: [{ resource, type: "resource" }] });
+    expect(
+      await callTool(async () => ({
+        name: "Guide",
+        type: "resource_link",
+        uri: "docs://guide",
+      })),
+    ).toEqual({
+      content: [{ name: "Guide", type: "resource_link", uri: "docs://guide" }],
+    });
+  });
+
   it("keeps the fields of an explicit result", async () => {
     const result = {
       _meta: { trace: "1" },
