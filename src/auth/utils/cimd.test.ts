@@ -128,6 +128,16 @@ describe("resolveCimdClient", () => {
     "https://100.64.0.1/client.json",
     "https://100.100.100.200/client.json",
     "https://100.127.255.254/client.json",
+    "https://[64:ff9b::169.254.169.254]/client.json",
+    "https://[64:ff9b::127.0.0.1]/client.json",
+    "https://[64:ff9b::10.0.0.1]/client.json",
+    "https://[64:ff9b:1::1]/client.json",
+    "https://[::ffff:0:127.0.0.1]/client.json",
+    "https://[::ffff:0:169.254.169.254]/client.json",
+    "https://[2002:a9fe:a9fe::1]/client.json",
+    "https://[2002:7f00:0001::1]/client.json",
+    "https://[2001:0000:4136:e378:8000:63bf:5601:5601]/client.json",
+    "https://[2001:0000:7f00:0001:8000:63bf:f7f7:f7f7]/client.json",
   ])(
     "rejects a loopback or private-range host without fetching it (%s)",
     async (loopbackClientId) => {
@@ -148,7 +158,11 @@ describe("resolveCimdClient", () => {
   it.each([
     "https://100.63.255.255/client.json",
     "https://100.128.0.1/client.json",
-  ])("fetches a host just outside 100.64.0.0/10 (%s)", async (clientId) => {
+    "https://[64:ff9b::8.8.8.8]/client.json",
+    "https://[::ffff:0:8.8.8.8]/client.json",
+    "https://[2002:0808:0808::1]/client.json",
+    "https://[2001:0000:4136:e378:8000:63bf:f7f7:f7f7]/client.json",
+  ])("fetches a public host outside private ranges (%s)", async (clientId) => {
     const fetchSpy = vi.fn(async () => new Response(null, { status: 404 }));
     vi.stubGlobal("fetch", fetchSpy);
 

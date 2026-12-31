@@ -254,6 +254,10 @@ function hasUserinfo(clientId: string): boolean {
   return splitAuthorityAndPath(clientId).authority.includes("@");
 }
 
+function ipv4FromGroups(high: number, low: number): string {
+  return `${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`;
+}
+
 /**
  * Rejects hosts that are, by literal form, loopback/link-local/private-range
  * addresses (IPv4 and IPv6, including IPv4-mapped IPv6). Defends against a
@@ -317,18 +321,51 @@ function isPrivateOrLoopbackIPv6(host: string): boolean {
     return true; // fc00::/7 (unique-local)
   }
 
-  // IPv4-mapped/-compatible (::ffff:a.b.c.d or ::a.b.c.d): check the
-  // embedded IPv4 address against the same rules.
+  // IPv4-mapped (::ffff:a.b.c.d), IPv4-compatible (::a.b.c.d), and
+  // IPv4-translated (::ffff:0:a.b.c.d, RFC 2765): check the embedded IPv4
+  // address against the same rules.
   if (
     groups[0] === 0 &&
     groups[1] === 0 &&
     groups[2] === 0 &&
     groups[3] === 0 &&
-    groups[4] === 0 &&
-    (groups[5] === 0 || groups[5] === 0xffff)
+    ((groups[4] === 0 && (groups[5] === 0 || groups[5] === 0xffff)) ||
+      (groups[4] === 0xffff && groups[5] === 0))
   ) {
-    const ipv4 = `${groups[6] >> 8}.${groups[6] & 0xff}.${groups[7] >> 8}.${groups[7] & 0xff}`;
-    return isPrivateOrLoopbackHost(ipv4);
+    return isPrivateOrLoopbackHost(ipv4FromGroups(groups[6], groups[7]));
+  }
+
+  // NAT64 well-known prefix (64:ff9b::/96, RFC 6052): check embedded IPv4.
+  if (
+    groups[0] === 0x0064 &&
+    groups[1] === 0xff9b &&
+    groups[2] === 0 &&
+    groups[3] === 0 &&
+    groups[4] === 0 &&
+    groups[5] === 0
+  ) {
+    return isPrivateOrLoopbackHost(ipv4FromGroups(groups[6], groups[7]));
+  }
+
+  // NAT64 local-use prefix (64:ff9b:1::/48, RFC 8215).
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) {
+    return true;
+  }
+
+  // 6to4 (2002::/16, RFC 3056): IPv4 is embedded in groups 1 and 2.
+  if (groups[0] === 0x2002) {
+    return isPrivateOrLoopbackHost(ipv4FromGroups(groups[1], groups[2]));
+  }
+
+  // Teredo (2001:0000::/32, RFC 4380): server IPv4 is in groups 2..3 and
+  // client IPv4 is bitwise-inverted in groups 6..7.
+  if (groups[0] === 0x2001 && groups[1] === 0) {
+    return (
+      isPrivateOrLoopbackHost(ipv4FromGroups(groups[2], groups[3])) ||
+      isPrivateOrLoopbackHost(
+        ipv4FromGroups(groups[6] ^ 0xffff, groups[7] ^ 0xffff),
+      )
+    );
   }
 
   return false;
