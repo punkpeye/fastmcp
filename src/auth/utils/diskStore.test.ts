@@ -1,8 +1,10 @@
 import {
   chmod,
+  mkdir,
   mkdtemp,
   readdir,
   rm,
+  rmdir,
   stat,
   utimes,
   writeFile,
@@ -385,11 +387,11 @@ describe("DiskStore", () => {
       const store = new DiskStore({ directory: TEST_DIR });
       await store.save("claimed-key", "value");
       const claimPath = join(TEST_DIR, "claimed-key.json.claim");
-      await writeFile(claimPath, "");
+      await mkdir(claimPath);
 
       expect(await store.take("claimed-key")).toBeNull();
 
-      await rm(claimPath);
+      await rmdir(claimPath);
       expect(await store.take("claimed-key")).toBe("value");
 
       store.destroy();
@@ -399,10 +401,10 @@ describe("DiskStore", () => {
       const store = new DiskStore({ directory: TEST_DIR });
       await store.save("abandoned-key", "value");
       const abandoned = join(TEST_DIR, "abandoned-key.json.claim");
-      await writeFile(abandoned, "");
+      await mkdir(abandoned);
       const twoMinutesAgo = new Date(Date.now() - 120_000);
       await utimes(abandoned, twoMinutesAgo, twoMinutesAgo);
-      await writeFile(join(TEST_DIR, "busy-key.json.claim"), "");
+      await mkdir(join(TEST_DIR, "busy-key.json.claim"));
 
       await store.cleanup();
 

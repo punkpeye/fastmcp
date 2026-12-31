@@ -10,6 +10,7 @@ import {
   readFile,
   rename,
   rm,
+  rmdir,
   stat,
   writeFile,
 } from "fs/promises";
@@ -51,8 +52,8 @@ const MAX_ENCODED_KEY_LENGTH = 180;
 const MAX_FILE_NAME_BYTES = 255;
 
 /**
- * Suffix of the file with which take() claims an entry. It comes after the
- * extension, so cleanup() and size() do not mistake the file for an entry.
+ * Suffix of the directory with which take() claims an entry. It comes after the
+ * extension, so cleanup() and size() do not mistake the claim for an entry.
  */
 const CLAIM_SUFFIX = ".claim";
 
@@ -274,11 +275,12 @@ export class DiskStore implements TokenStorage {
   /**
    * Atomically retrieve a value and delete it.
    *
-   * Only the caller that creates the claim file may read and delete the entry.
-   * Creating a file that must not exist yet succeeds for exactly one of the
-   * callers that race for it, in this process or another, and the claim is
-   * given up only after the entry is gone. That is what makes single-use
-   * authorization codes safe when more than one process shares the directory.
+   * Only the caller that creates the claim directory may read and delete the
+   * entry. mkdir() succeeds for exactly one of the callers that race for it, in
+   * this process or another, and the claim is given up only after the entry is
+   * gone. That is what makes single-use authorization codes safe when more than
+   * one process shares the directory. Unlike a file, a directory can also be
+   * created when the process has no file descriptor left.
    *
    * Renaming the entry would not do as a claim. On Windows, rename() opens the
    * file first and moves it afterwards, so it can succeed for several callers,
@@ -289,9 +291,9 @@ export class DiskStore implements TokenStorage {
       const claimPath = `${filePath}${CLAIM_SUFFIX}`;
 
       try {
-        // Don't create a file for a key that has no entry
+        // Don't create a claim for a key that has no entry
         await stat(filePath);
-        await writeFile(claimPath, "", { flag: "wx", mode: 0o600 });
+        await mkdir(claimPath, { mode: 0o700 });
       } catch (error) {
         const { code } = error as NodeJS.ErrnoException;
 
@@ -320,7 +322,7 @@ export class DiskStore implements TokenStorage {
         return null;
       } finally {
         // cleanup() removes a claim that cannot be deleted now
-        await rm(claimPath, { force: true }).catch(() => {});
+        await rmdir(claimPath).catch(() => {});
       }
     }
 
@@ -401,14 +403,14 @@ export class DiskStore implements TokenStorage {
   }
 
   /**
-   * Delete a claim file unless a take() may still be using it.
+   * Delete a claim unless a take() may still be using it.
    */
   private async removeStaleClaim(claimPath: string): Promise<void> {
     try {
       const { mtimeMs } = await stat(claimPath);
 
       if (Date.now() - mtimeMs > STALE_CLAIM_MS) {
-        await rm(claimPath);
+        await rmdir(claimPath);
       }
     } catch {
       // Gone already, or in use: the next cleanup tries again
