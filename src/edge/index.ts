@@ -307,9 +307,16 @@ type EdgeContentBlock = {
   uri?: string;
 };
 
-type EdgeResourceResult =
-  | { blob?: string; mimeType?: string; text?: string }
-  | string;
+type EdgeResourceContent = {
+  _meta?: Record<string, unknown>;
+  blob?: string;
+  mimeType?: string;
+  text?: string;
+  /** The URI that was read, unless this is given */
+  uri?: string;
+};
+
+type EdgeResourceResult = EdgeResourceContent | EdgeResourceContent[] | string;
 
 type EdgeToolResult = {
   _meta?: Record<string, unknown>;
@@ -1197,19 +1204,19 @@ export class EdgeFastMCP<
 
     try {
       const result = await resource.load(context);
-      const content =
+      const contents =
         typeof result === "string"
-          ? { mimeType: resource.mimeType ?? "text/plain", text: result, uri }
-          : {
-              uri,
-              ...result,
-              mimeType: result.mimeType ?? resource.mimeType,
-            };
+          ? [{ mimeType: resource.mimeType ?? "text/plain", text: result, uri }]
+          : (Array.isArray(result) ? result : [result]).map((content) => ({
+              ...content,
+              mimeType: content.mimeType ?? resource.mimeType,
+              uri: content.uri ?? uri,
+            }));
 
       return {
         id,
         jsonrpc: "2.0",
-        result: { contents: [content] },
+        result: { contents },
       } as JSONRPCMessage;
     } catch (error) {
       if (error instanceof McpError) {

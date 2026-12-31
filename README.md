@@ -1742,7 +1742,7 @@ server.addResource({
 
 > [!NOTE]
 >
-> `load` can return multiple resources. This could be used, for example, to return a list of files inside a directory when the directory is read.
+> `load` can return multiple resources. This could be used, for example, to return a list of files inside a directory when the directory is read. `EdgeFastMCP` supports this too.
 >
 > ```ts
 > async load() {
