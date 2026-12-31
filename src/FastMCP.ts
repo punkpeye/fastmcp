@@ -1650,8 +1650,9 @@ export class FastMCPSession<
   #prompts: Map<string, Prompt<T>> = new Map();
 
   /**
-   * JSON-RPC id of the request whose handler is running, so a sampling call
-   * made from that handler can travel on the request's own stream.
+   * JSON-RPC id of the request whose handler is running, so a sampling or
+   * elicitation call made from that handler can travel on the request's own
+   * stream.
    */
   #relatedRequestIds = new AsyncLocalStorage<RequestId>();
 
@@ -1938,7 +1939,10 @@ export class FastMCPSession<
     params: ElicitRequestFormParams | ElicitRequestURLParams,
     options?: RequestOptions,
   ): Promise<ElicitResult> {
-    return this.#server.elicitInput(params, options);
+    return this.#server.elicitInput(
+      params,
+      this.#withRelatedRequestId(options),
+    );
   }
 
   public async requestSampling(
@@ -2683,12 +2687,13 @@ export class FastMCPSession<
   }
 
   /**
-   * When `start()` streams responses, a sampling request made while a tool,
-   * prompt, or resource handler is running goes out on that request's own SSE
-   * stream, so it reaches a client that never opened the optional standalone
-   * GET stream. A JSON response cannot carry it, and a transport passed to
-   * `connect()` does not say which mode it uses, so those keep the session's
-   * standalone stream. A caller-supplied `relatedRequestId` is left alone.
+   * When `start()` streams responses, a sampling or elicitation request made
+   * while a tool, prompt, or resource handler is running goes out on that
+   * request's own SSE stream, so it reaches a client that never opened the
+   * optional standalone GET stream. A JSON response cannot carry it, and a
+   * transport passed to `connect()` does not say which mode it uses, so those
+   * keep the session's standalone stream. A caller-supplied `relatedRequestId`
+   * is left alone.
    */
   #withRelatedRequestId(options?: RequestOptions): RequestOptions | undefined {
     if (options?.relatedRequestId !== undefined) {
