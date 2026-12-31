@@ -313,3 +313,48 @@ test("an operation header parameter overrides a path-level one whatever the casi
     "query:Limit",
   ]);
 });
+
+test("percent-decodes URI fragment $ref segments before unescaping ~1 and ~0 (RFC 6901)", () => {
+  const document = {
+    components: {
+      parameters: {
+        "a/b": {
+          in: "query",
+          name: "slashParam",
+          schema: { type: "string" },
+        },
+        "a~1b": {
+          in: "query",
+          name: "tildeOneParam",
+          schema: { type: "string" },
+        },
+        "a~b": {
+          in: "query",
+          name: "tildeParam",
+          schema: { type: "string" },
+        },
+      },
+    },
+    openapi: "3.1.0",
+    paths: {
+      "/items": {
+        get: {
+          operationId: "listItems",
+          parameters: [
+            { $ref: "#/components/parameters/a%7E1b" },
+            { $ref: "#/components/parameters/a%7E0b" },
+            { $ref: "#/components/parameters/a%7E01b" },
+          ],
+          responses: { "200": { description: "OK" } },
+        },
+      },
+    },
+  } as unknown as BundledOpenApiDocument;
+
+  const [route] = extractRoutes(document);
+  expect(route.parameters.map((p) => p.name)).toEqual([
+    "slashParam",
+    "tildeParam",
+    "tildeOneParam",
+  ]);
+});
