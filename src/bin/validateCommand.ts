@@ -1,3 +1,4 @@
+import { execa } from "execa";
 import { existsSync } from "node:fs";
 import { rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -99,7 +100,9 @@ export const buildTypeCheckCommand = (
  * `tsc <file>` ignores tsconfig.json altogether and falls back to tsc's
  * defaults, while `tsc --project tsconfig.json` checks every file in the
  * project rather than the one being validated. Extending the project's config
- * and listing just `file` gets both right. A project that is `incremental` or
+ * and listing just `file` gets both right. The `declarations` of the project
+ * (see `findDeclarationFiles`) are listed as well, since `file` can use what
+ * they declare without importing them. A project that is `incremental` or
  * `composite` still writes a `.tsbuildinfo` under `--noEmit`, so both are
  * switched off: validating a file should leave the project untouched. Disable
  * declaration output options too, since they may rely on composite's implicit
@@ -110,7 +113,11 @@ export const buildTypeCheckCommand = (
  * outside its `rootDir`, so that becomes the root of the filesystem: with
  * `null`, TypeScript 6 and later would take the folder of the config instead.
  */
-export const buildTypeCheckProject = (tsconfig: string, file: string): string =>
+export const buildTypeCheckProject = (
+  tsconfig: string,
+  file: string,
+  declarations: string[] = [],
+): string =>
   JSON.stringify({
     compilerOptions: {
       ...(isJavaScriptFile(file)
@@ -127,7 +134,7 @@ export const buildTypeCheckProject = (tsconfig: string, file: string): string =>
       incremental: false,
     },
     extends: `./${basename(tsconfig)}`,
-    files: [file],
+    files: [file, ...declarations],
     include: [],
   });
 
@@ -145,6 +152,36 @@ export const findTsconfig = (dir: string): string | undefined => {
   const parent = dirname(dir);
 
   return parent === dir ? undefined : findTsconfig(parent);
+};
+
+/**
+ * Find the declaration files that `tsconfig` includes, relative to it.
+ *
+ * They can declare globals, such as the variables that a server reads from
+ * `process.env`, or the `Env` of a Worker. No import leads tsc to them, so a
+ * check of the server file alone would report these globals as errors.
+ *
+ * tsc is asked for the list, rather than reading `include` here, because it
+ * also depends on `files`, `exclude`, `outDir` and the configs that `tsconfig`
+ * extends. It fails for a project with no TypeScript file at all, which has no
+ * declarations either.
+ */
+export const findDeclarationFiles = async (
+  tsconfig: string,
+): Promise<string[]> => {
+  const { exitCode, stdout } = await execa(
+    "npx",
+    ["tsc", "--showConfig", "--project", tsconfig],
+    { reject: false },
+  );
+
+  if (exitCode !== 0) {
+    return [];
+  }
+
+  const { files = [] } = JSON.parse(stdout) as { files?: string[] };
+
+  return files.filter((path) => /\.d\.[cm]?ts$/i.test(path));
 };
 
 /**
@@ -172,7 +209,11 @@ export const withTypeCheckProject = async <T>(
     `tsconfig.fastmcp-validate-${process.pid}.json`,
   );
 
-  await writeFile(project, buildTypeCheckProject(tsconfig, file), "utf8");
+  await writeFile(
+    project,
+    buildTypeCheckProject(tsconfig, file, await findDeclarationFiles(tsconfig)),
+    "utf8",
+  );
 
   try {
     return await check(project);

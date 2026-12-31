@@ -123,6 +123,7 @@ describe("buildTypeCheckProject", () => {
     ["declarationDir", "types"],
   ])(
     "type-checks a composite project with implicit declarations and %s",
+    { timeout: 60_000 },
     async (option, value) => {
       const dir = await makeTemporaryDirectory();
       const file = join(dir, "server.ts");
@@ -262,6 +263,28 @@ export const counter = new Counter();
 
       expect(formatCommandFailure(error)).toContain("error TS2322");
       expect((await readdir(project)).sort()).toEqual(["src", "tsconfig.json"]);
+    },
+  );
+
+  it(
+    "knows the globals that the project declares, without checking its other files",
+    { timeout: 60_000 },
+    async () => {
+      const { file, project } = await makeTypeScriptProject(
+        "export const region: string = SERVER_REGION;\n",
+      );
+      await writeFile(
+        join(project, "src", "globals.d.ts"),
+        "declare const SERVER_REGION: string;\n",
+        "utf8",
+      );
+      await writeFile(
+        join(project, "src", "other.ts"),
+        'export const port: number = "8080";\n',
+        "utf8",
+      );
+
+      await expect(typeCheck(file)).resolves.toMatchObject({ exitCode: 0 });
     },
   );
 
