@@ -3956,34 +3956,42 @@ test("outputSchema: a 200 response can return either of two JSON media types", a
   }
 });
 
-test("outputSchema: an additional empty success keeps plain-text success results", async () => {
-  const spec = structuredClone(WIDGETS_TYPED_SPEC);
-  Object.assign(spec.paths["/widgets/typed"].post.responses, {
-    204: { description: "No content" },
-  });
-  const fetchImpl = vi.fn<typeof fetch>(
-    async () => new Response(null, { status: 204 }),
-  );
-  const server = await fromOpenAPI({ fetch: fetchImpl, spec });
-  const client = await connect(server);
-
-  try {
-    const { tools } = await client.listTools();
-    expect(
-      tools.find((tool) => tool.name === "createTypedWidget")?.outputSchema,
-    ).toBeUndefined();
-    const result = await client.callTool({
-      arguments: { name: "sprocket" },
-      name: "createTypedWidget",
+test.each([
+  { status: 204, withSchema: false },
+  { status: 204, withSchema: true },
+  { status: 205, withSchema: true },
+])(
+  "outputSchema: a $status success stays plain text (withSchema: $withSchema)",
+  async ({ status, withSchema }) => {
+    const spec = structuredClone(WIDGETS_TYPED_SPEC);
+    const { responses } = spec.paths["/widgets/typed"].post;
+    Object.assign(responses, {
+      [status]: withSchema ? responses[200] : { description: "No content" },
     });
-    expect(result.isError).toBeFalsy();
-    expect(result.structuredContent).toBeUndefined();
-  } finally {
-    await Promise.all(server.sessions.map((session) => session.close()));
-    await client.close();
-    await server.stop();
-  }
-});
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () => new Response(null, { status }),
+    );
+    const server = await fromOpenAPI({ fetch: fetchImpl, spec });
+    const client = await connect(server);
+
+    try {
+      const { tools } = await client.listTools();
+      const result = await client.callTool({
+        arguments: { name: "sprocket" },
+        name: "createTypedWidget",
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toBeUndefined();
+      expect(
+        tools.find((tool) => tool.name === "createTypedWidget")?.outputSchema,
+      ).toBeUndefined();
+    } finally {
+      await Promise.all(server.sessions.map((session) => session.close()));
+      await client.close();
+      await server.stop();
+    }
+  },
+);
 
 test("outputSchema: a schema-matching JSON response returns structuredContent", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
@@ -5321,6 +5329,85 @@ test("a required name declared on an allOf target is not required on the wrong s
   }
 });
 
+test.each(["deepObject", "application/json"])(
+  "inline %s query parameters do not require readOnly properties on input",
+  async (encoding) => {
+    const item = { quantity: 2, sku: "desk" };
+    const quote = { ...item, subtotal: 150 };
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json(quote));
+    const schema = {
+      properties: {
+        quantity: { type: "integer" },
+        sku: { type: "string" },
+        subtotal: { readOnly: true, type: "number" },
+      },
+      required: ["sku", "quantity", "subtotal"],
+      type: "object",
+    };
+    const content = { "application/json": { schema } };
+    const server = await fromOpenAPI({
+      fetch: fetchImpl,
+      spec: {
+        info: { title: "Pricing", version: "1.0.0" },
+        openapi: "3.0.3",
+        paths: {
+          "/quote": {
+            get: {
+              operationId: "quote",
+              parameters: [
+                {
+                  in: "query",
+                  name: "item",
+                  required: true,
+                  ...(encoding === "deepObject"
+                    ? { explode: true, schema, style: "deepObject" }
+                    : { content }),
+                },
+              ],
+              responses: { 200: { content, description: "OK" } },
+            },
+          },
+        },
+        servers: [{ url: "https://api.example.com" }],
+      },
+    });
+    const client = await connect(server);
+
+    try {
+      const { tools } = await client.listTools();
+      expect(tools[0]?.inputSchema.required).toEqual(["item"]);
+      expect(tools[0]?.inputSchema.properties).toMatchObject({
+        item: {
+          properties: { subtotal: { readOnly: true } },
+          required: ["sku", "quantity"],
+        },
+      });
+      expect(tools[0]?.outputSchema?.required).toEqual([
+        "sku",
+        "quantity",
+        "subtotal",
+      ]);
+
+      const missing = await client.callTool({
+        arguments: { item: { sku: "desk" } },
+        name: "quote",
+      });
+      expect(missing.isError).toBe(true);
+      expect(fetchImpl).not.toHaveBeenCalled();
+
+      const result = await client.callTool({
+        arguments: { item },
+        name: "quote",
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toEqual(quote);
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  },
+);
+
 test("a query parameter declared with application/json content is advertised as that object and sent as one JSON value", async () => {
   const fetchImpl = vi.fn<typeof fetch>(
     async () =>
@@ -5781,3 +5868,102 @@ test.each([
     await server.stop();
   }
 });
+
+test.each([
+  { allOf: [{ $ref: "#/components/schemas/Owner" }] },
+  { anyOf: [{ $ref: "#/components/schemas/Owner" }] },
+  { oneOf: [{ $ref: "#/components/schemas/Owner" }] },
+  { $ref: "#/components/schemas/Owner" },
+  { allOf: [{ $ref: "#/components/schemas/Owner" }], type: "object" },
+])(
+  "a component with `nullable: true` next to %j accepts null",
+  async (reference) => {
+    const properties = {
+      owner: { $ref: "#/components/schemas/NullableOwner" },
+    };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockImplementationOnce(async () => Response.json({ owner: null }))
+      .mockImplementationOnce(async () =>
+        Response.json({ owner: { name: 1 } }),
+      );
+    const server = await fromOpenAPI({
+      fetch: fetchImpl,
+      spec: {
+        components: {
+          schemas: {
+            NullableOwner: { ...reference, nullable: true },
+            Owner: {
+              properties: { name: { type: "string" } },
+              type: "object",
+            },
+            Pet: { properties, required: ["owner"], type: "object" },
+          },
+        },
+        info: { title: "Pets API", version: "1.0.0" },
+        openapi: "3.0.3",
+        paths: {
+          "/pet": {
+            put: {
+              operationId: "updatePet",
+              requestBody: {
+                content: {
+                  "application/json": {
+                    schema: { properties, type: "object" },
+                  },
+                },
+                required: true,
+              },
+              responses: {
+                200: {
+                  content: {
+                    "application/json": {
+                      schema: { $ref: "#/components/schemas/Pet" },
+                    },
+                  },
+                  description: "OK",
+                },
+              },
+            },
+          },
+        },
+        servers: [{ url: "https://api.example.com" }],
+      },
+    });
+    const client = await connect(server);
+
+    try {
+      // Listing first makes the client validate structured content as well.
+      await client.listTools();
+
+      const result = await client.callTool({
+        arguments: { owner: null },
+        name: "updatePet",
+      });
+      expect(result.isError).toBeFalsy();
+      expect(result.structuredContent).toEqual({ owner: null });
+      expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+        "https://api.example.com/pet",
+        expect.objectContaining({ body: '{"owner":null}' }),
+      );
+
+      const invalidInput = await client.callTool({
+        arguments: { owner: { name: 1 } },
+        name: "updatePet",
+      });
+      expect(invalidInput.isError).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+      const invalidResponse = await client.callTool({
+        arguments: { owner: { name: "Ada" } },
+        name: "updatePet",
+      });
+      expect(invalidResponse.isError).toBe(true);
+      expect(fetchImpl).toHaveBeenCalledTimes(2);
+    } finally {
+      await server.sessions[0]?.close();
+      await client.close();
+      await server.stop();
+    }
+  },
+);

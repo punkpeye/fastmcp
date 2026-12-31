@@ -71,10 +71,12 @@ export function buildResourceMapping(
   // Use RFC 6570 §3.2.9 query continuation (`{&...}`) when the operation path
   // already carries a query string so expansion produces `&k=v` instead of a
   // second `?`.
-  const queryOperator = path.split("#", 1)[0].includes("?") ? "&" : "?";
+  const [beforeFragment] = path.split("#", 1);
+  const queryOperator = beforeFragment.includes("?") ? "&" : "?";
   const uriTemplate =
-    `openapi://${name}${path}` +
-    (queryKeys.length > 0 ? `{${queryOperator}${queryKeys.join(",")}}` : "");
+    `openapi://${name}${beforeFragment}` +
+    (queryKeys.length > 0 ? `{${queryOperator}${queryKeys.join(",")}}` : "") +
+    path.slice(beforeFragment.length);
 
   return { args, kind: "template", uriTemplate };
 }

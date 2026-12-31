@@ -201,8 +201,12 @@ export class DiskStore implements TokenStorage {
     await this.ensureDirectory();
 
     const filePath = this.getFilePath(key);
-    const expiresAt =
+    // JSON serializes Infinity as null, and `null <= Date.now()` is true, which
+    // would expire the entry at once instead of keeping it indefinitely.
+    const rawExpiresAt =
       ttl === undefined ? Number.MAX_SAFE_INTEGER : Date.now() + ttl * 1000;
+    const expiresAt =
+      rawExpiresAt === Infinity ? Number.MAX_SAFE_INTEGER : rawExpiresAt;
 
     const entry: StorageEntry = {
       expiresAt,

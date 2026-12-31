@@ -74,7 +74,10 @@ export type {
  * What the runtime passed along with the request, given to `execute` of a tool
  * and `load` of a prompt or resource.
  */
-export interface EdgeContext<TEnv = unknown> {
+export interface EdgeContext<
+  TEnv = unknown,
+  TSession extends EdgeSessionAuth = EdgeSessionAuth,
+> {
   /**
    * The runtime's bindings. On Cloudflare Workers these are the KV namespaces,
    * D1 databases, R2 buckets, variables and secrets of the Worker.
@@ -85,6 +88,11 @@ export interface EdgeContext<TEnv = unknown> {
    * Undefined where the runtime has none.
    */
   executionContext: EdgeExecutionContext | undefined;
+  /**
+   * What `authenticate` returned for the request. Undefined on a server
+   * without `authenticate`.
+   */
+  session: TSession | undefined;
 }
 
 /**
@@ -97,7 +105,25 @@ export interface EdgeExecutionContext {
 /**
  * Options for EdgeFastMCP
  */
-export interface EdgeFastMCPOptions {
+export interface EdgeFastMCPOptions<
+  TEnv = unknown,
+  TSession extends EdgeSessionAuth = EdgeSessionAuth,
+> {
+  /**
+   * Checks every request to the MCP endpoint before it is handled. What it
+   * returns is the `session` of the tool, prompt or resource that runs.
+   *
+   * As in `FastMCP`, a nullish value, `{ authenticated: false }` or an error
+   * answers the request with a 401, and a thrown `Response` is sent as it is.
+   * The health endpoint and routes added with `getApp()` stay public.
+   *
+   * The endpoint reads the body of the request afterwards, so a check that
+   * needs the body has to read it from `request.clone()`.
+   */
+  authenticate?: (
+    request: Request,
+    context: Omit<EdgeContext<TEnv>, "session">,
+  ) => Promise<null | TSession | undefined>;
   /**
    * Human-readable description of the server, advertised to clients in
    * `serverInfo.description` during `initialize`.
@@ -151,12 +177,15 @@ export interface EdgeLogger {
 /**
  * Prompt definition for EdgeFastMCP
  */
-export interface EdgePrompt<TEnv = unknown> {
+export interface EdgePrompt<
+  TEnv = unknown,
+  TSession extends EdgeSessionAuth = EdgeSessionAuth,
+> {
   arguments?: Array<{ description?: string; name: string; required?: boolean }>;
   description?: string;
   load: (
     args: Record<string, string>,
-    context: EdgeContext<TEnv>,
+    context: EdgeContext<TEnv, TSession>,
   ) => Promise<
     | {
         _meta?: Record<string, unknown>;
@@ -173,9 +202,12 @@ export interface EdgePrompt<TEnv = unknown> {
 /**
  * Resource definition for EdgeFastMCP
  */
-export interface EdgeResource<TEnv = unknown> {
+export interface EdgeResource<
+  TEnv = unknown,
+  TSession extends EdgeSessionAuth = EdgeSessionAuth,
+> {
   description?: string;
-  load: (context: EdgeContext<TEnv>) => Promise<EdgeResourceResult>;
+  load: (context: EdgeContext<TEnv, TSession>) => Promise<EdgeResourceResult>;
   mimeType?: string;
   name: string;
   uri: string;
@@ -185,7 +217,10 @@ export interface EdgeResource<TEnv = unknown> {
  * Resource template definition for EdgeFastMCP: a family of resources whose
  * URIs follow an RFC 6570 template, such as `docs://{section}/{page}`
  */
-export interface EdgeResourceTemplate<TEnv = unknown> {
+export interface EdgeResourceTemplate<
+  TEnv = unknown,
+  TSession extends EdgeSessionAuth = EdgeSessionAuth,
+> {
   arguments?: Array<{ description?: string; name: string; required?: boolean }>;
   description?: string;
   /**
@@ -194,7 +229,7 @@ export interface EdgeResourceTemplate<TEnv = unknown> {
    */
   load: (
     args: Record<string, string>,
-    context: EdgeContext<TEnv>,
+    context: EdgeContext<TEnv, TSession>,
   ) => Promise<EdgeResourceResult>;
   mimeType?: string;
   name: string;
@@ -202,9 +237,19 @@ export interface EdgeResourceTemplate<TEnv = unknown> {
 }
 
 /**
+ * What `authenticate` can return for a request that may pass
+ */
+export type EdgeSessionAuth = Record<string, unknown> | undefined;
+
+/**
  * Tool definition for EdgeFastMCP
  */
-export interface EdgeTool<TParams = unknown, TOutput = never, TEnv = unknown> {
+export interface EdgeTool<
+  TParams = unknown,
+  TOutput = never,
+  TEnv = unknown,
+  TSession extends EdgeSessionAuth = EdgeSessionAuth,
+> {
   /**
    * Metadata passed through to `tools/list`, such as the MCP ext-apps link to
    * an interactive UI component.
@@ -231,7 +276,7 @@ export interface EdgeTool<TParams = unknown, TOutput = never, TEnv = unknown> {
    */
   execute: (
     params: TParams,
-    context: EdgeContext<TEnv>,
+    context: EdgeContext<TEnv, TSession>,
   ) => Promise<EdgeContentBlock | EdgeToolResult | NoInfer<TOutput> | string>;
   name: string;
   /**
@@ -298,9 +343,14 @@ const ToolResultSchema = z
  * It uses web-standard APIs only (no Node.js dependencies).
  *
  * `TEnv` is the type of the runtime's bindings, which tools, prompts and
- * resources receive as `context.env`.
+ * resources receive as `context.env`. `TSession` is the type of what
+ * `authenticate` returns, which they receive as `context.session`.
  */
-export class EdgeFastMCP<TEnv = unknown> {
+export class EdgeFastMCP<
+  TEnv = unknown,
+  TSession extends EdgeSessionAuth = EdgeSessionAuth,
+> {
+  #authenticate: EdgeFastMCPOptions<TEnv, TSession>["authenticate"];
   #description: string | undefined;
   #honoApp = new Hono();
   #icons: Icon[] | undefined;
@@ -308,15 +358,16 @@ export class EdgeFastMCP<TEnv = unknown> {
   #logger: EdgeLogger;
   #mcpPath: string;
   #name: string;
-  #prompts: EdgePrompt<TEnv>[] = [];
-  #resources: EdgeResource<TEnv>[] = [];
-  #resourceTemplates: EdgeResourceTemplate<TEnv>[] = [];
+  #prompts: EdgePrompt<TEnv, TSession>[] = [];
+  #resources: EdgeResource<TEnv, TSession>[] = [];
+  #resourceTemplates: EdgeResourceTemplate<TEnv, TSession>[] = [];
   #title: string | undefined;
-  #tools: EdgeTool<unknown, never, TEnv>[] = [];
+  #tools: EdgeTool<unknown, never, TEnv, TSession>[] = [];
   #version: string;
   #websiteUrl: string | undefined;
 
-  constructor(options: EdgeFastMCPOptions) {
+  constructor(options: EdgeFastMCPOptions<TEnv, TSession>) {
+    this.#authenticate = options.authenticate;
     this.#description = options.description;
     this.#icons = options.icons;
     this.#instructions = options.instructions;
@@ -333,7 +384,7 @@ export class EdgeFastMCP<TEnv = unknown> {
   /**
    * Add a prompt to the server
    */
-  addPrompt(prompt: EdgePrompt<TEnv>): this {
+  addPrompt(prompt: EdgePrompt<TEnv, TSession>): this {
     this.#prompts = this.#prompts.filter((p) => p.name !== prompt.name);
     this.#prompts.push(prompt);
     return this;
@@ -342,7 +393,7 @@ export class EdgeFastMCP<TEnv = unknown> {
   /**
    * Add a resource to the server
    */
-  addResource(resource: EdgeResource<TEnv>): this {
+  addResource(resource: EdgeResource<TEnv, TSession>): this {
     this.#resources = this.#resources.filter((r) => r.uri !== resource.uri);
     this.#resources.push(resource);
     return this;
@@ -351,7 +402,9 @@ export class EdgeFastMCP<TEnv = unknown> {
   /**
    * Add a resource template to the server
    */
-  addResourceTemplate(resourceTemplate: EdgeResourceTemplate<TEnv>): this {
+  addResourceTemplate(
+    resourceTemplate: EdgeResourceTemplate<TEnv, TSession>,
+  ): this {
     this.#resourceTemplates = this.#resourceTemplates.filter(
       (t) => t.name !== resourceTemplate.name,
     );
@@ -363,10 +416,12 @@ export class EdgeFastMCP<TEnv = unknown> {
    * Add a tool to the server
    */
   addTool<TParams, TOutput = never>(
-    tool: EdgeTool<TParams, TOutput, TEnv>,
+    tool: EdgeTool<TParams, TOutput, TEnv, TSession>,
   ): this {
     this.#tools = this.#tools.filter((t) => t.name !== tool.name);
-    this.#tools.push(tool as unknown as EdgeTool<unknown, never, TEnv>);
+    this.#tools.push(
+      tool as unknown as EdgeTool<unknown, never, TEnv, TSession>,
+    );
     return this;
   }
 
@@ -396,6 +451,64 @@ export class EdgeFastMCP<TEnv = unknown> {
    */
   getApp(): Hono {
     return this.#honoApp;
+  }
+
+  /**
+   * Wraps an MCP route so that `authenticate` runs in front of it. A request it
+   * turns away is answered as FastMCP answers it.
+   */
+  #behindAuthentication(
+    respond: (
+      request: Request,
+      context: EdgeContext<TEnv, TSession>,
+    ) => Promise<Response> | Response,
+  ): (request: Request, c: Context) => Promise<Response> {
+    return async (request, c) => {
+      const context = edgeContext<TEnv>(c);
+
+      if (!this.#authenticate) {
+        return respond(request, { ...context, session: undefined });
+      }
+
+      let session: null | TSession | undefined;
+
+      try {
+        session = await this.#authenticate(request, context);
+      } catch (error) {
+        if (isResponse(error)) {
+          return error;
+        }
+
+        this.#logger.error("Authentication error:", error);
+
+        return this.#unauthorizedResponse(
+          error instanceof Error
+            ? error.message
+            : "Unauthorized: Authentication error",
+        );
+      }
+
+      // A handler refuses a request by returning a Response, so one that is
+      // returned here is the answer too. It must not pass as a session.
+      if (isResponse(session)) {
+        return session;
+      }
+
+      if (
+        !session ||
+        (typeof session === "object" &&
+          "authenticated" in session &&
+          !session.authenticated)
+      ) {
+        return this.#unauthorizedResponse(
+          typeof session?.error === "string"
+            ? session.error
+            : "Unauthorized: Authentication failed",
+        );
+      }
+
+      return respond(request, { ...context, session });
+    };
   }
 
   /**
@@ -495,7 +608,7 @@ export class EdgeFastMCP<TEnv = unknown> {
    */
   #findResource(
     uri: string,
-  ): Pick<EdgeResource<TEnv>, "load" | "mimeType"> | undefined {
+  ): Pick<EdgeResource<TEnv, TSession>, "load" | "mimeType"> | undefined {
     const resource = this.#resources.find((r) => r.uri === uri);
     if (resource || typeof uri !== "string") {
       return resource;
@@ -574,7 +687,7 @@ export class EdgeFastMCP<TEnv = unknown> {
    */
   async #handleMcpRequest(
     request: Request,
-    context: EdgeContext<TEnv>,
+    context: EdgeContext<TEnv, TSession>,
   ): Promise<Response> {
     // Validate headers
     const acceptHeader = request.headers.get("accept");
@@ -748,7 +861,7 @@ export class EdgeFastMCP<TEnv = unknown> {
    */
   async #handleMessage(
     message: unknown,
-    context: EdgeContext<TEnv>,
+    context: EdgeContext<TEnv, TSession>,
   ): Promise<JSONRPCMessage | null> {
     // The body already parsed as JSON, so a value that is not a request
     // object is an invalid request (-32600), not a parse error (-32700).
@@ -927,7 +1040,7 @@ export class EdgeFastMCP<TEnv = unknown> {
   async #handlePromptsGet(
     id: number | string,
     params: Record<string, unknown> | undefined,
-    context: EdgeContext<TEnv>,
+    context: EdgeContext<TEnv, TSession>,
   ): Promise<JSONRPCMessage> {
     const promptName = params?.name as string;
     const promptArgs = params?.arguments as Record<string, string> | undefined;
@@ -1040,7 +1153,7 @@ export class EdgeFastMCP<TEnv = unknown> {
   async #handleResourcesRead(
     id: number | string,
     params: Record<string, unknown> | undefined,
-    context: EdgeContext<TEnv>,
+    context: EdgeContext<TEnv, TSession>,
   ): Promise<JSONRPCMessage> {
     const uri = params?.uri as string;
     const resource = this.#findResource(uri);
@@ -1108,7 +1221,7 @@ export class EdgeFastMCP<TEnv = unknown> {
   async #handleToolsCall(
     id: number | string,
     params: Record<string, unknown> | undefined,
-    context: EdgeContext<TEnv>,
+    context: EdgeContext<TEnv, TSession>,
   ): Promise<JSONRPCMessage> {
     const toolName = params?.name as string;
     const toolArgs = params?.arguments;
@@ -1372,28 +1485,36 @@ export class EdgeFastMCP<TEnv = unknown> {
     // MCP endpoint - handles all MCP protocol messages
     this.#honoApp.post(
       this.#mcpPath,
-      this.#behindMiddleware((request, c) =>
-        this.#handleMcpRequest(request, edgeContext<TEnv>(c)),
+      this.#behindMiddleware(
+        this.#behindAuthentication((request, context) =>
+          this.#handleMcpRequest(request, context),
+        ),
       ),
     );
 
     // MCP GET endpoint for SSE streams (server-initiated messages)
     this.#honoApp.get(
       this.#mcpPath,
-      this.#behindMiddleware((request) => this.#handleMcpSseRequest(request)),
+      this.#behindMiddleware(
+        this.#behindAuthentication((request) =>
+          this.#handleMcpSseRequest(request),
+        ),
+      ),
     );
 
     // MCP DELETE endpoint for session termination
     this.#honoApp.delete(
       this.#mcpPath,
-      this.#behindMiddleware((request) => {
-        const unsupported = unsupportedProtocolVersion(request);
-        if (unsupported) {
-          return this.#errorResponse(400, -32000, unsupported);
-        }
+      this.#behindMiddleware(
+        this.#behindAuthentication((request) => {
+          const unsupported = unsupportedProtocolVersion(request);
+          if (unsupported) {
+            return this.#errorResponse(400, -32000, unsupported);
+          }
 
-        return new Response(null, { status: 204 });
-      }),
+          return new Response(null, { status: 204 });
+        }),
+      ),
     );
 
     // Any other method on the MCP path gets a 405, not Hono's 404: the
@@ -1411,6 +1532,22 @@ export class EdgeFastMCP<TEnv = unknown> {
           )
         : c.text("404 Not Found", 404),
     );
+  }
+
+  /**
+   * The 401 for a request that `authenticate` turned away. The message can be
+   * that of any error, so the header leaves out what it cannot carry.
+   */
+  #unauthorizedResponse(message: string): Response {
+    const description = message
+      .replace(/[^\x20-\x7E]/g, "")
+      .replace(/["\\]/g, "\\$&");
+
+    return this.#errorResponse(401, -32000, message, {
+      "WWW-Authenticate":
+        'Bearer error="invalid_token"' +
+        (description && `, error_description="${description}"`),
+    });
   }
 }
 
@@ -1451,7 +1588,7 @@ function contentResult(
  * What a tool, prompt or resource receives of the runtime. Hono throws when
  * the execution context is read where the runtime passed none.
  */
-function edgeContext<TEnv>(c: Context): EdgeContext<TEnv> {
+function edgeContext<TEnv>(c: Context): Omit<EdgeContext<TEnv>, "session"> {
   let executionContext: EdgeExecutionContext | undefined;
 
   try {
@@ -1482,6 +1619,17 @@ function formatIssues(issues: readonly StandardSchemaV1.Issue[]): string {
       return `${path}: ${issue.message}`;
     })
     .join(", ");
+}
+
+/**
+ * Whether a value is a Response. It is told by its shape: `@hono/node-server`
+ * can replace the global class, and `instanceof` then misses the result of
+ * `Response.json()`, which would pass as a session.
+ */
+function isResponse(value: unknown): value is Response {
+  const { arrayBuffer, status } = (value ?? {}) as Partial<Response>;
+
+  return typeof arrayBuffer === "function" && typeof status === "number";
 }
 
 /**

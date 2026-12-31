@@ -136,6 +136,15 @@ export function matchUriTemplate(
 
   try {
     match = template.fromUri(uri);
+    if (!match && uri.includes("#") && !uri.split("#", 1)[0].includes("?")) {
+      const withoutQuery = template.template.replace(
+        /\{\?[^{}]+\}(#[^{}]*)$/,
+        "$1",
+      );
+      if (withoutQuery !== template.template) {
+        match = parseURITemplate(withoutQuery).fromUri(uri);
+      }
+    }
   } catch (error) {
     // `fromUri` decodes values with `decodeURIComponent`, which throws on it.
     if (error instanceof URIError) {

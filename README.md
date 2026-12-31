@@ -314,6 +314,7 @@ Custom routes use the underlying [Hono](https://hono.dev/) app returned by `serv
 - Query string parsing
 - JSON, text, form, and other body helpers from `c.req`
 - Custom status codes and headers
+- `c.req.raw.signal`, which aborts when the client disconnects before the response is complete
 - Middleware and route groups through Hono
 - A custom 404 response, or any other fallback such as a page or a redirect, with `app.notFound()`, sent when no route or built-in endpoint answers
 
@@ -404,12 +405,44 @@ FastMCP supports edge runtimes like Cloudflare Workers, enabling deployment of M
 | Transport            | stdio, httpStream, SSE         | HTTP Streamable only                   |
 | Sessions             | Stateful or stateless          | Stateless only                         |
 | File system          | Yes                            | No                                     |
-| OAuth/Authentication | Built-in `authenticate` option | Use Hono middleware (built-in planned) |
+| OAuth/Authentication | Built-in `authenticate` option | Built-in `authenticate`, without OAuth |
 | Custom routes        | `server.getApp()`              | `server.getApp()`                      |
 
-> **Note:** Built-in authentication for EdgeFastMCP is planned for a future release. Both FastMCP and EdgeFastMCP use Hono internally, so there's no technical barrier—EdgeFastMCP was simply written before OAuth was added to FastMCP. PRs are welcome to add an `authenticate` option that accepts web `Request` instead of Node.js `http.IncomingMessage`.
->
-> In the meantime, use Hono middleware. Middleware (a handler that takes `next`) runs in front of the MCP endpoint as well as your own routes, however it is registered, so this protects `/mcp`:
+##### Authentication on Edge
+
+`EdgeFastMCP` has the `authenticate` option of [`FastMCP`](#custom-authentication). It receives the web `Request`, and the [bindings](#cloudflare-bindings) of the Worker as `env`. What it returns is the `session` of tools, prompts and resources:
+
+```ts
+interface Env {
+  API_KEY: string;
+}
+
+type Session = { role: string };
+
+const server = new EdgeFastMCP<Env, Session>({
+  name: "My Edge Server",
+  version: "1.0.0",
+  authenticate: async (request, { env }) => {
+    if (request.headers.get("x-api-key") !== env.API_KEY) {
+      return undefined; // The client gets a 401
+    }
+
+    return { role: "admin" };
+  },
+});
+
+server.addTool({
+  name: "whoami",
+  description: "Show the role of the caller",
+  execute: async (_args, { session }) => `You are ${session?.role}`,
+});
+```
+
+A thrown `Response` is sent as it is, and any other error is a 401 with the error's message. As in `FastMCP`, `/health` and custom routes stay public. If your check needs the body, read it from `request.clone()`.
+
+The `auth` and `oauth` options and a tool's `canAccess` and `scopes` are not available on the edge. Check the `session` in `execute` instead.
+
+> **Note:** Middleware (a handler that takes `next`) runs before `authenticate`, in front of the MCP endpoint as well as your own routes, however it is registered, so this protects `/mcp` too:
 >
 > ```ts
 > const app = server.getApp();
@@ -2370,12 +2403,18 @@ const server = new FastMCP({
 
 #### OAuth Discovery Endpoints
 
-FastMCP also supports OAuth discovery endpoints for direct integration with OAuth providers, supporting both **MCP Specification 2025-03-26** and **MCP Specification 2025-06-18**. This provides standard discovery endpoints that comply with RFC 8414 (OAuth 2.0 Authorization Server Metadata) and RFC 9470 (OAuth 2.0 Protected Resource Metadata):
+FastMCP also supports OAuth discovery endpoints for direct integration with OAuth providers, supporting both **MCP Specification 2025-03-26** and **MCP Specification 2025-06-18**. This provides standard discovery endpoints that comply with RFC 8414 (OAuth 2.0 Authorization Server Metadata) and RFC 9728 (OAuth 2.0 Protected Resource Metadata).
+
+Set `resource` to the full URL clients use to reach your MCP server. FastMCP
+uses it to build the `resource_metadata` URL in the 401 response. This example
+also uses it as the expected audience for access tokens.
 
 ```ts
 import { FastMCP } from "fastmcp";
 import buildGetJwks from "get-jwks";
 import fastJwt, { type DecodedJwt } from "fast-jwt";
+
+const resource = "https://mcp.example.com/mcp";
 
 const server = new FastMCP({
   name: "My Server",
@@ -2390,7 +2429,7 @@ const server = new FastMCP({
       responseTypesSupported: ["code"],
     },
     protectedResource: {
-      resource: "mcp://my-server",
+      resource,
       authorizationServers: ["https://auth.example.com"],
     },
   },
@@ -2425,7 +2464,7 @@ const server = new FastMCP({
         // A valid signature only shows who signed the token, so also check
         // that this issuer created it for this server.
         allowedIss: "https://auth.example.com",
-        allowedAud: "mcp://my-server",
+        allowedAud: resource,
         requiredClaims: ["aud", "iss", "exp"],
       });
 
@@ -2448,8 +2487,8 @@ const server = new FastMCP({
 });
 ```
 
-If your MCP server is published below an issuer path, configure the HTTP
-stream base path as well:
+If you serve MCP at `/issuer1/mcp`, set `resource` above to
+`https://mcp.example.com/issuer1/mcp` and configure the HTTP stream base path.
 
 ```ts
 server.start({
