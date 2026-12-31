@@ -3081,3 +3081,65 @@ test("a nullable component leaves out a required `readOnly` name from its `allOf
     required: ["name"],
   });
 });
+
+test("resolves and collects percent-encoded component schema $refs (RFC 6901 §6)", () => {
+  const sharedDefs = buildSharedDefs({
+    components: {
+      schemas: {
+        "Pet Item": {
+          properties: {
+            id: { readOnly: true, type: "string" },
+            name: { type: "string" },
+          },
+          required: ["id", "name"],
+          type: "object",
+        },
+        "Read Only Id": {
+          readOnly: true,
+          type: "string",
+        },
+      },
+    },
+    info: { title: "Percent-encoded schema names", version: "1.0.0" },
+    openapi: "3.0.3",
+    paths: {},
+  } as unknown as BundledOpenApiDocument);
+
+  expect(
+    resolveComponentRef(
+      { $ref: "#/components/schemas/Pet%20Item" },
+      sharedDefs,
+    ),
+  ).toMatchObject({ type: "object" });
+
+  // Malformed percent-encoding should miss cleanly without throwing URIError.
+  expect(
+    resolveComponentRef({ $ref: "#/components/schemas/100%" }, sharedDefs),
+  ).toEqual({ $ref: "#/components/schemas/100%" });
+
+  const { flatSchema } = buildFlatSchema(
+    route({
+      requestBody: {
+        content: {
+          "application/json": {
+            schema: {
+              properties: {
+                id: { $ref: "#/components/schemas/Read%20Only%20Id" },
+                pet: { $ref: "#/components/schemas/Pet%20Item" },
+              },
+              required: ["id", "pet"],
+              type: "object",
+            },
+          },
+        },
+        required: true,
+      },
+    }),
+    sharedDefs,
+  );
+
+  // readOnly on the percent-encoded component schema excludes "id" from required.
+  expect(flatSchema.required).toEqual(["pet"]);
+  // $defs must include the referenced percent-encoded component schema.
+  expect(flatSchema.$defs).toHaveProperty("Pet Item");
+});
