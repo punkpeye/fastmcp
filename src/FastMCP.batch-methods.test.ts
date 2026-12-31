@@ -9,7 +9,15 @@ import {
   ResourceListChangedNotificationSchema,
   ToolListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { afterAll, beforeAll, describe, expect, it, test } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  describe,
+  expect,
+  expectTypeOf,
+  it,
+  test,
+} from "vitest";
 import { z } from "zod";
 
 import { FastMCP, FastMCPSession, ServerState } from "./FastMCP.js";
@@ -589,6 +597,98 @@ describe("FastMCP Batch Methods", () => {
   });
 
   describe("addTools", () => {
+    it("infers each tool's parsed parameters in a mixed batch", async () => {
+      const server = createTestServer();
+      server.addTools([
+        {
+          execute: async (args) => {
+            expectTypeOf(args).toEqualTypeOf<{ query: string }>();
+            return args.query.toUpperCase();
+          },
+          name: "search",
+          parameters: z.object({ query: z.string() }),
+        },
+        {
+          execute: async (args) => {
+            expectTypeOf(args).toBeUnknown();
+            return "ok";
+          },
+          name: "ping",
+        },
+        {
+          execute: async (args) => {
+            expectTypeOf(args).toEqualTypeOf<{ count: number }>();
+            return String(args.count + 1);
+          },
+          name: "increment",
+          parameters: z.object({ count: z.string().transform(Number) }),
+        },
+      ]);
+
+      const client = new Client({ name: "batch-client", version: "1.0.0" });
+      const [clientTransport, serverTransport] =
+        InMemoryTransport.createLinkedPair();
+      const [session] = await Promise.all([
+        server.connect(serverTransport),
+        client.connect(clientTransport),
+      ]);
+      try {
+        expect(
+          await client.callTool({
+            arguments: { query: "abc" },
+            name: "search",
+          }),
+        ).toMatchObject({ content: [{ text: "ABC" }] });
+        expect(await client.callTool({ name: "ping" })).toMatchObject({
+          content: [{ text: "ok" }],
+        });
+        expect(
+          await client.callTool({
+            arguments: { count: "41" },
+            name: "increment",
+          }),
+        ).toMatchObject({ content: [{ text: "42" }] });
+      } finally {
+        await client.close();
+        await session.close();
+        await server.stop();
+      }
+    });
+
+    it("accepts predeclared tools and explicit shared parameter types", () => {
+      const server = createTestServer();
+      const search = {
+        execute: async ({ query }: { query: string }) => query,
+        name: "search",
+        parameters: z.object({ query: z.string() }),
+      };
+      const increment = {
+        execute: async ({ count }: { count: number }) => String(count + 1),
+        name: "increment",
+        parameters: z.object({ count: z.number() }),
+      };
+      const pair = [search, increment] as const;
+      server.addTools(pair);
+      server.addTools<typeof search.parameters>([search]);
+      const tools = [...pair];
+      server.addTools(tools);
+
+      for (const parameters of [search.parameters, increment.parameters]) {
+        server.addTools([
+          {
+            execute: async (args) =>
+              "query" in args ? args.query : String(args.count),
+            name: "either",
+            parameters,
+          },
+          search,
+        ]);
+      }
+
+      // @ts-expect-error -- a callback cannot use another tool's parameters
+      server.addTools([search, { ...increment, execute: search.execute }]);
+    });
+
     it("should add multiple tools using addTool individually", async () => {
       const server = createTestServer();
 
@@ -604,7 +704,6 @@ describe("FastMCP Batch Methods", () => {
         name: "tool2",
       };
 
-      // Add them individually to avoid type issues
       expect(() => {
         server.addTool(tool1);
         server.addTool(tool2);
