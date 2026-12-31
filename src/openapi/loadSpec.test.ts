@@ -113,3 +113,47 @@ test("leaves a document without bundle-generated pointers unchanged", async () =
 
   expect(document).not.toHaveProperty("components");
 });
+
+test("percent-decodes URI fragment pointer segments before unescaping ~1 and ~0 when hoisting refs", async () => {
+  const bundled = {
+    info: { title: "Fragment order", version: "1.0.0" },
+    openapi: "3.0.3",
+    paths: {
+      "/items": {
+        get: {
+          parameters: [
+            {
+              in: "query",
+              name: "first",
+              schema: { type: "string" },
+            },
+            {
+              in: "query",
+              name: "second",
+              schema: { $ref: "#/paths/%7E1items/get/parameters/0/schema" },
+            },
+          ],
+          responses: { 200: { description: "OK" } },
+        },
+      },
+    },
+  };
+  const bundle = vi
+    .spyOn(SwaggerParser, "bundle")
+    .mockResolvedValue(bundled as never);
+  try {
+    const { document } = await loadSpec(bundled);
+    const secondParam = (
+      (
+        document.paths?.["/items"] as {
+          get: { parameters: Array<{ schema: { $ref?: string } }> };
+        }
+      ).get as {
+        parameters: Array<{ schema: { $ref?: string } }>;
+      }
+    ).parameters[1];
+    expect(secondParam.schema.$ref).toMatch(/^#\/components\/schemas\//);
+  } finally {
+    bundle.mockRestore();
+  }
+});

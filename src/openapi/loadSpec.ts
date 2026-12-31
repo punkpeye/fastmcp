@@ -84,9 +84,9 @@ function resolveBundledPointerRefs(document: BundledOpenApiDocument): void {
         .slice(2)
         .split("/")
         .map((segment) =>
-          decodeURIComponent(
-            segment.replaceAll("~1", "/").replaceAll("~0", "~"),
-          ),
+          decodeURIComponent(segment)
+            .replaceAll("~1", "/")
+            .replaceAll("~0", "~"),
         );
     } catch {
       // Not a decodable URI fragment; leave the ref as it was.
