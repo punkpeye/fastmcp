@@ -314,6 +314,7 @@ Custom routes use the underlying [Hono](https://hono.dev/) app returned by `serv
 - Query string parsing
 - JSON, text, form, and other body helpers from `c.req`
 - Custom status codes and headers
+- `c.req.raw.signal`, which aborts when the client disconnects before the response is complete
 - Middleware and route groups through Hono
 - A custom 404 response, or any other fallback such as a page or a redirect, with `app.notFound()`, sent when no route or built-in endpoint answers
 

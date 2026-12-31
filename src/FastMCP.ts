@@ -5467,10 +5467,25 @@ export class FastMCP<
     // A response the app chose to send if no endpoint below answers.
     let fallbackResponse: Response | undefined;
 
+    // Aborts `c.req.raw.signal` when the client leaves before the response is
+    // complete, as Hono's Node.js server does. In a microtask, so that a body
+    // being streamed is cancelled first: a route that proxies `fetch` with the
+    // signal would otherwise look like one whose stream failed.
+    const clientLeft = new AbortController();
+    res.once("close", () => {
+      if (!res.writableFinished) {
+        queueMicrotask(() => clientLeft.abort());
+      }
+    });
+
     // Try Hono routes first - users may have added routes via getApp()
     try {
       // Convert Node.js IncomingMessage to Web Request
-      const webRequest = this.#nodeRequestToWebRequest(req, url);
+      const webRequest = this.#nodeRequestToWebRequest(
+        req,
+        url,
+        clientLeft.signal,
+      );
 
       // Call Hono's fetch handler
       const honoResponse = await this.#honoApp.fetch(webRequest, {
@@ -6136,7 +6151,11 @@ export class FastMCP<
   /**
    * Converts Node.js IncomingMessage to Web Request for Hono
    */
-  #nodeRequestToWebRequest(req: http.IncomingMessage, url: URL): Request {
+  #nodeRequestToWebRequest(
+    req: http.IncomingMessage,
+    url: URL,
+    signal: AbortSignal,
+  ): Request {
     const method = req.method || "GET";
 
     // Build headers
@@ -6163,11 +6182,13 @@ export class FastMCP<
         duplex: "half", // Required for streaming bodies
         headers,
         method,
+        signal,
       } as RequestInit);
     } else {
       return new Request(url.toString(), {
         headers,
         method,
+        signal,
       });
     }
   }

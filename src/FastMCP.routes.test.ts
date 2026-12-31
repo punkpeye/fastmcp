@@ -1,7 +1,9 @@
 import type { Context, NotFoundHandler } from "hono";
+import type { AddressInfo } from "node:net";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+import { proxy } from "hono/proxy";
 import { trimTrailingSlash } from "hono/trailing-slash";
 import { once } from "node:events";
 import http from "node:http";
@@ -1138,6 +1140,100 @@ test("custom route stream stops when a quiet client disconnects", async () => {
   } finally {
     await server.stop();
   }
+});
+
+test("custom routes see the client disconnect through the request signal", async () => {
+  const signals: AbortSignal[] = [];
+  const upstream = http.createServer((req, res) => {
+    // Streams one chunk and goes quiet, or never answers at all.
+    if (req.url === "/stream") {
+      res.write("chunk");
+    }
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const { port: upstreamPort } = upstream.address() as AddressInfo;
+
+  const logger = {
+    debug: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    log: vi.fn(),
+    warn: vi.fn(),
+  };
+
+  await runWithTestServer({
+    run: async ({ port }) => {
+      const url = `http://localhost:${port}`;
+
+      const completed = await fetch(`${url}/done`);
+      expect(await completed.text()).toBe("done");
+
+      for (const [method, path] of [
+        ["GET", "/proxy/silent"],
+        ["POST", "/proxy/silent"],
+        ["GET", "/proxy/stream"],
+      ]) {
+        const upstreamRequest = once(upstream, "request");
+        const client = http.request(`${url}${path}`, { method });
+        client.on("error", () => {});
+        client.end();
+
+        const [incoming, response] = (await upstreamRequest) as [
+          http.IncomingMessage,
+          http.ServerResponse,
+        ];
+        if (incoming.url === "/stream") {
+          const [message] = await once(client, "response");
+          await once(message, "data");
+          message.on("error", () => {});
+        }
+        const signal = signals.at(-1)!;
+        expect(signal.aborted).toBe(false);
+
+        client.destroy();
+
+        await vi.waitFor(() => expect(signal.aborted).toBe(true));
+        await vi.waitFor(() => expect(response.destroyed).toBe(true));
+      }
+
+      // The signal of a request that was answered never aborts.
+      expect(signals.map((signal) => signal.aborted)).toEqual([
+        false,
+        true,
+        true,
+        true,
+      ]);
+      // A client that leaves is not a route that failed.
+      expect(logger.error).not.toHaveBeenCalled();
+    },
+    server: async () => {
+      const server = new FastMCP({
+        logger,
+        name: "Test",
+        version: "1.0.0",
+      });
+
+      const app = server.getApp();
+      app.onError((_error, c) => c.text("failed", 502));
+      app.use(async (c, next) => {
+        signals.push(c.req.raw.signal);
+        await next();
+      });
+      app.get("/done", (c) => c.text("done"));
+      app.all("/proxy/:path", (c) =>
+        proxy(
+          `http://127.0.0.1:${upstreamPort}/${c.req.param("path")}`,
+          c.req.raw,
+        ),
+      );
+
+      return server;
+    },
+  }).finally(() => {
+    upstream.closeAllConnections();
+    upstream.close();
+  });
 });
 
 test("custom route stream waits for a client that is not reading", async () => {
