@@ -1,26 +1,25 @@
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
 import parseURITemplate from "uri-templates";
 
+type TemplateArgumentList = {
+  arguments?: ReadonlyArray<{
+    description?: string;
+    name: string;
+    required?: boolean;
+  }>;
+  name: string;
+};
+
 /**
  * Rejects a template match that leaves out a `required` argument, as a prompt
  * call does: a query expression such as `{?status}` also matches a URI
  * without `status`. An empty `?status=` still counts as given.
  */
 export function assertTemplateArguments(
-  template: {
-    arguments?: ReadonlyArray<{
-      description?: string;
-      name: string;
-      required?: boolean;
-    }>;
-    name: string;
-  },
+  template: TemplateArgumentList,
   match: object,
 ): void {
-  const missing = template.arguments?.find(
-    (argument) =>
-      argument.required === true && !Object.hasOwn(match, argument.name),
-  );
+  const missing = missingRequiredTemplateArgument(template, match);
 
   if (missing) {
     throw new McpError(
@@ -30,6 +29,18 @@ export function assertTemplateArguments(
       }`,
     );
   }
+}
+
+/**
+ * Whether `match` includes every `required` argument. A query expression such
+ * as `{?status}` still matches a URI without `status`, so a later template
+ * may be the one that can actually serve that URI.
+ */
+export function hasRequiredTemplateArguments(
+  template: TemplateArgumentList,
+  match: object,
+): boolean {
+  return missingRequiredTemplateArgument(template, match) === undefined;
 }
 
 function escapeRegExp(value: string): string {
@@ -111,6 +122,22 @@ function matchSplitByExpansion(
     uri.split(/[?#]/, 1)[0].split("/").length
     ? match
     : undefined;
+}
+
+function missingRequiredTemplateArgument(
+  template: TemplateArgumentList,
+  match: object,
+):
+  | {
+      description?: string;
+      name: string;
+      required?: boolean;
+    }
+  | undefined {
+  return template.arguments?.find(
+    (argument) =>
+      argument.required === true && !Object.hasOwn(match, argument.name),
+  );
 }
 
 const MAX_SPLIT_MATCH_EXPRESSIONS = 2;

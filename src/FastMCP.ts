@@ -73,7 +73,11 @@ import {
   zodOutputSchema,
 } from "./strictInputSchema.js";
 import { withUnicodePatterns } from "./unicodePatterns.js";
-import { assertTemplateArguments, matchUriTemplate } from "./uriTemplate.js";
+import {
+  assertTemplateArguments,
+  hasRequiredTemplateArguments,
+  matchUriTemplate,
+} from "./uriTemplate.js";
 
 export interface Logger {
   debug(...args: unknown[]): void;
@@ -3043,6 +3047,9 @@ export class FastMCPSession<
           const resource = this.#resources.get(request.params.uri);
 
           if (!resource) {
+            let incompleteTemplate: ResourceTemplate<T> | undefined;
+            let incompleteMatch: Record<string, string> | undefined;
+
             for (const resourceTemplate of this.#resourceTemplates.values()) {
               const uriTemplate = parseURITemplate(
                 resourceTemplate.uriTemplate,
@@ -3054,7 +3061,13 @@ export class FastMCPSession<
                 continue;
               }
 
-              assertTemplateArguments(resourceTemplate, match);
+              if (!hasRequiredTemplateArguments(resourceTemplate, match)) {
+                // A query expression still matches a URI that left a required
+                // argument out. Keep looking: a later template may serve it.
+                incompleteTemplate ??= resourceTemplate;
+                incompleteMatch ??= match;
+                continue;
+              }
 
               let result: ResourceResult | ResourceResult[];
 
@@ -3095,6 +3108,10 @@ export class FastMCPSession<
                   uri: resource.uri ?? request.params.uri,
                 })),
               };
+            }
+
+            if (incompleteTemplate && incompleteMatch) {
+              assertTemplateArguments(incompleteTemplate, incompleteMatch);
             }
 
             // SEP-2164: a resource that does not exist is -32602 (Invalid
@@ -4640,6 +4657,9 @@ export class FastMCP<
     }
 
     // Try to match against resource templates
+    let incompleteTemplate: InputResourceTemplate<T> | undefined;
+    let incompleteMatch: Record<string, string> | undefined;
+
     for (const template of this.#resourcesTemplates) {
       const parsedTemplate = parseURITemplate(template.uriTemplate);
       const params = matchUriTemplate(parsedTemplate, uri);
@@ -4647,7 +4667,11 @@ export class FastMCP<
         continue;
       }
 
-      assertTemplateArguments(template, params);
+      if (!hasRequiredTemplateArguments(template, params)) {
+        incompleteTemplate ??= template;
+        incompleteMatch ??= params;
+        continue;
+      }
 
       const result = await template.load(
         params as ResourceTemplateArgumentsToObject<typeof template.arguments>,
@@ -4683,6 +4707,10 @@ export class FastMCP<
       }
 
       return resourceData; // The resource we're looking for
+    }
+
+    if (incompleteTemplate && incompleteMatch) {
+      assertTemplateArguments(incompleteTemplate, incompleteMatch);
     }
 
     throw new UnexpectedStateError(`Resource not found: ${uri}`, { uri });

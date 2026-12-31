@@ -55,7 +55,11 @@ import {
   zodOutputSchema,
 } from "../strictInputSchema.js";
 import { withUnicodePatterns } from "../unicodePatterns.js";
-import { assertTemplateArguments, matchUriTemplate } from "../uriTemplate.js";
+import {
+  assertTemplateArguments,
+  hasRequiredTemplateArguments,
+  matchUriTemplate,
+} from "../uriTemplate.js";
 import {
   listsMediaType,
   MAXIMUM_BATCH_SIZE,
@@ -614,21 +618,44 @@ export class EdgeFastMCP<
       return resource;
     }
 
+    let incomplete:
+      | {
+          args: Record<string, string>;
+          template: EdgeResourceTemplate<TEnv, TSession>;
+        }
+      | undefined;
+
     for (const template of this.#resourceTemplates) {
       const args = matchUriTemplate(
         parseURITemplate(template.uriTemplate),
         uri,
       );
 
-      if (args) {
-        return {
-          load: async (context) => {
-            assertTemplateArguments(template, args);
-            return template.load(args, context);
-          },
-          mimeType: template.mimeType,
-        };
+      if (!args) {
+        continue;
       }
+
+      if (!hasRequiredTemplateArguments(template, args)) {
+        incomplete ??= { args, template };
+        continue;
+      }
+
+      return {
+        load: async (context) => template.load(args, context),
+        mimeType: template.mimeType,
+      };
+    }
+
+    if (incomplete) {
+      const { args, template } = incomplete;
+
+      return {
+        load: async (context) => {
+          assertTemplateArguments(template, args);
+          return template.load(args, context);
+        },
+        mimeType: template.mimeType,
+      };
     }
 
     return undefined;
