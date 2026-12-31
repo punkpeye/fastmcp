@@ -667,10 +667,23 @@ describe("FastMCP Batch Methods", () => {
         name: "increment",
         parameters: z.object({ count: z.number() }),
       };
-      server.addTools([search, increment]);
+      const pair = [search, increment] as const;
+      server.addTools(pair);
       server.addTools<typeof search.parameters>([search]);
-      const tools = [search, increment];
+      const tools = [...pair];
       server.addTools(tools);
+
+      for (const parameters of [search.parameters, increment.parameters]) {
+        server.addTools([
+          {
+            execute: async (args) =>
+              "query" in args ? args.query : String(args.count),
+            name: "either",
+            parameters,
+          },
+          search,
+        ]);
+      }
 
       // @ts-expect-error -- a callback cannot use another tool's parameters
       server.addTools([search, { ...increment, execute: search.execute }]);
