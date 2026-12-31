@@ -4208,7 +4208,24 @@ function toolAdmits<T extends FastMCPSessionAuth>(
     return true;
   }
 
-  const admitted: unknown = tool.canAccess(auth);
+  let admitted: unknown;
+
+  try {
+    admitted = tool.canAccess(auth);
+  } catch (error) {
+    // A throw would otherwise escape session setup and addTool(), taking
+    // every other tool on the session down with the one whose ACL failed.
+    if (!toolsWithInvalidCanAccess.has(tool)) {
+      toolsWithInvalidCanAccess.add(tool);
+      logger.warn(
+        `[FastMCP warning] Tool '${tool.name}' is hidden: its canAccess threw ${
+          error instanceof Error ? error.message : String(error)
+        }. canAccess must return a boolean synchronously.`,
+      );
+    }
+
+    return false;
+  }
 
   if (typeof admitted === "boolean") {
     return admitted;
