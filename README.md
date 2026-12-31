@@ -2370,12 +2370,18 @@ const server = new FastMCP({
 
 #### OAuth Discovery Endpoints
 
-FastMCP also supports OAuth discovery endpoints for direct integration with OAuth providers, supporting both **MCP Specification 2025-03-26** and **MCP Specification 2025-06-18**. This provides standard discovery endpoints that comply with RFC 8414 (OAuth 2.0 Authorization Server Metadata) and RFC 9470 (OAuth 2.0 Protected Resource Metadata):
+FastMCP also supports OAuth discovery endpoints for direct integration with OAuth providers, supporting both **MCP Specification 2025-03-26** and **MCP Specification 2025-06-18**. This provides standard discovery endpoints that comply with RFC 8414 (OAuth 2.0 Authorization Server Metadata) and RFC 9728 (OAuth 2.0 Protected Resource Metadata).
+
+Set `resource` to the full URL clients use to reach your MCP server. FastMCP
+uses it to build the `resource_metadata` URL in the 401 response. This example
+also uses it as the expected audience for access tokens.
 
 ```ts
 import { FastMCP } from "fastmcp";
 import buildGetJwks from "get-jwks";
 import fastJwt, { type DecodedJwt } from "fast-jwt";
+
+const resource = "https://mcp.example.com/mcp";
 
 const server = new FastMCP({
   name: "My Server",
@@ -2390,7 +2396,7 @@ const server = new FastMCP({
       responseTypesSupported: ["code"],
     },
     protectedResource: {
-      resource: "mcp://my-server",
+      resource,
       authorizationServers: ["https://auth.example.com"],
     },
   },
@@ -2425,7 +2431,7 @@ const server = new FastMCP({
         // A valid signature only shows who signed the token, so also check
         // that this issuer created it for this server.
         allowedIss: "https://auth.example.com",
-        allowedAud: "mcp://my-server",
+        allowedAud: resource,
         requiredClaims: ["aud", "iss", "exp"],
       });
 
@@ -2448,8 +2454,8 @@ const server = new FastMCP({
 });
 ```
 
-If your MCP server is published below an issuer path, configure the HTTP
-stream base path as well:
+If you serve MCP at `/issuer1/mcp`, set `resource` above to
+`https://mcp.example.com/issuer1/mcp` and configure the HTTP stream base path.
 
 ```ts
 server.start({
