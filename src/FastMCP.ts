@@ -348,6 +348,12 @@ export const audioContent = async (
   }
 };
 
+// A predeclared array can have a union of schemas. Each execute callback
+// receives only the output of its own schema.
+type BatchTool<T extends FastMCPSessionAuth, Params> = Params extends unknown
+  ? Tool<T, Params & ToolParameters>
+  : never;
+
 type Context<T extends FastMCPSessionAuth> = {
   client: {
     version: ReturnType<Server["getClientVersion"]>;
@@ -4516,6 +4522,13 @@ export class FastMCP<
   /**
    * Adds tools to the server.
    */
+  public addTools<const Params extends unknown[]>(tools: {
+    [K in keyof Params]: BatchTool<T, Params[K]>;
+  }): void;
+  // Preserve the explicit shared-schema generic.
+  public addTools<Params extends ToolParameters>(
+    tools: Tool<T, Params>[],
+  ): void;
   public addTools<Params extends ToolParameters>(tools: Tool<T, Params>[]) {
     tools.forEach(assertToolSchemas);
 
