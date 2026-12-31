@@ -405,12 +405,44 @@ FastMCP supports edge runtimes like Cloudflare Workers, enabling deployment of M
 | Transport            | stdio, httpStream, SSE         | HTTP Streamable only                   |
 | Sessions             | Stateful or stateless          | Stateless only                         |
 | File system          | Yes                            | No                                     |
-| OAuth/Authentication | Built-in `authenticate` option | Use Hono middleware (built-in planned) |
+| OAuth/Authentication | Built-in `authenticate` option | Built-in `authenticate`, without OAuth |
 | Custom routes        | `server.getApp()`              | `server.getApp()`                      |
 
-> **Note:** Built-in authentication for EdgeFastMCP is planned for a future release. Both FastMCP and EdgeFastMCP use Hono internally, so there's no technical barrier—EdgeFastMCP was simply written before OAuth was added to FastMCP. PRs are welcome to add an `authenticate` option that accepts web `Request` instead of Node.js `http.IncomingMessage`.
->
-> In the meantime, use Hono middleware. Middleware (a handler that takes `next`) runs in front of the MCP endpoint as well as your own routes, however it is registered, so this protects `/mcp`:
+##### Authentication on Edge
+
+`EdgeFastMCP` has the `authenticate` option of [`FastMCP`](#custom-authentication). It receives the web `Request`, and the [bindings](#cloudflare-bindings) of the Worker as `env`. What it returns is the `session` of tools, prompts and resources:
+
+```ts
+interface Env {
+  API_KEY: string;
+}
+
+type Session = { role: string };
+
+const server = new EdgeFastMCP<Env, Session>({
+  name: "My Edge Server",
+  version: "1.0.0",
+  authenticate: async (request, { env }) => {
+    if (request.headers.get("x-api-key") !== env.API_KEY) {
+      return undefined; // The client gets a 401
+    }
+
+    return { role: "admin" };
+  },
+});
+
+server.addTool({
+  name: "whoami",
+  description: "Show the role of the caller",
+  execute: async (_args, { session }) => `You are ${session?.role}`,
+});
+```
+
+A thrown `Response` is sent as it is, and any other error is a 401 with the error's message. As in `FastMCP`, `/health` and custom routes stay public. If your check needs the body, read it from `request.clone()`.
+
+The `auth` and `oauth` options and a tool's `canAccess` and `scopes` are not available on the edge. Check the `session` in `execute` instead.
+
+> **Note:** Middleware (a handler that takes `next`) runs before `authenticate`, in front of the MCP endpoint as well as your own routes, however it is registered, so this protects `/mcp` too:
 >
 > ```ts
 > const app = server.getApp();
