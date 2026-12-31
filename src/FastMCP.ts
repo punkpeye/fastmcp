@@ -46,6 +46,7 @@ import {
   UnsubscribeRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import { StandardSchemaV1 } from "@standard-schema/spec";
+import { AsyncLocalStorage } from "async_hooks";
 import { EventEmitter } from "events";
 import { readFile } from "fs/promises";
 import Fuse from "fuse.js";
@@ -1637,6 +1638,12 @@ export class FastMCPSession<
 
   #prompts: Map<string, Prompt<T>> = new Map();
 
+  /**
+   * JSON-RPC id of the request whose handler is running, so a sampling call
+   * made from that handler can travel on the request's own stream.
+   */
+  #relatedRequestIds = new AsyncLocalStorage<RequestId>();
+
   #resources: Map<string, Resource<T>> = new Map();
 
   #resourceTemplates: Map<string, ResourceTemplate<T>> = new Map();
@@ -1927,7 +1934,10 @@ export class FastMCPSession<
     message: z.infer<typeof CreateMessageRequestSchema>["params"],
     options?: RequestOptions,
   ): Promise<SamplingResponse> {
-    return this.#server.createMessage(message, options);
+    return this.#server.createMessage(
+      message,
+      this.#withRelatedRequestId(options),
+    );
   }
 
   resourcesListChanged(resources: Resource<T>[]) {
@@ -2661,6 +2671,28 @@ export class FastMCPSession<
     return parsed.value as Record<string, unknown>;
   }
 
+  /**
+   * When `start()` streams responses, a sampling request made while a tool,
+   * prompt, or resource handler is running goes out on that request's own SSE
+   * stream, so it reaches a client that never opened the optional standalone
+   * GET stream. A JSON response cannot carry it, and a transport passed to
+   * `connect()` does not say which mode it uses, so those keep the session's
+   * standalone stream. A caller-supplied `relatedRequestId` is left alone.
+   */
+  #withRelatedRequestId(options?: RequestOptions): RequestOptions | undefined {
+    if (options?.relatedRequestId !== undefined) {
+      return options;
+    }
+
+    const relatedRequestId = this.#relatedRequestIds.getStore();
+
+    if (this.#enableJsonResponse !== false || relatedRequestId === undefined) {
+      return options;
+    }
+
+    return { ...options, relatedRequestId };
+  }
+
   private addPrompt(inputPrompt: InputPrompt<T>) {
     const completers: Record<string, ArgumentValueCompleter<T>> = Object.create(
       null,
@@ -2961,14 +2993,16 @@ export class FastMCPSession<
         let result: Awaited<ReturnType<Prompt<T>["load"]>>;
 
         try {
-          result = await prompt.load(
-            args ?? {},
-            this.#auth,
-            this.#createLoadContext(
-              request.params?._meta,
-              extra.sendNotification,
-              extra.requestId,
-              extra.signal,
+          result = await this.#relatedRequestIds.run(extra.requestId, () =>
+            prompt.load(
+              args ?? {},
+              this.#auth,
+              this.#createLoadContext(
+                request.params?._meta,
+                extra.sendNotification,
+                extra.requestId,
+                extra.signal,
+              ),
             ),
           );
         } catch (error) {
@@ -3052,15 +3086,19 @@ export class FastMCPSession<
               let result: ResourceResult | ResourceResult[];
 
               try {
-                result = await resourceTemplate.load(
-                  match,
-                  this.#auth,
-                  this.#createLoadContext(
-                    request.params?._meta,
-                    extra.sendNotification,
-                    extra.requestId,
-                    extra.signal,
-                  ),
+                result = await this.#relatedRequestIds.run(
+                  extra.requestId,
+                  () =>
+                    resourceTemplate.load(
+                      match,
+                      this.#auth,
+                      this.#createLoadContext(
+                        request.params?._meta,
+                        extra.sendNotification,
+                        extra.requestId,
+                        extra.signal,
+                      ),
+                    ),
                 );
               } catch (error) {
                 if (error instanceof McpError) {
@@ -3111,14 +3149,18 @@ export class FastMCPSession<
           let maybeArrayResult: Awaited<ReturnType<Resource<T>["load"]>>;
 
           try {
-            maybeArrayResult = await resource.load(
-              this.#auth,
-              this.#createLoadContext(
-                request.params?._meta,
-                extra.sendNotification,
-                extra.requestId,
-                extra.signal,
-              ),
+            maybeArrayResult = await this.#relatedRequestIds.run(
+              extra.requestId,
+              () =>
+                resource.load(
+                  this.#auth,
+                  this.#createLoadContext(
+                    request.params?._meta,
+                    extra.sendNotification,
+                    extra.requestId,
+                    extra.signal,
+                  ),
+                ),
             );
           } catch (error) {
             if (error instanceof McpError) {
@@ -3532,22 +3574,24 @@ export class FastMCPSession<
           }
 
           const executeToolPromise = Promise.resolve(
-            tool.execute(args, {
-              client: {
-                version: this.#server.getClientVersion(),
-              },
-              elicit: this.#createElicit(extra.requestId, signal),
-              log,
-              reportProgress,
-              requestId:
-                typeof request.params?._meta?.requestId === "string"
-                  ? request.params._meta.requestId
-                  : undefined,
-              session: this.#auth,
-              sessionId: this.sessionId,
-              signal,
-              streamContent,
-            }),
+            this.#relatedRequestIds.run(extra.requestId, () =>
+              tool.execute(args, {
+                client: {
+                  version: this.#server.getClientVersion(),
+                },
+                elicit: this.#createElicit(extra.requestId, signal),
+                log,
+                reportProgress,
+                requestId:
+                  typeof request.params?._meta?.requestId === "string"
+                    ? request.params._meta.requestId
+                    : undefined,
+                session: this.#auth,
+                sessionId: this.sessionId,
+                signal,
+                streamContent,
+              }),
+            ),
           );
 
           // Started only once execute has returned a promise, so a tool that
