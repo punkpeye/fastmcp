@@ -107,7 +107,7 @@ A JavaScript number holds integers exactly only up to 2^53. When a JSON response
 
 Properties marked `writeOnly: true` are not required in responses, including nested objects, component schemas, and an `allOf` branch that carries the annotation. Their request-side requirements remain unchanged; `readOnly` properties remain required in responses when the schema declares them so. A `required` name is dropped the same way when the property itself lives in an `allOf` branch or a `$ref`, not beside that list. A `oneOf` or `anyOf` branch does not mark the whole property, unless the only other branch is `null`.
 
-In OpenAPI 3.0, `nullable: true` on a property or array item next to `$ref`, `allOf`, `anyOf` or `oneOf` also accepts `null`, in requests and responses. Some generators write a nullable reference this way.
+In OpenAPI 3.0, `nullable: true` on a property, array item or component schema next to `$ref`, `allOf`, `anyOf` or `oneOf` also accepts `null`, in requests and responses. Some generators write a nullable reference this way.
 
 An operation whose response schema is unusually large (more than 50 transitively-referenced component schemas — real for some "core" resource objects in large APIs) doesn't get `outputSchema` wired at all, both to keep `tools/list` fast and because a schema that large has limited practical value as structured output anyway.
 
