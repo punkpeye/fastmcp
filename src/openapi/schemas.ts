@@ -692,13 +692,7 @@ function childMode(key: string): WalkMode {
 function componentSchemaName(ref: string): string | undefined {
   for (const prefix of ["#/components/schemas/", "#/$defs/"]) {
     if (ref.startsWith(prefix)) {
-      // JSON Pointer escapes (RFC 6901, section 4): "~1" is "/" and "~0" is
-      // "~". "~1" has to be undone first, or "A~01B" (the escape of "A~1B")
-      // would decode to "A/1B".
-      return ref
-        .slice(prefix.length)
-        .replaceAll("~1", "/")
-        .replaceAll("~0", "~");
+      return decodePointerSegment(ref.slice(prefix.length));
     }
   }
 
@@ -765,6 +759,21 @@ function declaresAnnotation(
       !Array.isArray(branch) &&
       declaresAnnotation(branch as OpenApiSchema, annotation, sharedDefs, seen),
   );
+}
+
+/**
+ * Decodes one URI-fragment JSON Pointer segment per RFC 6901 §6:
+ * percent-decoding runs before "~1"/"~0" unescaping.
+ */
+function decodePointerSegment(segment: string): string {
+  let decoded = segment;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    // Malformed percent-encoding: keep the raw segment so lookup simply misses.
+  }
+
+  return decoded.replaceAll("~1", "/").replaceAll("~0", "~");
 }
 
 /**
@@ -987,7 +996,7 @@ function filterReferencedDefs(
         // — split before unescaping, since an escaped segment cannot contain a
         // literal "/" of its own.
         const [first = ""] = value.slice("#/$defs/".length).split("/");
-        const name = first.replaceAll("~1", "/").replaceAll("~0", "~");
+        const name = decodePointerSegment(first);
 
         const def = getSharedDef(allDefs, name);
 
