@@ -186,7 +186,9 @@ export function buildFlatSchema(
       name = `RequestBody_${++suffix}`;
     sharedDefs = {
       ...sharedDefs,
-      [name]: rewriteComponentRefs(wholeBody.schema),
+      [name]: rewriteComponentRefs(
+        allowNullBesideComposition(wholeBody.schema),
+      ),
     };
     wholeBody.schema = { $ref: `#/$defs/${name}` };
   }
@@ -235,7 +237,7 @@ export function buildFlatSchema(
 
       const input = parameterInput(param);
       const schema = omitRequiredByAnnotation(
-        rewriteComponentRefs(input.schema),
+        rewriteComponentRefs(allowNullBesideComposition(input.schema)),
         "schema",
         "readOnly",
         sharedDefs,
@@ -1589,12 +1591,24 @@ function rewriteNode(
         return [key, rewriteNode(entryValue, "dependencyMap", stripExamples)];
       }
 
-      if (key === "items" || key === "additionalProperties") {
-        entryValue = allowNullBesideComposition(entryValue);
+      if (
+        key === "additionalItems" ||
+        key === "additionalProperties" ||
+        key === "contains" ||
+        key === "items" ||
+        key === "prefixItems" ||
+        key === "unevaluatedProperties"
+      ) {
+        entryValue = Array.isArray(entryValue)
+          ? entryValue.map((item) => allowNullBesideComposition(item))
+          : allowNullBesideComposition(entryValue);
       } else if (
-        key === "properties" &&
+        (key === "dependentSchemas" ||
+          key === "patternProperties" ||
+          key === "properties") &&
         entryValue !== null &&
-        typeof entryValue === "object"
+        typeof entryValue === "object" &&
+        !Array.isArray(entryValue)
       ) {
         entryValue = Object.fromEntries(
           Object.entries(entryValue).map(([name, property]) => [

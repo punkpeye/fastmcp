@@ -5967,3 +5967,78 @@ test.each([
     }
   },
 );
+
+test("accepts null arguments for nullable composed query parameters end to end", async () => {
+  const fetchImpl = vi.fn(
+    async () =>
+      new Response(JSON.stringify({ ok: true }), {
+        headers: { "content-type": "application/json" },
+        status: 200,
+      }),
+  );
+
+  const server = await fromOpenAPI({
+    fetch: fetchImpl as unknown as typeof fetch,
+    spec: {
+      components: {
+        schemas: {
+          Filter: {
+            properties: { tag: { type: "string" } },
+            required: ["tag"],
+            type: "object",
+          },
+        },
+      },
+      info: { title: "Pets API", version: "1.0.0" },
+      openapi: "3.0.3",
+      paths: {
+        "/pets": {
+          get: {
+            operationId: "searchPets",
+            parameters: [
+              {
+                in: "query",
+                name: "filter",
+                schema: {
+                  $ref: "#/components/schemas/Filter",
+                  nullable: true,
+                },
+              },
+              {
+                content: {
+                  "application/json": {
+                    schema: {
+                      allOf: [{ $ref: "#/components/schemas/Filter" }],
+                      nullable: true,
+                    },
+                  },
+                },
+                in: "query",
+                name: "jsonFilter",
+              },
+            ],
+            responses: { 200: { description: "OK" } },
+          },
+        },
+      },
+      servers: [{ url: "https://api.example.com" }],
+    },
+  });
+  const client = await connect(server);
+
+  try {
+    const result = await client.callTool({
+      arguments: { filter: null, jsonFilter: null },
+      name: "searchPets",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      "https://api.example.com/pets?jsonFilter=null",
+      expect.objectContaining({ method: "GET" }),
+    );
+  } finally {
+    await server.sessions[0]?.close();
+    await client.close();
+    await server.stop();
+  }
+});
