@@ -349,10 +349,11 @@ export const audioContent = async (
 };
 
 // Distribute over the tools in an array so a single tool can keep a union of schemas.
-type BatchTool<T extends FastMCPSessionAuth, Item> =
-  Item extends { parameters?: infer P extends ToolParameters }
-    ? Tool<T, P>
-    : Tool<T>;
+type BatchTool<T extends FastMCPSessionAuth, Item> = Item extends {
+  parameters?: infer P extends ToolParameters;
+}
+  ? Tool<T, P>
+  : Tool<T>;
 
 type Context<T extends FastMCPSessionAuth> = {
   client: {
