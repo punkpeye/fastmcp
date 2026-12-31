@@ -125,6 +125,28 @@ describe("EdgeFastMCP resource templates", () => {
     },
   );
 
+  it("does not let a template missing a required argument hide a later match", async () => {
+    const filtered = vi.fn();
+    const server = createServer(
+      {
+        arguments: [{ name: "status", required: true }],
+        load: filtered,
+        name: "PetsByStatus",
+        uriTemplate: "issues://list{?status}",
+      },
+      {
+        load: async () => "all issues",
+        name: "AllIssues",
+        uriTemplate: "issues://list",
+      },
+    );
+
+    expect(await read(server, "issues://list")).toMatchObject({
+      result: { contents: [{ text: "all issues" }] },
+    });
+    expect(filtered).not.toHaveBeenCalled();
+  });
+
   it("requires the arguments marked as required", async () => {
     const load = vi.fn();
     const server = createServer({

@@ -109,6 +109,53 @@ describe("resource template matching", () => {
     }
   });
 
+  it("does not let a template missing a required argument hide a later match", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    const filtered = vi.fn(async ({ status }: { status: string }) => ({
+      text: `pets ${status}`,
+    }));
+    const all = vi.fn(async () => ({ text: "all pets" }));
+    server.addResourceTemplate({
+      arguments: [{ name: "status", required: true }],
+      load: filtered,
+      mimeType: "text/plain",
+      name: "PetsByStatus",
+      uriTemplate: "openapi://findPets/pets{?status}",
+    });
+    server.addResourceTemplate({
+      arguments: [],
+      load: all,
+      mimeType: "text/plain",
+      name: "AllPets",
+      uriTemplate: "openapi://findPets/pets",
+    });
+    const client = await connect(server);
+    try {
+      const result = await client.readResource({
+        uri: "openapi://findPets/pets",
+      });
+      expect(result.contents[0]).toMatchObject({ text: "all pets" });
+      expect(filtered).not.toHaveBeenCalled();
+      expect(all).toHaveBeenCalledOnce();
+
+      await expect(server.embedded("openapi://findPets/pets")).resolves.toEqual(
+        {
+          mimeType: "text/plain",
+          text: "all pets",
+          uri: "openapi://findPets/pets",
+        },
+      );
+
+      const withStatus = await client.readResource({
+        uri: "openapi://findPets/pets?status=available",
+      });
+      expect(withStatus.contents[0]).toMatchObject({ text: "pets available" });
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  });
+
   it("does not load a template when a required argument is absent", async () => {
     const server = new FastMCP({ name: "T", version: "1.0.0" });
     const load = vi.fn(async ({ status }: { status: string }) => ({
