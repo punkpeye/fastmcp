@@ -1,4 +1,12 @@
-import { chmod, mkdtemp, readdir, rm, stat, writeFile } from "fs/promises";
+import {
+  chmod,
+  mkdtemp,
+  readdir,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -357,7 +365,7 @@ describe("DiskStore", () => {
     });
 
     it("should hand the value to exactly one of several concurrent callers", async () => {
-      // The rename() claim is what makes single-use safe when several
+      // The exclusive claim is what makes single-use safe when several
       // processes share the directory.
       const store = new DiskStore({ directory: TEST_DIR });
       await store.save("contended-key", "value");
@@ -369,6 +377,38 @@ describe("DiskStore", () => {
       ]);
 
       expect(results.filter((result) => result !== null)).toEqual(["value"]);
+
+      store.destroy();
+    });
+
+    it("should leave an entry to the caller that has claimed it", async () => {
+      const store = new DiskStore({ directory: TEST_DIR });
+      await store.save("claimed-key", "value");
+      const claimPath = join(TEST_DIR, "claimed-key.json.claim");
+      await writeFile(claimPath, "");
+
+      expect(await store.take("claimed-key")).toBeNull();
+
+      await rm(claimPath);
+      expect(await store.take("claimed-key")).toBe("value");
+
+      store.destroy();
+    });
+
+    it("should let cleanup remove only claims that were left behind", async () => {
+      const store = new DiskStore({ directory: TEST_DIR });
+      await store.save("abandoned-key", "value");
+      const abandoned = join(TEST_DIR, "abandoned-key.json.claim");
+      await writeFile(abandoned, "");
+      const twoMinutesAgo = new Date(Date.now() - 120_000);
+      await utimes(abandoned, twoMinutesAgo, twoMinutesAgo);
+      await writeFile(join(TEST_DIR, "busy-key.json.claim"), "");
+
+      await store.cleanup();
+
+      const files = await readdir(TEST_DIR);
+      expect(files).toContain("busy-key.json.claim");
+      expect(await store.take("abandoned-key")).toBe("value");
 
       store.destroy();
     });
