@@ -434,4 +434,23 @@ describe("DiskStore", () => {
       }
     });
   });
+
+  describe("infinite and overflowing TTLs", () => {
+    it.each([Infinity, 1e308])(
+      "keeps an entry saved with ttl %s readable and not immediately cleaned up",
+      async (ttl) => {
+        const store = new DiskStore({ directory: TEST_DIR });
+
+        try {
+          await store.save("forever-key", "value", ttl);
+          await store.cleanup();
+
+          expect(await store.get("forever-key")).toBe("value");
+          expect(await store.take("forever-key")).toBe("value");
+        } finally {
+          store.destroy();
+        }
+      },
+    );
+  });
 });
