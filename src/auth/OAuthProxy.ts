@@ -2068,7 +2068,8 @@ export class OAuthProxy {
         // proxy's 30-day default, months before GitHub stops honouring it.
         refresh_token_expires_in: z.coerce.number().int().positive().optional(),
         // GitHub separates scopes with commas; RFC 6749 allows commas inside
-        // a scope token, so other providers must keep them unchanged.
+        // a scope token, so other providers must keep them unchanged. GitHub
+        // Enterprise has the endpoint at the same path of its own host.
         // Twitch sends a JSON array of scopes instead of a string.
         scope: z
           .union([
@@ -2076,8 +2077,8 @@ export class OAuthProxy {
             z.array(z.string()).transform((scopes) => scopes.join(" ")),
           ])
           .transform((scope) =>
-            this.config.upstreamTokenEndpoint ===
-            "https://github.com/login/oauth/access_token"
+            new URL(this.config.upstreamTokenEndpoint).pathname ===
+            "/login/oauth/access_token"
               ? scope.split(/[ ,]+/).filter(Boolean).join(" ")
               : scope,
           )

@@ -16,6 +16,7 @@ const baseUrl = "https://proxy.example.com";
 const redirectUri = "https://client.example.com/callback";
 const githubTokenEndpoint = "https://github.com/login/oauth/access_token";
 const genericTokenEndpoint = "https://provider.example.com/token";
+const enterpriseHosts = ["https://github.example.com", "https://octo.ghe.com"];
 const providerConfig = {
   allowedRedirectUriPatterns: [redirectUri],
   baseUrl,
@@ -170,6 +171,41 @@ describe.each(["application/json", "application/x-www-form-urlencoded"])(
           ).toEqual({ content: [{ text: "allowed", type: "text" }] });
         } finally {
           await client.close();
+          proxy.destroy();
+        }
+      },
+    );
+
+    it.each(
+      enterpriseHosts.flatMap((host) => [
+        { enableTokenSwap: false, host },
+        { enableTokenSwap: true, host },
+      ]),
+    )(
+      "splits the scopes granted by $host (swap=$enableTokenSwap)",
+      async ({ enableTokenSwap, host }) => {
+        vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+          expect(input).toBe(`${host}/login/oauth/access_token`);
+          return tokenResponse("read:user,user:email");
+        });
+        const proxy = new OAuthProxy({
+          ...providerConfig,
+          enableTokenSwap,
+          upstreamAuthorizationEndpoint: `${host}/login/oauth/authorize`,
+          upstreamClientId: providerConfig.clientId,
+          upstreamClientSecret: providerConfig.clientSecret,
+          upstreamTokenEndpoint: `${host}/login/oauth/access_token`,
+        });
+
+        try {
+          const { tokens } = await exchangeCode(proxy);
+          expect(tokens.scope).toBe("read:user user:email");
+
+          if (enableTokenSwap) {
+            const session = await proxy.loadUpstreamTokens(tokens.access_token);
+            expect(session?.scope).toEqual(["read:user", "user:email"]);
+          }
+        } finally {
           proxy.destroy();
         }
       },
