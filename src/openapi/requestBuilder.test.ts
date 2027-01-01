@@ -834,6 +834,18 @@ test.each([
   // becomes "." or "..".
   { args: { id: "" }, path: "/v1/users/{id}/profile", style: "label" },
   { args: { id: "." }, path: "/v1/users/{id}/profile", style: "label" },
+  // A path template may carry a fixed query or fragment (e.g. Box's
+  // `/files/{file_id}#get_shared_link`): new URL() still strips the suffix
+  // and collapses a trailing dot segment before it.
+  { args: { file_id: ".." }, path: "/files/{file_id}#get_shared_link" },
+  { args: { file_id: "." }, path: "/files/{file_id}#get_shared_link" },
+  { args: { id: ".." }, path: "/items/{id}?Action=Describe" },
+  { args: { id: "." }, path: "/items/{id}?Action=Describe" },
+  { args: { id: ".." }, path: "/items/{id}?v=1#section" },
+  // A literal dot segment elsewhere in the template only allows that position,
+  // not a dot segment substituted into another parameter's segment.
+  { args: { id: "." }, path: "/v1/./pets/{id}" },
+  { args: { id: ".." }, path: "/v1/../pets/{id}" },
 ])(
   "executeRequest rejects path parameters that resolve to a dot segment: $path $args",
   async ({ args, path, style }) => {
@@ -904,6 +916,23 @@ test("a dot segment written in the route template itself is left alone", async (
 
   const [calledUrl] = fetchImpl.mock.calls[0]!;
   expect(new URL(calledUrl).pathname).toBe("/v1/pets/42");
+});
+
+test("a literal trailing dot segment before a query or fragment in the route template is left alone", async () => {
+  const fetchImpl = vi.fn<typeof fetch>(
+    async () => new Response("{}", { status: 200 }),
+  );
+
+  await executeRequest({
+    args: { id: "42" },
+    fetchImpl,
+    parameterMap: { id: { in: "path", name: "id" } },
+    route: route({ path: "/v1/{id}/.#view" }),
+    servers: [{ url: "https://api.example.com" }],
+  });
+
+  const [calledUrl] = fetchImpl.mock.calls[0]!;
+  expect(new URL(calledUrl).pathname).toBe("/v1/42/");
 });
 
 test("a cookie parameter value is percent-encoded, so it cannot add cookies of its own", async () => {
