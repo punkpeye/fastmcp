@@ -159,6 +159,9 @@ await yargs(hideBin(process.argv))
     async (argv) => {
       try {
         await execa({
+          // The Inspector passes its environment on to the server and talks to
+          // it over stdio, so the transport is set here as it is for `dev`.
+          env: { FASTMCP_TRANSPORT: "stdio" },
           stderr: "inherit",
           stdout: "inherit",
         })`npx @modelcontextprotocol/inspector npx tsx ${argv.file}`;

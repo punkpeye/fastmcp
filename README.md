@@ -2999,6 +2999,8 @@ Another way is to use the official [`MCP Inspector`](https://modelcontextprotoco
 npx fastmcp inspect server.ts
 ```
 
+The server gets the environment variables of your shell, except `FASTMCP_TRANSPORT`, because the Inspector talks to it over stdio.
+
 ## FAQ
 
 ### How to use with Claude Desktop?
