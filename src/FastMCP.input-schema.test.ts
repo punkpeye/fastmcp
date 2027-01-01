@@ -1280,6 +1280,56 @@ test.each([
   },
 );
 
+test("admits keys listed only in required without opening the input object", async () => {
+  const input = {
+    properties: { topic: { type: "string" } },
+    required: ["topic", "payload"],
+    type: "object",
+  };
+  const advertised = await listInputSchema(jsonSchemaAdapter(input));
+  const args = { payload: { count: 2 }, topic: "orders" };
+
+  expect(acceptsArguments(advertised, args)).toBe(true);
+  expect(acceptsArguments(advertised, { topic: "orders" })).toBe(false);
+  expect(acceptsArguments(advertised, { ...args, topic: 1 })).toBe(false);
+  expect(acceptsArguments(advertised, { ...args, extra: 1 })).toBe(false);
+  expect(input.properties).not.toHaveProperty("payload");
+});
+
+test("required keys keep their patternProperties and additionalProperties constraints", async () => {
+  const schema = await listInputSchema(
+    jsonSchemaAdapter({
+      properties: {
+        item: {
+          additionalProperties: { type: "integer" },
+          patternProperties: { "^x-": { type: "string" } },
+          properties: { name: { type: "string" } },
+          required: ["id", "x-tag"],
+          type: "object",
+        },
+      },
+      type: "object",
+    }),
+  );
+
+  const accepts = (item: object) => acceptsArguments(schema, { item });
+  expect(accepts({ id: 1, "x-tag": "new" })).toBe(true);
+  expect(accepts({ id: "1", "x-tag": "new" })).toBe(false);
+  expect(accepts({ id: 1, "x-tag": 2 })).toBe(false);
+  expect(accepts({ "x-tag": "new" })).toBe(false);
+});
+
+test.each([{ additionalProperties: false }, { unevaluatedProperties: false }])(
+  "a required key cannot override an explicit restriction (%j)",
+  async (restriction) => {
+    const schema = await listInputSchema(
+      jsonSchemaAdapter({ ...restriction, required: ["id"], type: "object" }),
+    );
+
+    expect(acceptsArguments(schema, { id: 1 })).toBe(false);
+  },
+);
+
 test("keeps objects with declared properties closed", async () => {
   const schema = await listInputSchema(
     z.object({
