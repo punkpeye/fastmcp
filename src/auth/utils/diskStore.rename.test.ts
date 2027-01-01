@@ -173,4 +173,18 @@ describe("DiskStore atomic replacement retries", () => {
 
     expect(results.filter((result) => result !== null)).toEqual(["value"]);
   });
+
+  it("keeps a value saved while take() reads the previous one", async () => {
+    const fs =
+      await vi.importActual<typeof import("fs/promises")>("fs/promises");
+    await store.save("key", "previous");
+    vi.mocked(readFile).mockImplementationOnce(async (...args) => {
+      const content = await fs.readFile(...args);
+      await store.save("key", "next");
+      return content;
+    });
+
+    expect(await store.take("key")).toBe("previous");
+    expect(await store.get("key")).toBe("next");
+  });
 });
