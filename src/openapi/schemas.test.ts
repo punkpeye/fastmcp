@@ -3143,3 +3143,165 @@ test("resolves and collects percent-encoded component schema $refs (RFC 6901 §6
   // $defs must include the referenced percent-encoded component schema.
   expect(flatSchema.$defs).toHaveProperty("Pet Item");
 });
+
+test("preserves `nullable: true` beside `$ref`, `allOf`, and `oneOf` on operation parameters", () => {
+  const sharedDefs = buildSharedDefs({
+    components: {
+      schemas: {
+        Filter: {
+          properties: {
+            id: { readOnly: true, type: "string" },
+            tag: { type: "string" },
+          },
+          required: ["id", "tag"],
+          type: "object",
+        },
+      },
+    },
+    info: { title: "Nullable Params API", version: "1.0.0" },
+    openapi: "3.0.3",
+    paths: {},
+  } as unknown as BundledOpenApiDocument);
+
+  const { flatSchema } = buildFlatSchema(
+    route({
+      parameters: [
+        {
+          in: "query",
+          name: "filter",
+          schema: {
+            $ref: "#/components/schemas/Filter",
+            nullable: true,
+          },
+        },
+        {
+          content: {
+            "application/json": {
+              schema: {
+                allOf: [{ $ref: "#/components/schemas/Filter" }],
+                nullable: true,
+              },
+            },
+          },
+          in: "query",
+          name: "jsonFilter",
+        },
+        {
+          in: "header",
+          name: "X-Range",
+          schema: {
+            nullable: true,
+            oneOf: [{ type: "string" }, { type: "integer" }],
+          },
+        },
+      ],
+    }),
+    sharedDefs,
+  );
+
+  expect(flatSchema.properties!.filter).toEqual({
+    anyOf: [{ $ref: "#/$defs/Filter" }, { type: "null" }],
+  });
+  expect(flatSchema.properties!.jsonFilter).toEqual({
+    anyOf: [{ allOf: [{ $ref: "#/$defs/Filter" }] }, { type: "null" }],
+  });
+  expect(flatSchema.properties!["X-Range"]).toEqual({
+    anyOf: [
+      { oneOf: [{ type: "string" }, { type: "integer" }] },
+      { type: "null" },
+    ],
+  });
+  expect(flatSchema.$defs).toEqual({
+    Filter: {
+      properties: {
+        id: { readOnly: true, type: "string" },
+        tag: { type: "string" },
+      },
+      required: ["tag"],
+      type: "object",
+    },
+  });
+});
+
+test("preserves `nullable: true` on hoisted whole bodies and nested schema maps or tuples", () => {
+  const sharedDefs = buildSharedDefs({
+    components: {
+      schemas: {
+        Tag: { type: "string" },
+      },
+    },
+    info: { title: "Nested Nullable API", version: "1.0.0" },
+    openapi: "3.0.3",
+    paths: {},
+  } as unknown as BundledOpenApiDocument);
+
+  const { flatSchema } = buildFlatSchema(
+    route({
+      method: "post",
+      requestBody: {
+        content: {
+          "application/json": {
+            schema: {
+              allOf: [
+                {
+                  properties: {
+                    pair: {
+                      prefixItems: [
+                        { $ref: "#/components/schemas/Tag", nullable: true },
+                      ],
+                      type: "array",
+                    },
+                  },
+                  type: "object",
+                },
+              ],
+              dependentSchemas: {
+                extra: {
+                  $ref: "#/components/schemas/Tag",
+                  nullable: true,
+                },
+              },
+              nullable: true,
+              patternProperties: {
+                "^x-": {
+                  $ref: "#/components/schemas/Tag",
+                  nullable: true,
+                },
+              },
+            },
+          },
+        },
+        required: true,
+      },
+    }),
+    sharedDefs,
+  );
+
+  expect(flatSchema.properties!.body).toEqual({ $ref: "#/$defs/RequestBody" });
+  expect((flatSchema.$defs as Record<string, unknown>).RequestBody).toEqual({
+    anyOf: [
+      {
+        allOf: [
+          {
+            properties: {
+              pair: {
+                prefixItems: [
+                  { anyOf: [{ $ref: "#/$defs/Tag" }, { type: "null" }] },
+                ],
+                type: "array",
+              },
+            },
+            type: "object",
+          },
+        ],
+      },
+      { type: "null" },
+    ],
+    dependentSchemas: {
+      extra: { anyOf: [{ $ref: "#/$defs/Tag" }, { type: "null" }] },
+    },
+    patternProperties: {
+      "^x-": { anyOf: [{ $ref: "#/$defs/Tag" }, { type: "null" }] },
+    },
+  });
+});
