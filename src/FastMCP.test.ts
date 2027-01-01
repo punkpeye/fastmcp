@@ -6977,6 +6977,36 @@ test("authentication failure handling: should not create session for authenticat
   }
 });
 
+test("authentication failure handling: connect() rejects with a 401 whose WWW-Authenticate stays valid for non-ASCII, control or backslash characters", async () => {
+  const server = new FastMCP<{ authenticated: boolean; error?: string }>({
+    name: "Test server",
+    version: "1.0.0",
+  });
+
+  const [, serverTransport] = InMemoryTransport.createLinkedPair();
+
+  const rejection = await server
+    .connect(serverTransport, {
+      authenticated: false,
+      error:
+        'Token d\u00e9j\u00e0 expir\u00e9 \u{1F512}\r\nX-Injected: 1 "quoted" path\\',
+    })
+    .then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+
+  expect(rejection).toBeInstanceOf(Response);
+
+  const response = rejection as Response;
+
+  expect(response.status).toBe(401);
+  expect(response.headers.get("WWW-Authenticate")).toBe(
+    'Bearer error="invalid_token", error_description="Token dj expir X-Injected: 1 \\"quoted\\" path\\\\"',
+  );
+  expect(response.headers.has("X-Injected")).toBe(false);
+});
+
 // See https://github.com/punkpeye/fastmcp/issues/180
 test("authentication failure handling: returns 401 with WWW-Authenticate even when the error message has no auth-related keywords", async () => {
   const port = await getTestPort();

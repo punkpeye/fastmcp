@@ -5550,10 +5550,16 @@ export class FastMCP<
     const resource = oauth?.enabled
       ? oauth.protectedResource?.resource
       : undefined;
-    const wwwAuthenticateParts = [
-      'error="invalid_token"',
-      `error_description="${message.replace(/"/g, '\\"')}"`,
-    ];
+    // The message can be that of any error, so the header keeps only the
+    // characters a quoted-string can carry (the body carries it verbatim).
+    const description = message
+      .replace(/[^\x20-\x7E]/g, "")
+      .replace(/["\\]/g, "\\$&");
+    const wwwAuthenticateParts = ['error="invalid_token"'];
+
+    if (description) {
+      wwwAuthenticateParts.push(`error_description="${description}"`);
+    }
 
     if (resource) {
       wwwAuthenticateParts.push(
