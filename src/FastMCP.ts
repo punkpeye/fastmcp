@@ -244,15 +244,34 @@ const AUDIO_CONTAINER_TYPES = new Map([
 ]);
 
 /**
+ * Whether a media container holds a video track. A file that cannot be parsed,
+ * such as a truncated one, counts as having none.
+ */
+const hasVideoTrack = async (data: Buffer): Promise<boolean> => {
+  const { parseBuffer } = await import("music-metadata");
+
+  try {
+    const { format } = await parseBuffer(data, undefined, {
+      skipCovers: true,
+    });
+
+    return format.hasVideo === true;
+  } catch {
+    return false;
+  }
+};
+
+/**
  * Picks the MIME type for audioContent. Sniffed bytes win when they name an
  * audio type. Otherwise the type a URL's response declared is used if it is
- * `audio/*`, and then a container's audio type: file-type reports an
- * audio-only WebM as `video/webm`.
+ * `audio/*`, and then a container's audio type, unless it holds video:
+ * file-type reports an audio-only WebM as `video/webm`.
  */
-const resolveAudioMimeType = (
+const resolveAudioMimeType = async (
   detected: string | undefined,
   declared: null | string,
-): string | undefined => {
+  data: Buffer,
+): Promise<string | undefined> => {
   if (detected?.startsWith("audio/")) {
     return detected;
   }
@@ -263,7 +282,11 @@ const resolveAudioMimeType = (
     return declaredMime;
   }
 
-  return (detected && AUDIO_CONTAINER_TYPES.get(detected)) ?? detected;
+  const containerMime = detected && AUDIO_CONTAINER_TYPES.get(detected);
+
+  return containerMime && !(await hasVideoTrack(data))
+    ? containerMime
+    : detected;
 };
 
 export const audioContent = async (
@@ -327,7 +350,11 @@ export const audioContent = async (
 
     const { fileTypeFromBuffer } = await import("file-type");
     const detected = await fileTypeFromBuffer(rawData);
-    const mimeType = resolveAudioMimeType(detected?.mime, declaredMimeType);
+    const mimeType = await resolveAudioMimeType(
+      detected?.mime,
+      declaredMimeType,
+      rawData,
+    );
 
     if (!mimeType || !mimeType.startsWith("audio/")) {
       console.warn(

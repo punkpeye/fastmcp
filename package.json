@@ -74,6 +74,7 @@
     "fuse.js": "^7.1.0",
     "hono": "^4.13.19",
     "mcp-proxy": "^6.8.0",
+    "music-metadata": "^13.11.0",
     "strict-event-emitter-types": "^2.0.0",
     "uri-templates": "^0.2.0",
     "xsschema": "^0.4.3",
