@@ -572,3 +572,26 @@ test("does not mask non-timeout JSON parse errors as timeouts", async () => {
 
   fetchSpy.mockRestore();
 });
+
+test.each([
+  [1500.5, 1500],
+  [-5, 0],
+  [Number.NaN, 10000],
+])(
+  "normalizes discovery timeoutMs %s to %s before AbortSignal.timeout",
+  async (timeoutMs, expected) => {
+    const cache = new DiscoveryDocumentCache({ timeoutMs });
+    const testUrl = "https://auth.example.com/.well-known/openid-configuration";
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue({
+      json: async () => ({ issuer: "https://auth.example.com" }),
+      ok: true,
+    } as Response);
+
+    await cache.get(testUrl);
+
+    expect(timeoutSpy).toHaveBeenCalledWith(expected);
+    timeoutSpy.mockRestore();
+    fetchSpy.mockRestore();
+  },
+);

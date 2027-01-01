@@ -23,6 +23,7 @@ import type {
   UpstreamTokenSet,
 } from "./types.js";
 
+import { normalizeAbortTimeoutMs } from "../abortTimeout.js";
 import { OAuthProxyStateStore } from "./OAuthProxyStateStore.js";
 import {
   DEFAULT_ACCESS_TOKEN_TTL,
@@ -44,12 +45,6 @@ import {
   EncryptedTokenStorage,
   MemoryTokenStorage,
 } from "./utils/tokenStore.js";
-
-/**
- * The longest delay a Node.js timer accepts. Node fires a longer one after
- * 1 ms, and `AbortSignal.timeout` throws for `Infinity`.
- */
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /** The ports a URL leaves out, by scheme. */
 const DEFAULT_PORTS: Record<string, string | undefined> = {
@@ -1356,10 +1351,10 @@ export class OAuthProxy {
         headers,
         method: "POST",
         signal: AbortSignal.timeout(
-          Math.min(
+          normalizeAbortTimeoutMs(
             this.config.upstreamRequestTimeoutMs ??
               DEFAULT_UPSTREAM_REQUEST_TIMEOUT_MS,
-            MAX_TIMER_DELAY_MS,
+            DEFAULT_UPSTREAM_REQUEST_TIMEOUT_MS,
           ),
         ),
       });
