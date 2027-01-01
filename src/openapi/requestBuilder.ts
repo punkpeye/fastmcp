@@ -337,12 +337,19 @@ function assertNoSubstitutedDotSegments(
   route: HttpRoute,
   resolvedPath: string,
 ): void {
-  const templateSegments = new Set(route.path.split("/"));
+  // Strip any fixed query or fragment attached to the operation path before
+  // splitting segments: `new URL()` strips them too and still collapses a
+  // trailing `.` or `..` immediately before `?` or `#` (e.g.
+  // `/files/{file_id}#get_shared_link` with `file_id: ".."`). Compare
+  // position-by-position so a literal dot segment written by the spec author
+  // only permits that slot, not a dot segment substituted elsewhere.
+  const templateSegments = route.path.split(/[?#]/, 1)[0].split("/");
+  const resolvedSegments = resolvedPath.split(/[?#]/, 1)[0].split("/");
 
-  for (const segment of resolvedPath.split("/")) {
+  for (const [index, segment] of resolvedSegments.entries()) {
     if (
       (segment === "." || segment === "..") &&
-      !templateSegments.has(segment)
+      templateSegments[index] !== segment
     ) {
       throw new UserError(
         `${route.method.toUpperCase()} ${route.path}: path parameter values must not produce a "${segment}" path segment.`,
