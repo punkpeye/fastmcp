@@ -486,7 +486,7 @@ server.addTool({
 export default server;
 ```
 
-Resource templates work as they do in [`FastMCP`](#resource-templates), except that `EdgeFastMCP` has no argument completion:
+Resource templates work as they do in [`FastMCP`](#resource-templates):
 
 ```ts
 server.addResourceTemplate({
@@ -541,6 +541,32 @@ server.addResource({
 ```
 
 A prompt's or resource template's `load` receives the context after its arguments.
+
+##### Argument Auto-completion on Edge
+
+An argument of a prompt or resource template can suggest values while the user types. `complete` receives what was typed so far, and the context with the `arguments` that are already filled in. An `enum`, or one `complete` for the whole prompt or template as in `FastMCP`, is not supported:
+
+```ts
+server.addPrompt({
+  name: "onboarding",
+  description: "Write an onboarding plan",
+  arguments: [
+    { name: "country", required: true },
+    {
+      name: "city",
+      complete: async (value, { arguments: { country }, env }) => {
+        const cities = await env.OFFICES.get<string[]>(country, "json");
+
+        return {
+          values: (cities ?? []).filter((city) => city.startsWith(value)),
+        };
+      },
+    },
+  ],
+  load: async ({ city, country }) =>
+    `Plan the first week in ${city}, ${country}`,
+});
+```
 
 ##### Edge Runtime Differences
 
