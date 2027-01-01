@@ -189,4 +189,34 @@ describe("OAuthProxy - Upstream Request Timeout", () => {
     proxy.destroy();
     fetchSpy.mockRestore();
   });
+
+  it.each([
+    [1500.5, 1500],
+    [-5, 0],
+    [Number.NaN, 10000],
+  ])(
+    "normalizes upstreamRequestTimeoutMs %s to %s before AbortSignal.timeout",
+    async (upstreamRequestTimeoutMs, expected) => {
+      const proxy = new OAuthProxy({ ...baseConfig, upstreamRequestTimeoutMs });
+      const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+      const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
+        new Response(
+          JSON.stringify({ access_token: "t", token_type: "Bearer" }),
+          {
+            headers: { "Content-Type": "application/json" },
+            status: 200,
+          },
+        ),
+      );
+
+      try {
+        await (proxy as any).refreshUpstreamTokens("upstream-refresh-token");
+        expect(timeoutSpy).toHaveBeenCalledWith(expected);
+      } finally {
+        proxy.destroy();
+        timeoutSpy.mockRestore();
+        fetchSpy.mockRestore();
+      }
+    },
+  );
 });

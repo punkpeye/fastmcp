@@ -495,3 +495,58 @@ describe("audioContent MIME detection", () => {
     },
   );
 });
+
+describe("imageContent/audioContent invalid timeoutMs", () => {
+  beforeEach(() => {
+    mediaFetchMock.mockReset();
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      mediaFetchMock as unknown as typeof globalThis.fetch,
+    );
+    vi.spyOn(AbortSignal, "timeout");
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("imageContent floors a fractional timeoutMs instead of throwing", async () => {
+    mediaFetchMock.mockResolvedValue({
+      arrayBuffer: async () => new Uint8Array(PNG_BUFFER).buffer,
+      ok: true,
+    });
+
+    await expect(
+      imageContent({
+        timeoutMs: 1500.5,
+        url: "https://media.example.com/pixel.png",
+      }),
+    ).resolves.toMatchObject({ type: "image" });
+
+    expect(AbortSignal.timeout).toHaveBeenCalledWith(1500);
+  });
+
+  it("audioContent treats a negative timeoutMs as an immediate timeout", async () => {
+    mediaFetchMock.mockResolvedValue(new Response(new Uint8Array(WAV_BUFFER)));
+
+    await audioContent({
+      timeoutMs: -5,
+      url: "https://media.example.com/beep.wav",
+    });
+
+    expect(AbortSignal.timeout).toHaveBeenCalledWith(0);
+  });
+
+  it("imageContent uses the default timeout when timeoutMs is NaN", async () => {
+    mediaFetchMock.mockResolvedValue({
+      arrayBuffer: async () => new Uint8Array(PNG_BUFFER).buffer,
+      ok: true,
+    });
+
+    await imageContent({
+      timeoutMs: Number.NaN,
+      url: "https://media.example.com/pixel.png",
+    });
+
+    expect(AbortSignal.timeout).toHaveBeenCalledWith(30000);
+  });
+});

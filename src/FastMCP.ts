@@ -65,6 +65,7 @@ import type {
   OAuthSession,
 } from "./auth/providers/AuthProvider.js";
 
+import { normalizeAbortTimeoutMs } from "./abortTimeout.js";
 import { cancelResponseBody } from "./cancelResponseBody.js";
 import {
   objectRootSchema,
@@ -153,7 +154,9 @@ export const imageContent = async (
 
       try {
         const response = await fetch(input.url, {
-          signal: AbortSignal.timeout(Math.min(timeoutMs, MAX_TIMER_DELAY_MS)),
+          signal: AbortSignal.timeout(
+            normalizeAbortTimeoutMs(timeoutMs, MEDIA_FETCH_TIMEOUT_MS),
+          ),
         });
 
         if (!response.ok) {
@@ -278,7 +281,9 @@ export const audioContent = async (
 
       try {
         const response = await fetch(input.url, {
-          signal: AbortSignal.timeout(Math.min(timeoutMs, MAX_TIMER_DELAY_MS)),
+          signal: AbortSignal.timeout(
+            normalizeAbortTimeoutMs(timeoutMs, MEDIA_FETCH_TIMEOUT_MS),
+          ),
         });
 
         if (!response.ok) {
