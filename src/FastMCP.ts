@@ -1656,6 +1656,13 @@ export class FastMCPSession<
    */
   #relatedRequestIds = new AsyncLocalStorage<RequestId>();
 
+  /**
+   * Abort signal of the tool call, resource read, or prompt load that is
+   * running, so a sampling request started from that handler is withdrawn
+   * when the call is cancelled or times out.
+   */
+  #relatedRequestSignals = new AsyncLocalStorage<AbortSignal>();
+
   #resources: Map<string, Resource<T>> = new Map();
 
   #resourceTemplates: Map<string, ResourceTemplate<T>> = new Map();
@@ -1949,10 +1956,48 @@ export class FastMCPSession<
     message: z.infer<typeof CreateMessageRequestSchema>["params"],
     options?: RequestOptions,
   ): Promise<SamplingResponse> {
-    return this.#server.createMessage(
-      message,
-      this.#withRelatedRequestId(options),
+    const routed = this.#withRelatedRequestId(options);
+    const callSignal = this.#relatedRequestSignals.getStore();
+
+    // Outside a handler there is no call to follow. A signal the caller
+    // passed in `options` is left as it is.
+    if (!callSignal) {
+      return this.#server.createMessage(message, routed);
+    }
+
+    const source = AbortSignal.any(
+      [callSignal, routed?.signal].filter(
+        (signal): signal is AbortSignal => signal !== undefined,
+      ),
     );
+    const samplingAbort = new AbortController();
+    // Closing the session rejects the sampling request with "Connection closed",
+    // and leaves no client to send a cancellation to. The SDK aborts the
+    // request before it reports the close, so look once it has.
+    const forwardAbort = () =>
+      queueMicrotask(() => {
+        if (!this.#abortController.signal.aborted) {
+          samplingAbort.abort(source.reason);
+        }
+      });
+
+    if (source.aborted) {
+      samplingAbort.abort(source.reason);
+    } else {
+      source.addEventListener("abort", forwardAbort, { once: true });
+    }
+
+    try {
+      // The SDK keeps listening to a signal after the request is answered, and
+      // would send a cancellation for a sampling request that is already done.
+      // This signal is detached once the request settles.
+      return await this.#server.createMessage(message, {
+        ...routed,
+        signal: samplingAbort.signal,
+      });
+    } finally {
+      source.removeEventListener("abort", forwardAbort);
+    }
   }
 
   resourcesListChanged(resources: Resource<T>[]) {
@@ -2382,6 +2427,20 @@ export class FastMCPSession<
         return;
       }
     }
+  }
+
+  /**
+   * Runs a tool, prompt, or resource handler with the request id and abort
+   * signal that `requestSampling()` reads.
+   */
+  #runRelatedRequest<R>(
+    requestId: RequestId,
+    signal: AbortSignal | undefined,
+    run: () => R,
+  ): R {
+    return this.#relatedRequestIds.run(requestId, () =>
+      signal ? this.#relatedRequestSignals.run(signal, run) : run(),
+    );
   }
 
   /**
@@ -3009,17 +3068,20 @@ export class FastMCPSession<
         let result: Awaited<ReturnType<Prompt<T>["load"]>>;
 
         try {
-          result = await this.#relatedRequestIds.run(extra.requestId, () =>
-            prompt.load(
-              args ?? {},
-              this.#auth,
-              this.#createLoadContext(
-                request.params?._meta,
-                extra.sendNotification,
-                extra.requestId,
-                extra.signal,
+          result = await this.#runRelatedRequest(
+            extra.requestId,
+            extra.signal,
+            () =>
+              prompt.load(
+                args ?? {},
+                this.#auth,
+                this.#createLoadContext(
+                  request.params?._meta,
+                  extra.sendNotification,
+                  extra.requestId,
+                  extra.signal,
+                ),
               ),
-            ),
           );
         } catch (error) {
           if (error instanceof McpError) {
@@ -3111,8 +3173,9 @@ export class FastMCPSession<
               let result: ResourceResult | ResourceResult[];
 
               try {
-                result = await this.#relatedRequestIds.run(
+                result = await this.#runRelatedRequest(
                   extra.requestId,
+                  extra.signal,
                   () =>
                     resourceTemplate.load(
                       match,
@@ -3178,8 +3241,9 @@ export class FastMCPSession<
           let maybeArrayResult: Awaited<ReturnType<Resource<T>["load"]>>;
 
           try {
-            maybeArrayResult = await this.#relatedRequestIds.run(
+            maybeArrayResult = await this.#runRelatedRequest(
               extra.requestId,
+              extra.signal,
               () =>
                 resource.load(
                   this.#auth,
@@ -3603,7 +3667,7 @@ export class FastMCPSession<
           }
 
           const executeToolPromise = Promise.resolve(
-            this.#relatedRequestIds.run(extra.requestId, () =>
+            this.#runRelatedRequest(extra.requestId, signal, () =>
               tool.execute(args, {
                 client: {
                   version: this.#server.getClientVersion(),
