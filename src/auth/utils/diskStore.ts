@@ -5,6 +5,7 @@
 
 import { createHash, randomUUID } from "crypto";
 import {
+  link,
   mkdir,
   readdir,
   readFile,
@@ -64,6 +65,14 @@ interface StorageEntry {
   expiresAt: number;
   value: unknown;
 }
+
+/**
+ * The error for an entry that exists but cannot be accessed right now. Reported
+ * as missing, it would tell a client that its token is no longer valid. Clients
+ * can see the message, so it names neither the key nor the path.
+ */
+const unavailable = (cause: unknown) =>
+  new Error("Token storage is temporarily unavailable", { cause });
 
 /**
  * Disk-based token storage with TTL support
@@ -181,26 +190,34 @@ export class DiskStore implements TokenStorage {
   }
 
   /**
-   * Retrieve a value
+   * Retrieve a value. Rejects if the entry exists but cannot be read.
    */
   async get(key: string): Promise<null | unknown> {
     for (const filePath of this.getFilePaths(key)) {
+      let content: string;
+
       try {
-        const content = await readFile(filePath, "utf-8");
-        const entry: StorageEntry = JSON.parse(content);
-
-        // Check if expired
-        if (entry.expiresAt <= Date.now()) {
-          await rm(filePath);
-          return null;
-        }
-
-        return entry.value;
+        content = await this.retryWhileInUse(() => readFile(filePath, "utf-8"));
       } catch (error) {
         // File doesn't exist: try the next candidate path
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           continue;
         }
+        console.error(`Failed to read key ${key}:`, error);
+        throw unavailable(error);
+      }
+
+      try {
+        const entry: StorageEntry = JSON.parse(content);
+
+        // Check if expired
+        if (entry.expiresAt <= Date.now()) {
+          await rm(filePath, { force: true });
+          return null;
+        }
+
+        return entry.value;
+      } catch (error) {
         // File is corrupted
         console.error(`Failed to read key ${key}:`, error);
         return null;
@@ -244,7 +261,7 @@ export class DiskStore implements TokenStorage {
         encoding: "utf-8",
         mode: 0o600,
       });
-      await this.renameWithRetry(tempPath, filePath);
+      await this.retryWhileInUse(() => rename(tempPath, filePath));
     } catch (error) {
       await rm(tempPath, { force: true });
       console.error(`Failed to save key ${key}:`, error);
@@ -288,6 +305,8 @@ export class DiskStore implements TokenStorage {
    * only one caller renames it. The entry is read from its new name, so a
    * save() that lands in the meantime stays for the next take() instead of
    * being deleted with this one.
+   *
+   * Rejects, and keeps the entry, if it exists but cannot be claimed or read.
    */
   async take(key: string): Promise<null | unknown> {
     for (const filePath of this.getFilePaths(key)) {
@@ -296,18 +315,19 @@ export class DiskStore implements TokenStorage {
       try {
         // Don't create a claim for a key that has no entry
         await stat(filePath);
-        await mkdir(claimPath, { mode: 0o700 });
+        await this.retryWhileInUse(() => mkdir(claimPath, { mode: 0o700 }));
       } catch (error) {
         const { code } = error as NodeJS.ErrnoException;
 
         if (code === "ENOENT") {
           continue;
         }
-        // EEXIST: another caller is taking the value
-        if (code !== "EEXIST") {
-          console.error(`Failed to take key ${key}:`, error);
+        // Another caller is taking the value
+        if (code === "EEXIST") {
+          return null;
         }
-        return null;
+        console.error(`Failed to take key ${key}:`, error);
+        throw unavailable(error);
       }
 
       // Keep the extension, so that cleanup() reaps the entry once it expires
@@ -315,29 +335,43 @@ export class DiskStore implements TokenStorage {
       const takenPath = `${filePath}.${randomUUID()}.taken${this.fileExtension}`;
 
       try {
-        await rename(filePath, takenPath);
+        await this.retryWhileInUse(() => rename(filePath, takenPath));
       } catch (error) {
         // Taken or deleted by another caller before this one claimed it
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           continue;
         }
         console.error(`Failed to take key ${key}:`, error);
-        return null;
+        throw unavailable(error);
       } finally {
         // cleanup() removes a claim that cannot be deleted now
         await rmdir(claimPath).catch(() => {});
       }
 
+      let content: string;
+
       try {
-        const content = await readFile(takenPath, "utf-8");
+        content = await this.retryWhileInUse(() =>
+          readFile(takenPath, "utf-8"),
+        );
+      } catch (error) {
+        console.error(`Failed to read key ${key}:`, error);
+        await this.putBack(takenPath, filePath);
+        throw unavailable(error);
+      } finally {
+        // No other caller looks for the entry under this name, so the value
+        // can be returned even if the file cannot be deleted now.
+        await rm(takenPath, { force: true }).catch(() => {});
+      }
+
+      try {
         const entry: StorageEntry = JSON.parse(content);
 
         return entry.expiresAt <= Date.now() ? null : entry.value;
       } catch (error) {
+        // File is corrupted
         console.error(`Failed to read key ${key}:`, error);
         return null;
-      } finally {
-        await rm(takenPath, { force: true });
       }
     }
 
@@ -418,6 +452,25 @@ export class DiskStore implements TokenStorage {
   }
 
   /**
+   * Put an entry back that take() has moved but cannot read. If a save() has
+   * stored a newer entry in the meantime, link() fails and that one stays.
+   * rename() would replace it, so it is only used where link() does not work,
+   * as on filesystems without hard links.
+   */
+  private async putBack(takenPath: string, filePath: string): Promise<void> {
+    try {
+      await link(takenPath, filePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+        return;
+      }
+      await rename(takenPath, filePath).catch((error) => {
+        console.error(`Failed to put back file ${filePath}:`, error);
+      });
+    }
+  }
+
+  /**
    * Delete a claim unless a take() may still be using it.
    */
   private async removeStaleClaim(claimPath: string): Promise<void> {
@@ -433,18 +486,15 @@ export class DiskStore implements TokenStorage {
   }
 
   /**
-   * Windows can temporarily deny replacing a file that is being read. Retry
-   * the atomic rename, never deleting the previous entry to make room. Five
-   * retries wait 310 ms in total; persistent and unrelated errors still fail.
+   * Windows can temporarily refuse to read, move or replace a file that another
+   * program has open. Retry the operation, never deleting the previous entry to
+   * make room. Five retries wait 310 ms in total; persistent and unrelated
+   * errors still fail.
    */
-  private async renameWithRetry(
-    source: string,
-    destination: string,
-  ): Promise<void> {
+  private async retryWhileInUse<T>(operation: () => Promise<T>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       try {
-        await rename(source, destination);
-        return;
+        return await operation();
       } catch (error) {
         const code = (error as NodeJS.ErrnoException | undefined)?.code;
         if (
