@@ -52,6 +52,14 @@ export const DATA_KEYS = new Set([
  * a model filling in arguments, and the collision has never been observed
  * on that path — Box's input schemas compile fine on `main` today.
  */
+const SAME_OBJECT_SUBSCHEMA_KEYS = new Set([
+  "allOf",
+  "anyOf",
+  "else",
+  "oneOf",
+  "then",
+]);
+
 const STRIP_KEYS = new Set(["example", "examples"]);
 
 export interface FlatSchemaResult {
@@ -1294,11 +1302,62 @@ function normalizeNullable(
  * property inside an `allOf` branch or a `$ref`. Build new nodes rather than
  * editing shared definitions, which serve both input and output schemas.
  */
+function omitDependentRequiredEntries(
+  entriesMap: Record<string, unknown>,
+  scopes: OpenApiSchema[],
+  annotation: "readOnly" | "writeOnly",
+  sharedDefs?: Record<string, OpenApiSchema>,
+): Record<string, unknown> | undefined {
+  const entries = Object.entries(entriesMap);
+  const kept: [string, unknown][] = [];
+
+  for (const [trigger, dependent] of entries) {
+    if (Array.isArray(dependent)) {
+      const remaining = dependent.filter(
+        (name) =>
+          typeof name !== "string" ||
+          !scopes.some((scope) =>
+            requiredNameHasAnnotation(scope, name, annotation, sharedDefs),
+          ),
+      );
+
+      if (remaining.length > 0 || dependent.length === 0) {
+        kept.push([trigger, remaining]);
+      }
+
+      continue;
+    }
+
+    if (dependent !== null && typeof dependent === "object") {
+      kept.push([
+        trigger,
+        omitRequiredByAnnotation(
+          dependent,
+          "schema",
+          annotation,
+          sharedDefs,
+          scopes,
+        ),
+      ]);
+      continue;
+    }
+
+    kept.push([trigger, dependent]);
+  }
+
+  if (kept.length === 0 && entries.length > 0) {
+    return undefined;
+  }
+
+  return Object.fromEntries(kept);
+}
+
 function omitRequiredByAnnotation(
   value: unknown,
   mode: WalkMode,
   annotation: "readOnly" | "writeOnly",
   sharedDefs?: Record<string, OpenApiSchema>,
+  enclosing: OpenApiSchema[] = [],
 ): unknown {
   if (mode === "data" || !value || typeof value !== "object") {
     return value;
@@ -1306,43 +1365,91 @@ function omitRequiredByAnnotation(
 
   if (Array.isArray(value)) {
     return value.map((item) =>
-      omitRequiredByAnnotation(item, "schema", annotation, sharedDefs),
+      omitRequiredByAnnotation(
+        item,
+        "schema",
+        annotation,
+        sharedDefs,
+        enclosing,
+      ),
     );
   }
 
-  const node = Object.fromEntries(
-    Object.entries(value as Record<string, unknown>).map(([key, child]) => [
+  const scopes =
+    mode === "schema" ? [value as OpenApiSchema, ...enclosing] : enclosing;
+  const entries: [string, unknown][] = [];
+
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (mode === "schemaMap") {
+      entries.push([
+        key,
+        omitRequiredByAnnotation(
+          child,
+          "schema",
+          annotation,
+          sharedDefs,
+          enclosing,
+        ),
+      ]);
+      continue;
+    }
+
+    if (
+      mode === "schema" &&
+      (key === "dependencies" || key === "dependentRequired") &&
+      child !== null &&
+      typeof child === "object" &&
+      !Array.isArray(child)
+    ) {
+      const filtered = omitDependentRequiredEntries(
+        child as Record<string, unknown>,
+        scopes,
+        annotation,
+        sharedDefs,
+      );
+
+      if (filtered !== undefined) {
+        entries.push([key, filtered]);
+      }
+
+      continue;
+    }
+
+    if (mode === "schema" && key === "required" && Array.isArray(child)) {
+      const remaining = child.filter(
+        (name) =>
+          typeof name !== "string" ||
+          !scopes.some((scope) =>
+            requiredNameHasAnnotation(scope, name, annotation, sharedDefs),
+          ),
+      );
+
+      if (remaining.length > 0) {
+        entries.push([key, remaining]);
+      }
+
+      continue;
+    }
+
+    const nextEnclosing =
+      mode === "schema" &&
+      (key === "dependentSchemas" || SAME_OBJECT_SUBSCHEMA_KEYS.has(key))
+        ? scopes
+        : [];
+
+    entries.push([
       key,
       omitRequiredByAnnotation(
         child,
-        mode === "schemaMap" ? "schema" : childMode(key),
+        childMode(key),
         annotation,
         sharedDefs,
+        nextEnclosing,
       ),
-    ]),
-  );
-  const { required } = node;
-
-  if (mode === "schema" && Array.isArray(required)) {
-    const remaining = required.filter(
-      (name) =>
-        typeof name !== "string" ||
-        !requiredNameHasAnnotation(
-          node as OpenApiSchema,
-          name,
-          annotation,
-          sharedDefs,
-        ),
-    );
-
-    if (remaining.length > 0) {
-      node.required = remaining;
-    } else {
-      delete node.required;
-    }
+    ]);
   }
 
-  return node;
+  return Object.fromEntries(entries);
 }
 
 /**
