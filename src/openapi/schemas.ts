@@ -36,6 +36,14 @@ export const DATA_KEYS = new Set([
 ]);
 
 /**
+ * Keywords whose subschemas apply to the same instance as the schema holding
+ * them, so a `required` list inside one can name a property of that schema.
+ * Not `oneOf`: a branch left requiring nothing matches every instance, so an
+ * instance that another branch matches would then match two and fail.
+ */
+const SAME_OBJECT_SUBSCHEMA_KEYS = new Set(["allOf", "anyOf", "else", "then"]);
+
+/**
  * Keys whose values are dropped entirely — not just left unwalked as
  * `DATA_KEYS` are — when building a schema that gets handed to AJV. Real
  * specs (Box) embed full, realistic sample objects under `example`, which
@@ -52,14 +60,6 @@ export const DATA_KEYS = new Set([
  * a model filling in arguments, and the collision has never been observed
  * on that path — Box's input schemas compile fine on `main` today.
  */
-const SAME_OBJECT_SUBSCHEMA_KEYS = new Set([
-  "allOf",
-  "anyOf",
-  "else",
-  "oneOf",
-  "then",
-]);
-
 const STRIP_KEYS = new Set(["example", "examples"]);
 
 export interface FlatSchemaResult {
@@ -1295,12 +1295,10 @@ function normalizeNullable(
 }
 
 /**
- * OpenAPI's required read-only properties apply only to responses; required
- * write-only properties apply only to requests. Drop the matching annotation's
- * names from required lists in the opposite direction. The `required` entry
- * and the property may sit on different nodes: the list on the schema, the
- * property inside an `allOf` branch or a `$ref`. Build new nodes rather than
- * editing shared definitions, which serve both input and output schemas.
+ * `dependentRequired`, or draft-07 `dependencies`, without the names that
+ * `omitRequiredByAnnotation` drops from `required`. An entry left with no
+ * names is dropped, and so is the keyword once no entry is left. A schema in
+ * `dependencies` is walked with the properties of the object in scope.
  */
 function omitDependentRequiredEntries(
   entriesMap: Record<string, unknown>,
@@ -1352,6 +1350,14 @@ function omitDependentRequiredEntries(
   return Object.fromEntries(kept);
 }
 
+/**
+ * OpenAPI's required read-only properties apply only to responses; required
+ * write-only properties apply only to requests. Drop the matching annotation's
+ * names from required lists in the opposite direction. The `required` entry
+ * and the property may sit on different nodes: the list on the schema, the
+ * property inside an `allOf` branch or a `$ref`. Build new nodes rather than
+ * editing shared definitions, which serve both input and output schemas.
+ */
 function omitRequiredByAnnotation(
   value: unknown,
   mode: WalkMode,

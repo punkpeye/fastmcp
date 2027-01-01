@@ -299,4 +299,75 @@ describe("readOnly and writeOnly in dependent and conditional required lists", (
     const outputSchema = buildOutputSchema(route, sharedDefs);
     expect(outputSchema?.dependentRequired).toBeUndefined();
   });
+
+  it("keeps the required lists of oneOf branches, which tell the branches apart", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({ token: "tok-1" }),
+    );
+    const server = await fromOpenAPI({
+      fetch: fetchImpl,
+      spec: {
+        info: { title: "Users", version: "1.0.0" },
+        openapi: "3.1.0",
+        paths: {
+          "/users": {
+            post: {
+              operationId: "createUser",
+              requestBody: {
+                content: {
+                  "application/json": {
+                    schema: {
+                      oneOf: [{ required: ["id"] }, { required: ["email"] }],
+                      properties: {
+                        email: { type: "string" },
+                        id: { readOnly: true, type: "string" },
+                      },
+                      type: "object",
+                    },
+                  },
+                },
+                required: true,
+              },
+              responses: {
+                200: {
+                  content: {
+                    "application/json": {
+                      schema: {
+                        oneOf: [
+                          { required: ["password"] },
+                          { required: ["token"] },
+                        ],
+                        properties: {
+                          password: { type: "string", writeOnly: true },
+                          token: { type: "string" },
+                        },
+                        type: "object",
+                      },
+                    },
+                  },
+                  description: "OK",
+                },
+              },
+            },
+          },
+        },
+        servers: [{ url: "https://api.example.com" }],
+      },
+    });
+    const client = await connect(server);
+
+    try {
+      // A branch without its required list would match any body and any
+      // response, so these would match both branches.
+      const created = await client.callTool({
+        arguments: { body: { email: "alice@example.com" } },
+        name: "createUser",
+      });
+      expect(created.isError, JSON.stringify(created.content)).toBeFalsy();
+      expect(created.structuredContent).toEqual({ token: "tok-1" });
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  });
 });
