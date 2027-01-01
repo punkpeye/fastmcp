@@ -41,6 +41,34 @@ const connectInMemory = async (server: FastMCP) => {
 };
 
 describe("FastMCP in-memory transport", () => {
+  it("completes an enum value by text that comes late in it", async () => {
+    const button = "src/components/dashboard/widgets/Button.tsx";
+    const server = new FastMCP({ name: "Test", version: "1.0.0" });
+    server.addPrompt({
+      arguments: [
+        { enum: [button, "docs/Button.md", "src/index.ts"], name: "file" },
+      ],
+      load: async () => "Review the file",
+      name: "review",
+    });
+    const { client, session } = await connectInMemory(server);
+    const complete = async (value: string) => {
+      const { completion } = await client.complete({
+        argument: { name: "file", value },
+        ref: { name: "review", type: "ref/prompt" },
+      });
+      return completion.values;
+    };
+    try {
+      expect(await complete("Button.tsx")).toEqual([button]);
+      // An earlier match still comes first.
+      expect(await complete("Button")).toEqual(["docs/Button.md", button]);
+    } finally {
+      await client.close();
+      await session.close();
+    }
+  });
+
   it("preserves metadata returned by a prompt loader", async () => {
     const server = new FastMCP({ name: "Test", version: "1.0.0" });
     server.addPrompt({

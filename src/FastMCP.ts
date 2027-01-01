@@ -2821,6 +2821,10 @@ export class FastMCPSession<
       if (argument.enum) {
         enums[argument.name] = argument.enum;
         fuseInstances[argument.name] = new Fuse(argument.enum, {
+          // How far into a value a match may start: `threshold * distance`
+          // characters. The default of 100 drops even an exact match after
+          // character 30, such as the file name at the end of a path.
+          distance: 1000,
           includeScore: true,
           threshold: 0.3, // More flexible matching!
         });
