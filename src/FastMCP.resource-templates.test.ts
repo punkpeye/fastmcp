@@ -199,6 +199,44 @@ describe("resource template matching", () => {
     }
   });
 
+  it("reads a fragment expression when the optional query is omitted", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    const load = vi.fn(
+      async ({ f, id, q }: { f?: string; id: string; q?: string }) => ({
+        text: `${id}|${q ?? ""}|${f ?? ""}`,
+      }),
+    );
+    server.addResourceTemplate({
+      arguments: [{ name: "id", required: true }, { name: "q" }, { name: "f" }],
+      load,
+      mimeType: "text/plain",
+      name: "Docs",
+      uriTemplate: "docs://{id}{?q}{#f}",
+    });
+    const client = await connect(server);
+    try {
+      const omitted = await client.readResource({ uri: "docs://x#frag" });
+      expect(omitted.contents[0]).toMatchObject({ text: "x||frag" });
+      expect(load).toHaveBeenLastCalledWith(
+        { f: "frag", id: "x" },
+        undefined,
+        expect.anything(),
+      );
+
+      await expect(server.embedded("docs://x#frag")).resolves.toMatchObject({
+        text: "x||frag",
+      });
+
+      const withQuery = await client.readResource({
+        uri: "docs://x?q=1#frag",
+      });
+      expect(withQuery.contents[0]).toMatchObject({ text: "x|1|frag" });
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  });
+
   it("still matches a query expression given parameters it doesn't declare", async () => {
     const server = new FastMCP({ name: "T", version: "1.0.0" });
     const load = vi.fn(async ({ id }: { id: string }) => ({
