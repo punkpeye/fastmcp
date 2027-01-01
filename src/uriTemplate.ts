@@ -163,13 +163,35 @@ export function matchUriTemplate(
 
   try {
     match = template.fromUri(uri);
-    if (!match && uri.includes("#") && !uri.split("#", 1)[0].includes("?")) {
-      const withoutQuery = template.template.replace(
-        /\{\?[^{}]+\}(#[^{}]*)$/,
-        "$1",
+    // `uri-templates` looks for `?` before a fragment. When the URI has a
+    // fragment and no query, `{id}` in `docs://{id}{?q}{#f}` therefore takes
+    // `x#frag` and `{#f}` is left empty. A literal `#public` fails the match
+    // instead, which is the case the retry already covered. Retry without the
+    // optional query expression in both cases. `{#a,b}` read from `#frag`
+    // leaves `b` out, so only a match with none of the fragment's variables
+    // has lost the fragment.
+    if (uri.includes("#") && !uri.split("#", 1)[0].includes("?")) {
+      const fragmentNames = [
+        ...template.template.matchAll(/\{#([^{}]+)\}/g),
+      ].flatMap(
+        (expression) => parseURITemplate(`{#${expression[1]}}`).varNames,
       );
-      if (withoutQuery !== template.template) {
-        match = parseURITemplate(withoutQuery).fromUri(uri);
+      const currentMatch = match;
+      const swallowedFragment =
+        currentMatch !== undefined &&
+        fragmentNames.length > 0 &&
+        fragmentNames.every((name) => !Object.hasOwn(currentMatch, name));
+
+      if (!match || swallowedFragment) {
+        const withoutQuery = template.template.replace(
+          /\{[?&][^{}]+\}((?:\{#[^{}]+\}|#[^{}]*))$/,
+          "$1",
+        );
+        if (withoutQuery !== template.template) {
+          match = parseURITemplate(withoutQuery).fromUri(uri);
+        } else if (swallowedFragment) {
+          match = undefined;
+        }
       }
     }
   } catch (error) {
