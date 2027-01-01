@@ -27,6 +27,7 @@ import type { JsonSchema } from "xsschema";
 
 import {
   AudioContentSchema,
+  CompleteRequestParamsSchema,
   EmbeddedResourceSchema,
   ErrorCode,
   Icon,
@@ -47,6 +48,11 @@ import parseURITemplate from "uri-templates";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 
+import {
+  capCompletionValues,
+  type Completion,
+  CompletionZodSchema,
+} from "../completion.js";
 import {
   objectRootSchema,
   strictInputSchema,
@@ -73,6 +79,39 @@ export type {
   EventStore,
   WebStreamableHTTPServerTransportOptions,
 } from "./WebStreamableHTTPServerTransport.js";
+
+/**
+ * An argument of a prompt or resource template
+ */
+export interface EdgeArgument<
+  TEnv = unknown,
+  TSession extends EdgeSessionAuth = EdgeSessionAuth,
+> {
+  /**
+   * Suggests values while the user types. Receives what was typed so far, and
+   * the context with the `arguments` that are already filled in.
+   */
+  complete?: (
+    value: string,
+    context: EdgeCompletionContext<TEnv, TSession>,
+  ) => Promise<Completion>;
+  description?: string;
+  name: string;
+  required?: boolean;
+}
+
+/**
+ * The context of `complete`
+ */
+export interface EdgeCompletionContext<
+  TEnv = unknown,
+  TSession extends EdgeSessionAuth = EdgeSessionAuth,
+> extends EdgeContext<TEnv, TSession> {
+  /**
+   * The values of the other arguments, as far as the client sent them
+   */
+  arguments: Record<string, string>;
+}
 
 /**
  * What the runtime passed along with the request, given to `execute` of a tool
@@ -185,7 +224,7 @@ export interface EdgePrompt<
   TEnv = unknown,
   TSession extends EdgeSessionAuth = EdgeSessionAuth,
 > {
-  arguments?: Array<{ description?: string; name: string; required?: boolean }>;
+  arguments?: EdgeArgument<TEnv, TSession>[];
   description?: string;
   load: (
     args: Record<string, string>,
@@ -225,7 +264,7 @@ export interface EdgeResourceTemplate<
   TEnv = unknown,
   TSession extends EdgeSessionAuth = EdgeSessionAuth,
 > {
-  arguments?: Array<{ description?: string; name: string; required?: boolean }>;
+  arguments?: EdgeArgument<TEnv, TSession>[];
   description?: string;
   /**
    * Receives the values that the requested URI has for the template's
@@ -669,6 +708,68 @@ export class EdgeFastMCP<
   }
 
   /**
+   * Handle completion/complete request
+   */
+  async #handleComplete(
+    id: number | string,
+    params: Record<string, unknown> | undefined,
+    context: EdgeContext<TEnv, TSession>,
+  ): Promise<JSONRPCMessage> {
+    const request = CompleteRequestParamsSchema.safeParse(params);
+    if (!request.success) {
+      return this.#rpcError(
+        id,
+        ErrorCode.InvalidParams,
+        "Completion requires a ref and an argument with a name and a string value",
+      );
+    }
+
+    const { argument, context: given, ref } = request.data;
+    const item =
+      ref.type === "ref/prompt"
+        ? this.#prompts.find((p) => p.name === ref.name)
+        : this.#resourceTemplates.find((t) => t.uriTemplate === ref.uri);
+    if (!item) {
+      return this.#rpcError(
+        id,
+        ErrorCode.InvalidParams,
+        ref.type === "ref/prompt"
+          ? `Prompt not found: ${ref.name}`
+          : `Resource template not found: ${ref.uri}`,
+      );
+    }
+
+    const complete = item.arguments?.find(
+      (a) => a.name === argument.name,
+    )?.complete;
+
+    try {
+      const completion = complete
+        ? capCompletionValues(
+            CompletionZodSchema.parse(
+              await complete(argument.value, {
+                ...context,
+                arguments: given?.arguments ?? {},
+              }),
+            ),
+          )
+        : { values: [] };
+
+      return { id, jsonrpc: "2.0", result: { completion } } as JSONRPCMessage;
+    } catch (error) {
+      if (error instanceof McpError) {
+        return this.#rpcError(id, error.code, error.message, error.data);
+      }
+
+      return this.#rpcError(
+        id,
+        ErrorCode.InternalError,
+        `Completion failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  /**
    * Handle initialize request
    */
   #handleInitialize(
@@ -690,6 +791,11 @@ export class EdgeFastMCP<
       jsonrpc: "2.0",
       result: {
         capabilities: {
+          completions: [...this.#prompts, ...this.#resourceTemplates].some(
+            (item) => item.arguments?.some((argument) => argument.complete),
+          )
+            ? {}
+            : undefined,
           prompts: this.#prompts.length > 0 ? {} : undefined,
           resources:
             this.#resources.length > 0 || this.#resourceTemplates.length > 0
@@ -1028,6 +1134,9 @@ export class EdgeFastMCP<
 
     try {
       switch (method) {
+        case "completion/complete":
+          return this.#handleComplete(id, params, context);
+
         case "initialize":
           return this.#handleInitialize(id, params);
 
