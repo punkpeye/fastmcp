@@ -529,14 +529,37 @@ function strictSchemaNode(
     !keepsUnevaluatedProperties &&
     (!preserve || additionalProperties === undefined);
 
+  // JSON Schema can require a key without listing it in properties. Closing
+  // the object would forbid that key. Keep a typed additionalProperties in
+  // place so it applies only where no property or pattern matches.
+  const missing =
+    closesNode && Array.isArray(schema.required)
+      ? schema.required.filter((key) => !Object.hasOwn(properties ?? {}, key))
+      : [];
+  const keepCatchall =
+    missing.length > 0 && isSchemaRecord(additionalProperties);
   const next: Record<string, unknown> = {
     ...schema,
-    ...(closesNode ? { additionalProperties: false } : {}),
+    ...(closesNode && !keepCatchall ? { additionalProperties: false } : {}),
   };
 
-  if (properties) {
+  // Only add unconstrained keys the original schema allowed.
+  let fields = properties;
+  if (
+    missing.length > 0 &&
+    (additionalProperties === true ||
+      (additionalProperties === undefined &&
+        next.unevaluatedProperties !== false))
+  ) {
+    fields = {
+      ...properties,
+      ...Object.fromEntries(missing.map((key) => [key, {}])),
+    };
+  }
+
+  if (fields) {
     next.properties = Object.fromEntries(
-      Object.entries(properties).map(([key, value]) => [
+      Object.entries(fields).map(([key, value]) => [
         key,
         isSchemaRecord(value) ? strictSchemaNode(value, true, false) : value,
       ]),

@@ -842,6 +842,29 @@ describe("EdgeFastMCP", () => {
     expect(body.result.tools[0].inputSchema).toEqual({ type: "object" });
   });
 
+  it("lists and calls a tool with a required key and no properties map", async () => {
+    const server = new EdgeFastMCP({ name: "Inputs", version: "1.0.0" });
+    server.addTool({
+      description: "Send an event",
+      execute: async (args) => JSON.stringify(args),
+      name: "send",
+      parameters: jsonSchemaAdapter({ required: ["payload"], type: "object" }),
+    });
+
+    const { tools } = await postResult(server, "tools/list");
+    const validate = new Ajv({ strict: false }).compile(tools[0].inputSchema);
+    const args = { payload: [1, 2] };
+    expect(validate(args)).toBe(true);
+    expect(validate({})).toBe(false);
+    expect(validate({ ...args, extra: true })).toBe(false);
+
+    expect(
+      await postResult(server, "tools/call", { arguments: args, name: "send" }),
+    ).toEqual({
+      content: [{ text: JSON.stringify(args), type: "text" }],
+    });
+  });
+
   it("lists a tool without parameters as taking none, as FastMCP does", async () => {
     const server = new EdgeFastMCP({ name: "TestServer", version: "1.0.0" });
     server.addTool({
