@@ -68,9 +68,9 @@ describe("OAuthProxy client registration with null metadata", () => {
   });
 
   it("leaves the fields out of the response", async () => {
-    const response = await createProxy(
-      new MemoryTokenStorage(),
-    ).registerClient(REGISTRATION);
+    const response = await createProxy(new MemoryTokenStorage()).registerClient(
+      REGISTRATION,
+    );
     const body: unknown = JSON.parse(JSON.stringify(response));
 
     expect(Object.values(body as object)).not.toContain(null);
