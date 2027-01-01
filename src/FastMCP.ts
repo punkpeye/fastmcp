@@ -1658,8 +1658,8 @@ export class FastMCPSession<
 
   /**
    * Abort signal of the tool call, resource read, or prompt load that is
-   * running, so a sampling request started from that handler is withdrawn
-   * when the call is cancelled or times out.
+   * running, so a sampling or elicitation request started from that handler
+   * is withdrawn when the call is cancelled or times out.
    */
   #relatedRequestSignals = new AsyncLocalStorage<AbortSignal>();
 
@@ -1946,10 +1946,48 @@ export class FastMCPSession<
     params: ElicitRequestFormParams | ElicitRequestURLParams,
     options?: RequestOptions,
   ): Promise<ElicitResult> {
-    return this.#server.elicitInput(
-      params,
-      this.#withRelatedRequestId(options),
+    const routed = this.#withRelatedRequestId(options);
+    const callSignal = this.#relatedRequestSignals.getStore();
+
+    // Outside a handler there is no call to follow. A signal the caller
+    // passed in `options` is left as it is.
+    if (!callSignal) {
+      return this.#server.elicitInput(params, routed);
+    }
+
+    const source = AbortSignal.any(
+      [callSignal, routed?.signal].filter(
+        (signal): signal is AbortSignal => signal !== undefined,
+      ),
     );
+    const elicitAbort = new AbortController();
+    // Closing the session rejects the elicitation with "Connection closed",
+    // and leaves no client to send a cancellation to. The SDK aborts the
+    // request before it reports the close, so look once it has.
+    const forwardAbort = () =>
+      queueMicrotask(() => {
+        if (!this.#abortController.signal.aborted) {
+          elicitAbort.abort(source.reason);
+        }
+      });
+
+    if (source.aborted) {
+      elicitAbort.abort(source.reason);
+    } else {
+      source.addEventListener("abort", forwardAbort, { once: true });
+    }
+
+    try {
+      // The SDK keeps listening to a signal after the request is answered, and
+      // would send a cancellation for an elicitation that is already done.
+      // This signal is detached once the request settles.
+      return await this.#server.elicitInput(params, {
+        ...routed,
+        signal: elicitAbort.signal,
+      });
+    } finally {
+      source.removeEventListener("abort", forwardAbort);
+    }
   }
 
   public async requestSampling(
@@ -2431,7 +2469,7 @@ export class FastMCPSession<
 
   /**
    * Runs a tool, prompt, or resource handler with the request id and abort
-   * signal that `requestSampling()` reads.
+   * signal that `requestSampling()` and `requestElicitation()` read.
    */
   #runRelatedRequest<R>(
     requestId: RequestId,
