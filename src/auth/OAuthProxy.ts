@@ -903,7 +903,14 @@ export class OAuthProxy {
   /**
    * RFC 7591 Dynamic Client Registration
    */
-  async registerClient(request: DCRRequest): Promise<DCRResponse> {
+  async registerClient(registration: DCRRequest): Promise<DCRResponse> {
+    // A JSON body can carry null for a field the client has no value for. Read
+    // it as absent: a stored registration holding null does not parse when it
+    // is read back, and clients refuse a response that echoes one.
+    const request = Object.fromEntries(
+      Object.entries(registration).filter(([, value]) => value !== null),
+    ) as unknown as DCRRequest;
+
     // Validate required fields
     if (!request.redirect_uris || request.redirect_uris.length === 0) {
       throw new OAuthProxyError(
