@@ -480,7 +480,7 @@ Built-in debugging capabilities:
 - In-memory storage doesn't persist across restarts, and is per-process, so it
   only works for a single instance
 - DiskStore is host-local: processes sharing one directory are safe (it claims
-  entries with an atomic `rename()`), but it is not a network-distributed store
+  entries with an exclusive `mkdir()`), but it is not a network-distributed store
 - Multi-instance deployments need a shared backend (Redis/database) that
   implements `take` — see
   [Running Multiple Instances](oauth-proxy-guide.md#running-multiple-instances)

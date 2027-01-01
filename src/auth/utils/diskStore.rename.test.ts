@@ -7,7 +7,11 @@ import { DiskStore } from "./diskStore.js";
 
 vi.mock("fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("fs/promises")>();
-  return { ...fs, rename: vi.fn(fs.rename) };
+  return {
+    ...fs,
+    readFile: vi.fn(fs.readFile),
+    rename: vi.fn(fs.rename),
+  };
 });
 
 const renameError = (code: string) =>
@@ -139,5 +143,48 @@ describe("DiskStore atomic replacement retries", () => {
     expect(rename).toHaveBeenCalledTimes(2);
     expect(await store.get("key")).toBe("previous");
     expect(await readdir(directory)).toEqual(["key.json"]);
+  });
+
+  // A rename on Windows opens the file first and moves it afterwards, so it can
+  // succeed for a file that another caller has moved in between.
+  it("takes a value only once when two renames of its file succeed", async () => {
+    const fs =
+      await vi.importActual<typeof import("fs/promises")>("fs/promises");
+    await store.save("key", "value");
+    let moved: Parameters<typeof rename>[1] | undefined;
+    let moveAgain: (() => Promise<void>) | undefined;
+    vi.mocked(rename).mockImplementation((source, destination) => {
+      if (moved === undefined) {
+        moved = destination;
+        return fs.rename(source, destination);
+      }
+      const current = moved;
+      return new Promise((resolve, reject) => {
+        moveAgain = () => fs.rename(current, destination).then(resolve, reject);
+      });
+    });
+    vi.mocked(readFile).mockImplementationOnce(async (...args) => {
+      const content = await fs.readFile(...args);
+      await moveAgain?.();
+      return content;
+    });
+
+    const results = await Promise.all([store.take("key"), store.take("key")]);
+
+    expect(results.filter((result) => result !== null)).toEqual(["value"]);
+  });
+
+  it("keeps a value saved while take() reads the previous one", async () => {
+    const fs =
+      await vi.importActual<typeof import("fs/promises")>("fs/promises");
+    await store.save("key", "previous");
+    vi.mocked(readFile).mockImplementationOnce(async (...args) => {
+      const content = await fs.readFile(...args);
+      await store.save("key", "next");
+      return content;
+    });
+
+    expect(await store.take("key")).toBe("previous");
+    expect(await store.get("key")).toBe("next");
   });
 });

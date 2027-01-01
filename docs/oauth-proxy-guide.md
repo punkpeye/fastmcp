@@ -804,7 +804,7 @@ Most backends have a primitive for this:
 | SQL      | `DELETE FROM ... WHERE key = $1 RETURNING value` |
 
 The bundled `MemoryTokenStorage` and `DiskStore` both implement it —
-`DiskStore` claims entries with an atomic `rename()`, so several processes
+`DiskStore` claims entries with an exclusive `mkdir()`, so several processes
 sharing one directory are safe.
 
 A token request whose client authentication fails — unknown `client_id`, wrong

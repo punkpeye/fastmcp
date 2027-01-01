@@ -10,6 +10,7 @@ import {
   readFile,
   rename,
   rm,
+  rmdir,
   stat,
   writeFile,
 } from "fs/promises";
@@ -49,6 +50,15 @@ const MAX_ENCODED_KEY_LENGTH = 180;
 
 /** The file name length limit of common filesystems. */
 const MAX_FILE_NAME_BYTES = 255;
+
+/**
+ * Suffix of the directory with which take() claims an entry. It comes after the
+ * extension, so cleanup() and size() do not mistake the claim for an entry.
+ */
+const CLAIM_SUFFIX = ".claim";
+
+/** A claim this old was left behind by a process that died while it had it. */
+const STALE_CLAIM_MS = 60_000;
 
 interface StorageEntry {
   expiresAt: number;
@@ -95,11 +105,17 @@ export class DiskStore implements TokenStorage {
       const now = Date.now();
 
       for (const file of files) {
+        const filePath = join(this.directory, file);
+
+        if (file.endsWith(CLAIM_SUFFIX)) {
+          await this.removeStaleClaim(filePath);
+          continue;
+        }
+
         if (!file.endsWith(this.fileExtension)) {
           continue;
         }
 
-        const filePath = join(this.directory, file);
         let content: string;
 
         try {
@@ -259,47 +275,73 @@ export class DiskStore implements TokenStorage {
   /**
    * Atomically retrieve a value and delete it.
    *
-   * rename() is atomic on POSIX filesystems, so when several processes race
-   * for the same key exactly one rename succeeds and the losers see ENOENT.
-   * That is what makes single-use authorization codes safe when more than one
-   * process shares the directory.
+   * Only the caller that creates the claim directory may move the entry away.
+   * mkdir() succeeds for exactly one of the callers that race for it, in this
+   * process or another, and the claim is given up only after the entry has
+   * been moved. That is what makes single-use authorization codes safe when
+   * more than one process shares the directory. Unlike a file, a directory can
+   * also be created when the process has no file descriptor left.
+   *
+   * Renaming the entry would not do as a claim. On Windows, rename() opens the
+   * file first and moves it afterwards, so it can succeed for several callers,
+   * and one can move the file away after another has read it. Under the claim,
+   * only one caller renames it. The entry is read from its new name, so a
+   * save() that lands in the meantime stays for the next take() instead of
+   * being deleted with this one.
    */
   async take(key: string): Promise<null | unknown> {
-    let claimPath: string | undefined;
-
     for (const filePath of this.getFilePaths(key)) {
-      // Keep the configured extension on the claim file so that if the
-      // process dies between the rename and the unlink, cleanup() still reaps
-      // it once the entry expires rather than leaving it on disk forever.
-      const candidate = `${filePath}.${randomUUID()}.claim${this.fileExtension}`;
+      const claimPath = `${filePath}${CLAIM_SUFFIX}`;
 
       try {
-        await rename(filePath, candidate);
-        claimPath = candidate;
-        break;
+        // Don't create a claim for a key that has no entry
+        await stat(filePath);
+        await mkdir(claimPath, { mode: 0o700 });
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          console.error(`Failed to take key ${key}:`, error);
-          return null;
+        const { code } = error as NodeJS.ErrnoException;
+
+        if (code === "ENOENT") {
+          continue;
         }
+        // EEXIST: another caller is taking the value
+        if (code !== "EEXIST") {
+          console.error(`Failed to take key ${key}:`, error);
+        }
+        return null;
+      }
+
+      // Keep the extension, so that cleanup() reaps the entry once it expires
+      // if the process dies before deleting it.
+      const takenPath = `${filePath}.${randomUUID()}.taken${this.fileExtension}`;
+
+      try {
+        await rename(filePath, takenPath);
+      } catch (error) {
+        // Taken or deleted by another caller before this one claimed it
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          continue;
+        }
+        console.error(`Failed to take key ${key}:`, error);
+        return null;
+      } finally {
+        // cleanup() removes a claim that cannot be deleted now
+        await rmdir(claimPath).catch(() => {});
+      }
+
+      try {
+        const content = await readFile(takenPath, "utf-8");
+        const entry: StorageEntry = JSON.parse(content);
+
+        return entry.expiresAt <= Date.now() ? null : entry.value;
+      } catch (error) {
+        console.error(`Failed to read key ${key}:`, error);
+        return null;
+      } finally {
+        await rm(takenPath, { force: true });
       }
     }
 
-    if (claimPath === undefined) {
-      return null;
-    }
-
-    try {
-      const content = await readFile(claimPath, "utf-8");
-      const entry: StorageEntry = JSON.parse(content);
-
-      return entry.expiresAt <= Date.now() ? null : entry.value;
-    } catch (error) {
-      console.error(`Failed to read key ${key}:`, error);
-      return null;
-    } finally {
-      await rm(claimPath, { force: true });
-    }
+    return null;
   }
 
   /**
@@ -373,6 +415,21 @@ export class DiskStore implements TokenStorage {
     return Buffer.byteLength(name) > MAX_FILE_NAME_BYTES
       ? undefined
       : join(this.directory, name);
+  }
+
+  /**
+   * Delete a claim unless a take() may still be using it.
+   */
+  private async removeStaleClaim(claimPath: string): Promise<void> {
+    try {
+      const { mtimeMs } = await stat(claimPath);
+
+      if (Date.now() - mtimeMs > STALE_CLAIM_MS) {
+        await rmdir(claimPath);
+      }
+    } catch {
+      // Gone already, or in use: the next cleanup tries again
+    }
   }
 
   /**
