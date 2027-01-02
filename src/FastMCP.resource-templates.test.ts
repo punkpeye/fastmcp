@@ -331,6 +331,149 @@ describe("resource template matching", () => {
     }
   });
 
+  it("preserves percent-encoded ? and # in path arguments when the template has a query expression", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    const received: Record<string, unknown>[] = [];
+    server.addResourceTemplate({
+      arguments: [
+        { name: "id", required: true },
+        { name: "q", required: true },
+      ],
+      load: async (args) => {
+        received.push(args);
+        return { text: `${args.id}|${args.q}` };
+      },
+      mimeType: "text/plain",
+      name: "Docs",
+      uriTemplate: "docs://{id}{?q}",
+    });
+
+    await expect(server.embedded("docs://a%3Fb?q=1")).resolves.toMatchObject({
+      text: "a?b|1",
+    });
+    await expect(server.embedded("docs://a%23b?q=1")).resolves.toMatchObject({
+      text: "a#b|1",
+    });
+    await expect(
+      server.embedded("docs://a%3Fb?lang=en&q=1"),
+    ).resolves.toMatchObject({ text: "a?b|1" });
+
+    // __proto__ query params must never mutate the prototype of match or nested
+    // exploded query objects, regardless of parameter order or variable count.
+    for (const uri of [
+      "docs://x?q=1&__proto__=a,b",
+      "docs://x?__proto__=a,b&q=1",
+      "docs://x?__proto__=a&q=1",
+    ]) {
+      await expect(server.embedded(uri)).resolves.toMatchObject({
+        text: "x|1",
+      });
+      expect(Object.getPrototypeOf(received.at(-1))).toBe(Object.prototype);
+    }
+
+    server.addResourceTemplate({
+      arguments: [
+        { name: "id", required: true },
+        { name: "q" },
+        { name: "lang" },
+      ],
+      load: async (args) => {
+        received.push(args);
+        return { text: `${args.id}|${args.q ?? ""}|${args.lang ?? ""}` };
+      },
+      mimeType: "text/plain",
+      name: "DocsMultiQuery",
+      uriTemplate: "multi://{id}{?q,lang}",
+    });
+    await expect(
+      server.embedded("multi://x?q=1&__proto__=a,b"),
+    ).resolves.toMatchObject({ text: "x|1|" });
+    expect(Object.getPrototypeOf(received.at(-1))).toBe(Object.prototype);
+
+    server.addResourceTemplate({
+      arguments: [
+        { name: "id", required: true },
+        { name: "keys", required: true },
+      ],
+      load: async (args) => {
+        received.push(args);
+        return { text: `${args.id}|${JSON.stringify(args.keys)}` };
+      },
+      mimeType: "text/plain",
+      name: "ExplodedProto",
+      uriTemplate: "explodedproto://{id}{?keys*}",
+    });
+    await expect(
+      server.embedded("explodedproto://x?__proto__=a&b=2"),
+    ).resolves.toMatchObject({ text: 'x|{"__proto__":"a","b":"2"}' });
+    expect(Object.getPrototypeOf(received.at(-1))).toBe(Object.prototype);
+    expect(Object.getPrototypeOf(received.at(-1)?.keys)).toBe(Object.prototype);
+
+    server.addResourceTemplate({
+      arguments: [{ name: "id", required: true }, { name: "q" }, { name: "f" }],
+      load: async ({ f, id, q }) => ({ text: `${id}|${q ?? ""}|${f ?? ""}` }),
+      mimeType: "text/plain",
+      name: "DocsWithFragment",
+      uriTemplate: "frag://{id}{?q}{#f}",
+    });
+    await expect(
+      server.embedded("frag://a%3Fb?lang=en&q=1#sec"),
+    ).resolves.toMatchObject({ text: "a?b|1|sec" });
+
+    // Unexpected #fragment must still be rejected on {+path}{?q}, and literal
+    // #sec must not let `#foo` leak across the query into path captures.
+    server.addResourceTemplate({
+      arguments: [{ name: "path", required: true }, { name: "q" }],
+      load: async ({ path, q }) => ({ text: `${path}|${q ?? ""}` }),
+      mimeType: "text/plain",
+      name: "ReservedQuery",
+      uriTemplate: "resq://{+path}{?q}",
+    });
+    await expect(server.embedded("resq://a/b?q=1#frag")).rejects.toThrow(
+      "Resource not found",
+    );
+    await expect(server.embedded("resq://a/b?q=1#")).rejects.toThrow(
+      "Resource not found",
+    );
+
+    server.addResourceTemplate({
+      arguments: [{ name: "id", required: true }, { name: "q" }],
+      load: async ({ id, q }) => ({ text: `${id}|${q ?? ""}` }),
+      mimeType: "text/plain",
+      name: "LiteralFrag",
+      uriTemplate: "litfrag://{id}{?q}#sec",
+    });
+    await expect(
+      server.embedded("litfrag://a%3Fb?q=1#sec"),
+    ).resolves.toMatchObject({ text: "a?b|1" });
+    await expect(server.embedded("litfrag://a?q=1#foo#sec")).rejects.toThrow(
+      "Resource not found",
+    );
+
+    // Literal query variable (?v={ver}{&q}{#f}) must not absorb #sec when {&q}
+    // is omitted, while preserving percent-encoded %3F inside ver.
+    server.addResourceTemplate({
+      arguments: [
+        { name: "id", required: true },
+        { name: "ver", required: true },
+        { name: "q" },
+        { name: "f" },
+      ],
+      load: async ({ f, id, q, ver }) => ({
+        text: `${id}|${ver}|${q ?? ""}|${f ?? ""}`,
+      }),
+      mimeType: "text/plain",
+      name: "LiteralQueryVar",
+      uriTemplate: "litq://{id}?v={ver}{&q}{#f}",
+    });
+    await expect(server.embedded("litq://x?v=1#sec")).resolves.toMatchObject({
+      text: "x|1||sec",
+    });
+    await expect(
+      server.embedded("litq://x?v=1%3F2#sec"),
+    ).resolves.toMatchObject({ text: "x|1?2||sec" });
+  });
+
   it("still reads an exploded query variable and a {&q} without a '?'", async () => {
     const server = new FastMCP({ name: "T", version: "1.0.0" });
     server.addResourceTemplate({

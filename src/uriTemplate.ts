@@ -111,7 +111,11 @@ function matchSplitByExpansion(
       const value = found[index + 1];
       // As in the first answer, a `{+name}` value is kept as written:
       // reserved expansion passes percent-encoded triples through.
-      match[name] = reservedNames.has(name) ? value : decodeURIComponent(value);
+      setCapture(
+        match,
+        name,
+        reservedNames.has(name) ? value : decodeURIComponent(value),
+      );
     });
   } catch {
     return undefined;
@@ -146,6 +150,12 @@ const MAX_SPLIT_MATCH_URI_LENGTH = 2048;
 type QueryPair = {
   name: string;
   value: string;
+};
+
+type TemplateParts = {
+  fragmentTemplate: string;
+  pathTemplate: string;
+  queryTemplate: string;
 };
 
 type UriParts = {
@@ -218,22 +228,16 @@ export function matchUriTemplate(
     return undefined;
   }
 
-  // Normalize scalar captures without changing query lists or exploded values.
-  const scalarNames = new Set(template.varNames);
-  for (const [expression] of template.template.matchAll(/\{[^}]*\}/g)) {
-    if (/^\{[?&]/.test(expression) || expression.includes("*")) {
-      for (const name of parseURITemplate(expression).varNames) {
-        scalarNames.delete(name);
-      }
-    }
-  }
-  for (const [name, value] of Object.entries(match)) {
-    if (scalarNames.has(name) && Array.isArray(value)) {
-      match[name] = value.join(",");
-    }
-  }
+  // `uri-templates` assigns captured keys directly onto plain objects, so an
+  // input parameter named `__proto__` can mutate the prototype of `match` (or
+  // an exploded query object). Rebuild into clean plain objects before use.
+  match = clonePlainCaptures(match);
 
-  if (!correctQueryCaptures(template, uri, match)) {
+  // Normalize scalar captures without changing query lists or exploded values.
+  const scalarNames = scalarVariableNames(template);
+  normalizeScalarCaptures(match, scalarNames);
+
+  if (!correctQueryCaptures(template, uri, match, scalarNames)) {
     return undefined;
   }
 
@@ -257,6 +261,54 @@ export function matchUriTemplate(
   return shape(template.fill(match)) === shape(uri)
     ? match
     : matchSplitByExpansion(template, uri);
+}
+
+function applyPartCaptures(
+  captures: Record<string, unknown>,
+  part: { match: Record<string, string>; varNames: string[] },
+  skipNames: ReadonlySet<string>,
+): void {
+  for (const name of part.varNames) {
+    if (skipNames.has(name)) {
+      continue;
+    }
+
+    if (Object.hasOwn(part.match, name)) {
+      setCapture(captures, name, part.match[name]);
+    } else {
+      delete captures[name];
+    }
+  }
+}
+
+function captureExplodedQueryValue(
+  pairs: QueryPair[],
+  varName: string,
+): Record<string, unknown> | string | string[] {
+  const objectValue: Record<string, unknown> = {};
+  let keyCount = 0;
+
+  for (const pair of pairs) {
+    if (Object.hasOwn(objectValue, pair.name)) {
+      const existing = objectValue[pair.name];
+      setCapture(
+        objectValue,
+        pair.name,
+        Array.isArray(existing)
+          ? [...existing, pair.value]
+          : [existing, pair.value],
+      );
+    } else {
+      keyCount++;
+      setCapture(objectValue, pair.name, pair.value);
+    }
+  }
+
+  if (keyCount === 1 && Object.hasOwn(objectValue, varName)) {
+    return objectValue[varName] as string | string[];
+  }
+
+  return objectValue;
 }
 
 function captureQueryValue(values: string[]): string | string[] {
@@ -293,6 +345,22 @@ function capturesFitPrefixModifiers(
   return true;
 }
 
+function clonePlainCaptures(
+  source: Record<string, unknown>,
+): Record<string, string> {
+  const copy: Record<string, unknown> = {};
+
+  for (const [name, value] of Object.entries(source)) {
+    const normalizedValue =
+      typeof value === "object" && value !== null && !Array.isArray(value)
+        ? clonePlainCaptures(value as Record<string, unknown>)
+        : value;
+    setCapture(copy, name, normalizedValue);
+  }
+
+  return copy as Record<string, string>;
+}
+
 /**
  * `uri-templates` treats a query expression with a single variable as the rest
  * of the query string, so `{?q}` reads `?q=hello&lang=en` as
@@ -304,37 +372,77 @@ function correctQueryCaptures(
   template: ReturnType<typeof parseURITemplate>,
   uri: string,
   match: Record<string, string>,
+  scalarNames: ReadonlySet<string>,
 ): boolean {
   const queryVariables = queryVariableNames(template.template);
-  const { query } = splitUri(uri);
+  const { fragment, path, query } = splitUri(uri);
 
   // Without a `?` there is no query to re-read, and `{&q}` still reads
-  // `&q=1` from one. An exploded variable (`{?keys*}`) takes parameters named
-  // after its members, so only `uri-templates` can tell which are its own.
+  // `&q=1` from one. Multi-variable exploded queries (e.g. `{?a*,b*}`) split
+  // keys across variables in ways only `uri-templates` decides; a single
+  // exploded variable (`{?keys*}`) owns the whole query object safely here.
+  const explodedVar = singleExplodedQueryVariable(template.template);
+  const hasExplodedQuery = /\{[?&][^}]*\*/.test(template.template);
+
   if (
     queryVariables.size === 0 ||
     query === undefined ||
-    /\{[?&][^}]*\*/.test(template.template)
+    (hasExplodedQuery && explodedVar === undefined)
   ) {
     return true;
   }
 
   const captures = match as Record<string, unknown>;
-  const fragmentNames = fragmentVariableNames(template.template);
+  const { fragmentTemplate, pathTemplate, queryTemplate } = splitTemplateParts(
+    template.template,
+  );
 
-  for (const name of template.varNames) {
-    if (queryVariables.has(name) || fragmentNames.has(name)) {
-      continue;
+  // Re-match path, fragment, and any literal-query variables on their already-
+  // split URI components so percent-encoded `%3F`/`%23` in path or literal
+  // query values survive while raw `#fragment` cannot leak into path/query
+  // captures (including `{+path}` or literal `#sec`).
+  const pathResult = matchTemplatePart(pathTemplate, path, scalarNames);
+
+  if (!pathResult) {
+    return false;
+  }
+
+  applyPartCaptures(captures, pathResult, queryVariables);
+
+  if (fragmentTemplate === "") {
+    if (fragment !== undefined) {
+      return false;
+    }
+  } else {
+    const fragmentUri = fragment === undefined ? "" : `#${fragment}`;
+    const fragmentResult = matchTemplatePart(
+      fragmentTemplate,
+      fragmentUri,
+      scalarNames,
+    );
+
+    if (!fragmentResult) {
+      return false;
     }
 
-    const value = captures[name];
+    applyPartCaptures(captures, fragmentResult, queryVariables);
+  }
 
-    if (typeof value === "string") {
-      const cut = value.search(/[?#]/);
+  if (queryTemplate !== "") {
+    const parsedQuery = parseURITemplate(queryTemplate);
 
-      if (cut !== -1) {
-        captures[name] = value.slice(0, cut);
+    if (parsedQuery.varNames.some((name) => !queryVariables.has(name))) {
+      const queryResult = matchTemplatePart(
+        queryTemplate,
+        `?${query}`,
+        scalarNames,
+      );
+
+      if (!queryResult) {
+        return false;
       }
+
+      applyPartCaptures(captures, queryResult, queryVariables);
     }
   }
 
@@ -348,6 +456,15 @@ function correctQueryCaptures(
     }
 
     throw error;
+  }
+
+  if (explodedVar !== undefined) {
+    setCapture(
+      captures,
+      explodedVar,
+      captureExplodedQueryValue(pairs, explodedVar),
+    );
+    return true;
   }
 
   const valuesByName = new Map<string, string[]>();
@@ -366,7 +483,7 @@ function correctQueryCaptures(
       continue;
     }
 
-    captures[name] = captureQueryValue(values);
+    setCapture(captures, name, captureQueryValue(values));
   }
 
   const declared = new Set(template.varNames);
@@ -387,18 +504,10 @@ function correctQueryCaptures(
       continue;
     }
 
-    captures[name] = captureQueryValue(values);
+    setCapture(captures, name, captureQueryValue(values));
   }
 
   return true;
-}
-
-function fragmentVariableNames(template: string): Set<string> {
-  return new Set(
-    [...template.matchAll(/\{#([^{}]+)\}/g)].flatMap(
-      (expression) => parseURITemplate(`{#${expression[1]}}`).varNames,
-    ),
-  );
 }
 
 function literalQueryParameterNames(template: string): Set<string> {
@@ -414,6 +523,44 @@ function literalQueryParameterNames(template: string): Set<string> {
       .filter(Boolean)
       .map((pair) => pair.split("=", 1)[0]),
   );
+}
+
+function matchTemplatePart(
+  partTemplate: string,
+  partUri: string,
+  scalarNames: ReadonlySet<string>,
+): { match: Record<string, string>; varNames: string[] } | undefined {
+  const parsed = parseURITemplate(partTemplate);
+  let matched: Record<string, string> | undefined;
+
+  try {
+    matched = parsed.fromUri(partUri);
+  } catch (error) {
+    if (error instanceof URIError) {
+      return undefined;
+    }
+
+    throw error;
+  }
+
+  if (!matched) {
+    return undefined;
+  }
+
+  const plain = clonePlainCaptures(matched);
+  normalizeScalarCaptures(plain, scalarNames);
+  return { match: plain, varNames: parsed.varNames };
+}
+
+function normalizeScalarCaptures(
+  match: Record<string, string>,
+  scalarNames: ReadonlySet<string>,
+): void {
+  for (const [name, value] of Object.entries(match)) {
+    if (scalarNames.has(name) && Array.isArray(value)) {
+      setCapture(match, name, value.join(","));
+    }
+  }
 }
 
 function parseQueryPairs(query: string): QueryPair[] {
@@ -489,6 +636,90 @@ function queryVariableNames(template: string): Set<string> {
   }
 
   return variables;
+}
+
+function scalarVariableNames(
+  template: ReturnType<typeof parseURITemplate>,
+): Set<string> {
+  const scalarNames = new Set(template.varNames);
+
+  for (const [expression] of template.template.matchAll(/\{[^}]*\}/g)) {
+    if (/^\{[?&]/.test(expression) || expression.includes("*")) {
+      for (const name of parseURITemplate(expression).varNames) {
+        scalarNames.delete(name);
+      }
+    }
+  }
+
+  return scalarNames;
+}
+
+function setCapture(
+  target: Record<string, unknown>,
+  name: string,
+  value: unknown,
+): void {
+  if (name === "__proto__") {
+    Object.defineProperty(target, name, {
+      configurable: true,
+      enumerable: true,
+      value,
+      writable: true,
+    });
+    return;
+  }
+
+  target[name] = value;
+}
+
+function singleExplodedQueryVariable(template: string): string | undefined {
+  const { queryTemplate } = splitTemplateParts(template);
+  const match = /^\{[?&]([A-Za-z0-9_]+)\*\}$/.exec(queryTemplate);
+  return match?.[1];
+}
+
+function splitTemplateParts(template: string): TemplateParts {
+  let queryStart = -1;
+  let fragmentStart = template.length;
+
+  for (let i = 0; i < template.length; i++) {
+    const ch = template[i];
+
+    if (ch === "{") {
+      const close = template.indexOf("}", i + 1);
+      const operator = template[i + 1];
+
+      if (queryStart === -1 && (operator === "?" || operator === "&")) {
+        queryStart = i;
+      } else if (operator === "#") {
+        fragmentStart = i;
+        break;
+      }
+
+      if (close === -1) {
+        break;
+      }
+      i = close;
+      continue;
+    }
+
+    if (queryStart === -1 && ch === "?") {
+      queryStart = i;
+    } else if (ch === "#") {
+      fragmentStart = i;
+      break;
+    }
+  }
+
+  const pathEnd = queryStart === -1 ? fragmentStart : queryStart;
+  const queryTemplate =
+    queryStart === -1 ? "" : template.slice(queryStart, fragmentStart);
+
+  return {
+    fragmentTemplate: template.slice(fragmentStart),
+    pathTemplate: template.slice(0, pathEnd),
+    queryTemplate,
+  };
 }
 
 function splitUri(uri: string): UriParts {
