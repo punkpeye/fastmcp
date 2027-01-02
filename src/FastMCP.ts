@@ -1797,6 +1797,7 @@ export class FastMCPSession<
       },
       { capabilities: this.#capabilities, instructions: instructions },
     );
+    mapRequestSchemaErrorsToInvalidParams(this.#server);
 
     this.#utils = utils;
 
@@ -4415,6 +4416,61 @@ function stripBasePath(
  * a boolean, so a session that is refreshed on every request logs it once.
  */
 const toolsWithInvalidCanAccess = new WeakSet<object>();
+
+type SdkRequestHandler = (request: unknown, extra: unknown) => unknown;
+
+/**
+ * The SDK parses each request against its method schema before the handler
+ * runs. A parse failure is a ZodError, and Protocol reports any throw without
+ * a numeric `code` as -32603. JSON-RPC and the MCP specs for `logging/setLevel`,
+ * `prompts/get`, `tools/call` and `completion/complete` require -32602 for
+ * invalid params, which is also what EdgeFastMCP already answers.
+ */
+function mapRequestSchemaErrorsToInvalidParams(server: Server) {
+  const handlers = (
+    server as unknown as {
+      _requestHandlers: Map<string, SdkRequestHandler>;
+    }
+  )._requestHandlers;
+  const wrapped = new WeakSet<SdkRequestHandler>();
+
+  const wrapRegisteredHandlers = () => {
+    for (const [method, registered] of handlers) {
+      if (wrapped.has(registered)) {
+        continue;
+      }
+
+      const mapped: SdkRequestHandler = (request, extra) => {
+        try {
+          return registered(request, extra);
+        } catch (error) {
+          // Zod 4 Mini, which the SDK uses to parse requests, names the error
+          // `$ZodError` rather than `ZodError`.
+          if (
+            error instanceof Error &&
+            (error.name === "ZodError" || error.name === "$ZodError")
+          ) {
+            throw new McpError(ErrorCode.InvalidParams, error.message);
+          }
+
+          throw error;
+        }
+      };
+
+      wrapped.add(mapped);
+      handlers.set(method, mapped);
+    }
+  };
+
+  wrapRegisteredHandlers();
+
+  const setRequestHandler = server.setRequestHandler.bind(server);
+  server.setRequestHandler = ((requestSchema, handler) => {
+    const result = setRequestHandler(requestSchema, handler);
+    wrapRegisteredHandlers();
+    return result;
+  }) as typeof server.setRequestHandler;
+}
 
 /**
  * Whether a tool's `canAccess` admits `auth`. Only `true` does. `canAccess` is
