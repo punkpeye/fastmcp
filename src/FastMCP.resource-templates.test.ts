@@ -280,6 +280,90 @@ describe("resource template matching", () => {
     }
   });
 
+  it("reads a declared query argument without swallowing neighbouring parameters", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    const load = vi.fn(async ({ id, q }: { id: string; q?: string }) => ({
+      text: `${id}|${q ?? ""}`,
+    }));
+    server.addResourceTemplate({
+      arguments: [
+        { name: "id", required: true },
+        { name: "q", required: true },
+      ],
+      load,
+      mimeType: "text/plain",
+      name: "Docs",
+      uriTemplate: "docs://{id}{?q}",
+    });
+    const client = await connect(server);
+    try {
+      const extraAfter = await client.readResource({
+        uri: "docs://x?q=hello&lang=en",
+      });
+      expect(extraAfter.contents[0]).toMatchObject({ text: "x|hello" });
+      expect(load).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: "x", q: "hello" }),
+        undefined,
+        expect.anything(),
+      );
+
+      const extraBefore = await client.readResource({
+        uri: "docs://x?lang=en&q=hello",
+      });
+      expect(extraBefore.contents[0]).toMatchObject({ text: "x|hello" });
+      expect(load).toHaveBeenLastCalledWith(
+        expect.objectContaining({ id: "x", q: "hello" }),
+        undefined,
+        expect.anything(),
+      );
+
+      const encoded = await client.readResource({
+        uri: "docs://x?q=hello%26lang%3Den",
+      });
+      expect(encoded.contents[0]).toMatchObject({ text: "x|hello&lang=en" });
+
+      await expect(
+        server.embedded("docs://x?q=hello&lang=en"),
+      ).resolves.toMatchObject({ text: "x|hello" });
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  });
+
+  it("still reads an exploded query variable and a {&q} without a '?'", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    server.addResourceTemplate({
+      arguments: [
+        { name: "id", required: true },
+        { name: "keys", required: true },
+      ],
+      load: async ({ id, keys }) => ({
+        text: `${id}|${JSON.stringify(keys)}`,
+      }),
+      mimeType: "text/plain",
+      name: "Exploded",
+      uriTemplate: "exploded://{id}{?keys*}",
+    });
+    server.addResourceTemplate({
+      arguments: [
+        { name: "id", required: true },
+        { name: "q", required: true },
+      ],
+      load: async ({ id, q }) => ({ text: `${id}|${q}` }),
+      mimeType: "text/plain",
+      name: "Continued",
+      uriTemplate: "continued://{id}{&q}",
+    });
+
+    await expect(
+      server.embedded("exploded://x?a=1&b=2"),
+    ).resolves.toMatchObject({ text: 'x|{"a":"1","b":"2"}' });
+    await expect(server.embedded("continued://x&q=1")).resolves.toMatchObject({
+      text: "x|1",
+    });
+  });
+
   it("does not let a broader template shadow a more specific one", async () => {
     const server = new FastMCP({ name: "T", version: "1.0.0" });
     server.addResourceTemplate({
