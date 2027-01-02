@@ -30,21 +30,36 @@ export function extractRoutes(document: BundledOpenApiDocument): HttpRoute[] {
   const routes: HttpRoute[] = [];
 
   for (const [path, rawPathItem] of Object.entries(document.paths ?? {})) {
+    // OpenAPI Paths Object permits specification extensions (`x-*`) alongside
+    // templated paths; only `/`-prefixed entries are actual path items.
+    if (!path.startsWith("/")) {
+      continue;
+    }
+
     const pathItem = resolveRef<RawPathItem>(document, rawPathItem);
-    const pathLevelParams = (pathItem.parameters ?? []).map((param) =>
-      resolveRef<OpenApiParameter>(document, param),
-    );
+
+    if (!isPlainObject(pathItem)) {
+      continue;
+    }
+
+    const pathLevelParams = Array.isArray(pathItem.parameters)
+      ? pathItem.parameters
+          .map((param) => resolveRef<OpenApiParameter>(document, param))
+          .filter((param): param is OpenApiParameter => isPlainObject(param))
+      : [];
 
     for (const method of HTTP_METHODS) {
       const operation = pathItem[method];
 
-      if (!operation) {
+      if (!operation || !isPlainObject(operation)) {
         continue;
       }
 
-      const operationParams = (operation.parameters ?? []).map((param) =>
-        resolveRef<OpenApiParameter>(document, param),
-      );
+      const operationParams = Array.isArray(operation.parameters)
+        ? operation.parameters
+            .map((param) => resolveRef<OpenApiParameter>(document, param))
+            .filter((param): param is OpenApiParameter => isPlainObject(param))
+        : [];
 
       routes.push({
         deprecated: operation.deprecated ?? false,
@@ -61,7 +76,7 @@ export function extractRoutes(document: BundledOpenApiDocument): HttpRoute[] {
           (servers) => servers?.length,
         ),
         summary: operation.summary,
-        tags: operation.tags ?? [],
+        tags: Array.isArray(operation.tags) ? operation.tags : [],
       });
     }
   }
@@ -88,6 +103,10 @@ function isIgnoredParameter(param: OpenApiParameter): boolean {
     typeof param.name === "string" &&
     IGNORED_HEADER_PARAMETERS.has(param.name.toLowerCase())
   );
+}
+
+function isPlainObject(value: unknown): boolean {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 function lookupPointer(
