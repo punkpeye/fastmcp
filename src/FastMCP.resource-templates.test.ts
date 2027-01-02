@@ -634,4 +634,31 @@ describe("resource template matching", () => {
       await server.stop();
     }
   });
+
+  it("still matches a prefixed variable that also appears whole or in a reserved expansion", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    server.addResourceTemplate({
+      arguments: [{ name: "term", required: true }],
+      load: async ({ term }) => ({ text: `term ${term}` }),
+      mimeType: "text/plain",
+      name: "Sharded",
+      uriTemplate: "dict://{term:1}/{term}",
+    });
+    server.addResourceTemplate({
+      arguments: [{ name: "path", required: true }],
+      load: async ({ path }) => ({ text: `path ${path}` }),
+      mimeType: "text/plain",
+      name: "Reserved",
+      uriTemplate: "files://{+path:5}",
+    });
+
+    // RFC 6570's own example: `{term:1}/{term}` expands `dog` to `d/dog`.
+    await expect(server.embedded("dict://d/dog")).resolves.toMatchObject({
+      text: "term dog",
+    });
+    // Reserved expansion writes the five-character `a bcd` as `a%20bcd`.
+    await expect(server.embedded("files://a%20bcd")).resolves.toMatchObject({
+      text: "path a%20bcd",
+    });
+  });
 });

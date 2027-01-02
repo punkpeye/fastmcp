@@ -436,27 +436,39 @@ function parseQueryPairs(query: string): QueryPair[] {
     });
 }
 
+/**
+ * The longest value each `:N`-prefixed variable can expand from. A variable
+ * that also appears whole, as `term` does in RFC 6570's `{term:1}/{term}`, has
+ * no limit. Neither has one in a `{+path:5}` or `{#f:3}` expression: reserved
+ * expansion keeps percent-encoded triples as written, so its capture can be
+ * longer than the value, as `a%20bcd` is for `a bcd`.
+ */
 function prefixModifierLimits(template: string): Map<string, number> {
   const limits = new Map<string, number>();
+  const unlimited = new Set<string>();
 
   for (const expression of template.matchAll(/\{([^}]*)\}/g)) {
+    const reserved = /^[+#]/.test(expression[1]);
     const body = expression[1].replace(/^[+#./;?&]/, "");
 
     for (const part of body.split(",")) {
       const withoutExplode = part.endsWith("*") ? part.slice(0, -1) : part;
       const colon = withoutExplode.indexOf(":");
+      const name =
+        colon === -1 ? withoutExplode : withoutExplode.slice(0, colon);
+      const maxLength =
+        colon === -1 ? NaN : Number(withoutExplode.slice(colon + 1));
 
-      if (colon === -1) {
-        continue;
-      }
-
-      const name = withoutExplode.slice(0, colon);
-      const maxLength = Number(withoutExplode.slice(colon + 1));
-
-      if (name && Number.isInteger(maxLength) && maxLength > 0) {
-        limits.set(name, maxLength);
+      if (!reserved && Number.isInteger(maxLength) && maxLength > 0) {
+        limits.set(name, Math.max(limits.get(name) ?? 0, maxLength));
+      } else {
+        unlimited.add(name);
       }
     }
+  }
+
+  for (const name of unlimited) {
+    limits.delete(name);
   }
 
   return limits;
