@@ -599,4 +599,66 @@ describe("resource template matching", () => {
       text: "log x",
     });
   });
+
+  it("does not match a URI longer than a prefix modifier allows", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    const load = vi.fn(async ({ id }: { id: string }) => ({
+      text: `doc ${id}`,
+    }));
+    server.addResourceTemplate({
+      arguments: [{ name: "id", required: true }],
+      load,
+      mimeType: "text/plain",
+      name: "Docs",
+      uriTemplate: "docs://{id:3}",
+    });
+    const client = await connect(server);
+    try {
+      // RFC 6570 truncates the value to three characters before expansion, so
+      // no `id` expands to `docs://abcdef`.
+      await expect(
+        client.readResource({ uri: "docs://abcdef" }),
+      ).rejects.toEqual(
+        expect.objectContaining({ code: ErrorCode.InvalidParams }),
+      );
+      expect(load).not.toHaveBeenCalled();
+
+      const exact = await client.readResource({ uri: "docs://abc" });
+      expect(exact.contents[0]).toMatchObject({ text: "doc abc" });
+
+      const shorter = await client.readResource({ uri: "docs://ab" });
+      expect(shorter.contents[0]).toMatchObject({ text: "doc ab" });
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      await client.close();
+      await server.stop();
+    }
+  });
+
+  it("still matches a prefixed variable that also appears whole or in a reserved expansion", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    server.addResourceTemplate({
+      arguments: [{ name: "term", required: true }],
+      load: async ({ term }) => ({ text: `term ${term}` }),
+      mimeType: "text/plain",
+      name: "Sharded",
+      uriTemplate: "dict://{term:1}/{term}",
+    });
+    server.addResourceTemplate({
+      arguments: [{ name: "path", required: true }],
+      load: async ({ path }) => ({ text: `path ${path}` }),
+      mimeType: "text/plain",
+      name: "Reserved",
+      uriTemplate: "files://{+path:5}",
+    });
+
+    // RFC 6570's own example: `{term:1}/{term}` expands `dog` to `d/dog`.
+    await expect(server.embedded("dict://d/dog")).resolves.toMatchObject({
+      text: "term dog",
+    });
+    // Reserved expansion writes the five-character `a bcd` as `a%20bcd`.
+    await expect(server.embedded("files://a%20bcd")).resolves.toMatchObject({
+      text: "path a%20bcd",
+    });
+  });
 });

@@ -237,6 +237,14 @@ export function matchUriTemplate(
     return undefined;
   }
 
+  // RFC 6570 truncates a prefixed value before expansion, so a capture longer
+  // than `:N` cannot have produced this URI. The shape check below only
+  // compares path segments, so `docs://{id:3}` would otherwise accept
+  // `docs://abcdef` and pass `abcdef` to `load`.
+  if (!capturesFitPrefixModifiers(template.template, match)) {
+    return undefined;
+  }
+
   const checksQuery = !/\{[?&]/.test(template.template);
   const checksFragment = !template.template.includes("{#");
   const shape = (value: string) =>
@@ -255,6 +263,34 @@ function captureQueryValue(values: string[]): string | string[] {
   const parts = values.flatMap((value) => value.split(","));
 
   return parts.length === 1 ? parts[0] : parts;
+}
+
+/**
+ * Whether every prefixed capture is short enough to have expanded to this URI.
+ * `uri-templates` `fill` uses `substring(0, maxLength)`, so the same length
+ * check rejects a value the prefix would have cut.
+ */
+function capturesFitPrefixModifiers(
+  template: string,
+  match: Record<string, unknown>,
+): boolean {
+  for (const [name, maxLength] of prefixModifierLimits(template)) {
+    const value = match[name];
+
+    if (value === undefined) {
+      continue;
+    }
+
+    const parts = Array.isArray(value) ? value : [value];
+
+    for (const part of parts) {
+      if (typeof part === "string" && part.length > maxLength) {
+        return false;
+      }
+    }
+  }
+
+  return true;
 }
 
 /**
@@ -398,6 +434,44 @@ function parseQueryPairs(query: string): QueryPair[] {
         value: decodeURIComponent(rawValue),
       };
     });
+}
+
+/**
+ * The longest value each `:N`-prefixed variable can expand from. A variable
+ * that also appears whole, as `term` does in RFC 6570's `{term:1}/{term}`, has
+ * no limit. Neither has one in a `{+path:5}` or `{#f:3}` expression: reserved
+ * expansion keeps percent-encoded triples as written, so its capture can be
+ * longer than the value, as `a%20bcd` is for `a bcd`.
+ */
+function prefixModifierLimits(template: string): Map<string, number> {
+  const limits = new Map<string, number>();
+  const unlimited = new Set<string>();
+
+  for (const expression of template.matchAll(/\{([^}]*)\}/g)) {
+    const reserved = /^[+#]/.test(expression[1]);
+    const body = expression[1].replace(/^[+#./;?&]/, "");
+
+    for (const part of body.split(",")) {
+      const withoutExplode = part.endsWith("*") ? part.slice(0, -1) : part;
+      const colon = withoutExplode.indexOf(":");
+      const name =
+        colon === -1 ? withoutExplode : withoutExplode.slice(0, colon);
+      const maxLength =
+        colon === -1 ? NaN : Number(withoutExplode.slice(colon + 1));
+
+      if (!reserved && Number.isInteger(maxLength) && maxLength > 0) {
+        limits.set(name, Math.max(limits.get(name) ?? 0, maxLength));
+      } else {
+        unlimited.add(name);
+      }
+    }
+  }
+
+  for (const name of unlimited) {
+    limits.delete(name);
+  }
+
+  return limits;
 }
 
 function queryVariableNames(template: string): Set<string> {
