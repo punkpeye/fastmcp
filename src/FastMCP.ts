@@ -1634,7 +1634,11 @@ export class FastMCPSession<
 
   #roots: Root[] = [];
 
+  #rootsAppliedGeneration = 0;
+
   #rootsConfig?: ServerOptions<T>["roots"];
+
+  #rootsRefreshGeneration = 0;
 
   #server: Server;
 
@@ -2204,6 +2208,24 @@ export class FastMCPSession<
   }
 
   /**
+   * Stores a `roots/list` result unless a newer refresh has already landed.
+   * Replies can arrive out of order, so the generation from when the request
+   * started decides which list is current.
+   */
+  #applyRoots(generation: number, roots: Root[], announce: boolean) {
+    if (generation < this.#rootsAppliedGeneration) {
+      return;
+    }
+
+    this.#rootsAppliedGeneration = generation;
+    this.#roots = roots;
+
+    if (announce) {
+      this.emit("rootsChanged", { roots: this.#roots });
+    }
+  }
+
+  /**
    * Whether this session can be told about a primitive added at runtime.
    *
    * A session that connected before the server had any tool, resource or prompt
@@ -2384,6 +2406,7 @@ export class FastMCPSession<
       return;
     }
 
+    const generation = ++this.#rootsRefreshGeneration;
     const maxAttempts = streamableHttp ? 5 : 1;
 
     for (let attempt = 1; ; attempt++) {
@@ -2392,18 +2415,25 @@ export class FastMCPSession<
           undefined,
           streamableHttp ? { timeout: 1000 } : undefined,
         );
-        this.#roots = roots?.roots || [];
 
         // Nobody awaits a load that runs after the session is ready.
-        if (streamableHttp || this.#connectionState === "ready") {
-          this.emit("rootsChanged", { roots: this.#roots });
-        }
+        this.#applyRoots(
+          generation,
+          roots?.roots || [],
+          streamableHttp || this.#connectionState === "ready",
+        );
 
         return;
       } catch (e) {
         // Closing the session rejects the request still in flight, which is
         // not worth reporting.
         if (this.#connectionState === "closed") {
+          return;
+        }
+
+        // A later refresh is already in flight, so another retry of this one
+        // cannot become the current list.
+        if (generation !== this.#rootsRefreshGeneration) {
           return;
         }
 
@@ -3356,14 +3386,16 @@ export class FastMCPSession<
       this.#server.setNotificationHandler(
         RootsListChangedNotificationSchema,
         () => {
+          const generation = ++this.#rootsRefreshGeneration;
+
           this.#server
             .listRoots()
             .then((roots) => {
-              this.#roots = roots.roots;
+              if (this.#connectionState === "closed") {
+                return;
+              }
 
-              this.emit("rootsChanged", {
-                roots: roots.roots,
-              });
+              this.#applyRoots(generation, roots.roots, true);
             })
             .catch((error) => {
               if (
