@@ -15,7 +15,7 @@ import {
   stat,
   writeFile,
 } from "fs/promises";
-import { join } from "path";
+import { basename, join } from "path";
 import { setTimeout as delay } from "timers/promises";
 
 import type { TokenStorage } from "../types.js";
@@ -61,9 +61,26 @@ const CLAIM_SUFFIX = ".claim";
 /** A claim this old was left behind by a process that died while it had it. */
 const STALE_CLAIM_MS = 60_000;
 
+/**
+ * Storage format marker written into entries saved under the current injective
+ * filename scheme so legacy-filename fallback never reads, claims, or deletes
+ * another key's current-format file.
+ */
+const CURRENT_ENTRY_VERSION = 2;
+
 interface StorageEntry {
   expiresAt: number;
   value: unknown;
+  version?: number;
+}
+
+function isCurrentFormatEntry(entry: unknown): boolean {
+  return (
+    typeof entry === "object" &&
+    entry !== null &&
+    "version" in entry &&
+    (entry as StorageEntry).version !== undefined
+  );
 }
 
 /**
@@ -167,15 +184,19 @@ export class DiskStore implements TokenStorage {
    * Delete a value
    */
   async delete(key: string): Promise<void> {
-    for (const filePath of this.getFilePaths(key)) {
-      try {
-        await rm(filePath);
-      } catch (error) {
-        // File might not exist, which is fine
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-          console.error(`Failed to delete key ${key}:`, error);
-        }
+    const [primaryPath, legacyPath] = this.getFilePaths(key);
+
+    try {
+      await rm(primaryPath);
+    } catch (error) {
+      // File might not exist, which is fine
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.error(`Failed to delete key ${key}:`, error);
       }
+    }
+
+    if (legacyPath !== undefined) {
+      await this.removeLegacyEntry(legacyPath, key);
     }
   }
 
@@ -193,7 +214,11 @@ export class DiskStore implements TokenStorage {
    * Retrieve a value. Rejects if the entry exists but cannot be read.
    */
   async get(key: string): Promise<null | unknown> {
-    for (const filePath of this.getFilePaths(key)) {
+    const filePaths = this.getFilePaths(key);
+    const legacyPath = filePaths[1];
+
+    for (const filePath of filePaths) {
+      const isLegacy = filePath === legacyPath;
       let content: string;
 
       try {
@@ -210,9 +235,17 @@ export class DiskStore implements TokenStorage {
       try {
         const entry: StorageEntry = JSON.parse(content);
 
+        if (isLegacy && isCurrentFormatEntry(entry)) {
+          continue;
+        }
+
         // Check if expired
         if (entry.expiresAt <= Date.now()) {
-          await rm(filePath, { force: true });
+          if (isLegacy) {
+            await this.removeLegacyEntry(filePath, key);
+          } else {
+            await rm(filePath, { force: true });
+          }
           return null;
         }
 
@@ -244,6 +277,7 @@ export class DiskStore implements TokenStorage {
     const entry: StorageEntry = {
       expiresAt,
       value,
+      version: CURRENT_ENTRY_VERSION,
     };
 
     // Write to a temporary file and rename it into place. rename() is atomic
@@ -269,10 +303,12 @@ export class DiskStore implements TokenStorage {
     }
 
     // An entry written under the legacy file name would otherwise be read
-    // again once this one is taken or deleted.
+    // again once this one is taken or deleted. Never remove a current-format
+    // entry that belongs to a different key whose encoded name collides with
+    // this key's legacy filename.
     const legacyPath = this.getLegacyFilePath(key);
     if (legacyPath !== undefined && legacyPath !== filePath) {
-      await rm(legacyPath, { force: true });
+      await this.removeLegacyEntry(legacyPath, key);
     }
   }
 
@@ -309,8 +345,37 @@ export class DiskStore implements TokenStorage {
    * Rejects, and keeps the entry, if it exists but cannot be claimed or read.
    */
   async take(key: string): Promise<null | unknown> {
-    for (const filePath of this.getFilePaths(key)) {
-      const claimPath = `${filePath}${CLAIM_SUFFIX}`;
+    const filePaths = this.getFilePaths(key);
+    const legacyPath = filePaths[1];
+
+    for (const filePath of filePaths) {
+      const isLegacy = filePath === legacyPath;
+
+      if (isLegacy) {
+        // Check before claiming so a colliding legacy path never disrupts
+        // another key's current-format file with a claim directory or rename.
+        try {
+          const preview = await this.retryWhileInUse(() =>
+            readFile(filePath, "utf-8"),
+          );
+
+          try {
+            if (isCurrentFormatEntry(JSON.parse(preview))) {
+              continue;
+            }
+          } catch {
+            // Corrupted legacy file: fall through to existing take() handling
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+            continue;
+          }
+          console.error(`Failed to take key ${key}:`, error);
+          throw unavailable(error);
+        }
+      }
+
+      const claimPath = this.getClaimPath(filePath);
 
       try {
         // Don't create a claim for a key that has no entry
@@ -331,8 +396,12 @@ export class DiskStore implements TokenStorage {
       }
 
       // Keep the extension, so that cleanup() reaps the entry once it expires
-      // if the process dies before deleting it.
-      const takenPath = `${filePath}.${randomUUID()}.taken${this.fileExtension}`;
+      // if the process dies before deleting it. A fixed-length name avoids
+      // ENAMETOOLONG when moving long (up to 255-byte) legacy files.
+      const takenPath = join(
+        this.directory,
+        `.taken.${randomUUID()}${this.fileExtension}`,
+      );
 
       try {
         await this.retryWhileInUse(() => rename(filePath, takenPath));
@@ -348,30 +417,50 @@ export class DiskStore implements TokenStorage {
         await rmdir(claimPath).catch(() => {});
       }
 
-      let content: string;
-
       try {
-        content = await this.retryWhileInUse(() =>
-          readFile(takenPath, "utf-8"),
-        );
-      } catch (error) {
-        console.error(`Failed to read key ${key}:`, error);
-        await this.putBack(takenPath, filePath);
-        throw unavailable(error);
+        let content: string;
+
+        try {
+          content = await this.retryWhileInUse(() =>
+            readFile(takenPath, "utf-8"),
+          );
+        } catch (error) {
+          console.error(`Failed to read key ${key}:`, error);
+          await this.putBack(takenPath, filePath);
+          throw unavailable(error);
+        }
+
+        let entry: StorageEntry;
+
+        try {
+          entry = JSON.parse(content);
+        } catch (error) {
+          // File is corrupted
+          console.error(`Failed to read key ${key}:`, error);
+          return null;
+        }
+
+        // If a colliding key saved a current-format entry at this path between
+        // the pre-check and rename, put it back without consuming it.
+        if (isLegacy && isCurrentFormatEntry(entry)) {
+          await this.putBack(takenPath, filePath);
+          return null;
+        }
+
+        if (
+          typeof entry !== "object" ||
+          entry === null ||
+          typeof entry.expiresAt !== "number"
+        ) {
+          console.error(`Failed to read key ${key}: invalid entry format`);
+          return null;
+        }
+
+        return entry.expiresAt <= Date.now() ? null : entry.value;
       } finally {
         // No other caller looks for the entry under this name, so the value
         // can be returned even if the file cannot be deleted now.
         await rm(takenPath, { force: true }).catch(() => {});
-      }
-
-      try {
-        const entry: StorageEntry = JSON.parse(content);
-
-        return entry.expiresAt <= Date.now() ? null : entry.value;
-      } catch (error) {
-        // File is corrupted
-        console.error(`Failed to read key ${key}:`, error);
-        return null;
       }
     }
 
@@ -396,6 +485,25 @@ export class DiskStore implements TokenStorage {
         throw error;
       }
     }
+  }
+
+  /**
+   * Claim directory path for an entry. Keeps `<filePath>.claim` when it fits
+   * within common 255-byte filename limits, and falls back to a fixed-length
+   * hashed claim name for long (208-255 byte) pre-upgrade legacy files.
+   */
+  private getClaimPath(filePath: string): string {
+    const fileName = basename(filePath);
+    if (
+      Buffer.byteLength(`${fileName}${CLAIM_SUFFIX}`) <= MAX_FILE_NAME_BYTES
+    ) {
+      return `${filePath}${CLAIM_SUFFIX}`;
+    }
+
+    const digest = createHash("sha256")
+      .update(fileName.toLowerCase(), "utf8")
+      .digest("hex");
+    return join(this.directory, `.claim.${digest}${CLAIM_SUFFIX}`);
   }
 
   /**
@@ -432,7 +540,7 @@ export class DiskStore implements TokenStorage {
    * character with `_`, so distinct keys could share a file; it is still read
    * so that entries persisted before an upgrade survive it.
    */
-  private getFilePaths(key: string): string[] {
+  private getFilePaths(key: string): [string, string] | [string] {
     const filePath = this.getFilePath(key);
     const legacyPath = this.getLegacyFilePath(key);
     return legacyPath === undefined || legacyPath === filePath
@@ -467,6 +575,88 @@ export class DiskStore implements TokenStorage {
       await rename(takenPath, filePath).catch((error) => {
         console.error(`Failed to put back file ${filePath}:`, error);
       });
+    }
+  }
+
+  /**
+   * Remove a pre-upgrade legacy file only when it is not a current-format entry
+   * belonging to another key. Re-checks under an exclusive claim before
+   * deleting so a concurrent save() of a colliding key is put back intact.
+   */
+  private async removeLegacyEntry(
+    legacyPath: string,
+    key: string,
+  ): Promise<void> {
+    let content: string;
+
+    try {
+      content = await this.retryWhileInUse(() => readFile(legacyPath, "utf-8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.error(`Failed to delete key ${key}:`, error);
+      }
+      return;
+    }
+
+    try {
+      if (isCurrentFormatEntry(JSON.parse(content))) {
+        return;
+      }
+    } catch {
+      // Corrupted file at legacyPath: claim and re-check before deleting so a
+      // concurrent save() of a colliding key is never removed.
+    }
+
+    const claimPath = this.getClaimPath(legacyPath);
+
+    try {
+      await this.retryWhileInUse(() => mkdir(claimPath, { mode: 0o700 }));
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== "EEXIST" && code !== "ENOENT") {
+        console.error(`Failed to delete key ${key}:`, error);
+      }
+      return;
+    }
+
+    const takenPath = join(
+      this.directory,
+      `.taken.${randomUUID()}${this.fileExtension}`,
+    );
+
+    try {
+      await this.retryWhileInUse(() => rename(legacyPath, takenPath));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        console.error(`Failed to delete key ${key}:`, error);
+      }
+      return;
+    } finally {
+      await rmdir(claimPath).catch(() => {});
+    }
+
+    try {
+      let takenContent: string;
+
+      try {
+        takenContent = await this.retryWhileInUse(() =>
+          readFile(takenPath, "utf-8"),
+        );
+      } catch (error) {
+        console.error(`Failed to delete key ${key}:`, error);
+        await this.putBack(takenPath, legacyPath);
+        return;
+      }
+
+      try {
+        if (isCurrentFormatEntry(JSON.parse(takenContent))) {
+          await this.putBack(takenPath, legacyPath);
+        }
+      } catch {
+        // Corrupted legacy file: allow finally block to remove takenPath
+      }
+    } finally {
+      await rm(takenPath, { force: true }).catch(() => {});
     }
   }
 
