@@ -236,4 +236,35 @@ export abstract class AuthProvider<
 
   /** Get the token endpoint for this provider */
   protected abstract getTokenEndpoint(): string;
+
+  /**
+   * Read the claims of the upstream ID token, for the provider-specific
+   * fields of a session. Its signature is not checked: the token came
+   * straight from the upstream token endpoint over TLS, which OpenID Connect
+   * Core 3.1.3.7 accepts in place of it, as `ClaimsExtractor` does too. This
+   * does not depend on `customClaimsPassthrough`, which only decides what
+   * lands in `session.claims`.
+   */
+  protected readIdTokenClaims(
+    upstreamTokens: UpstreamTokenSet,
+  ): Record<string, unknown> | undefined {
+    const parts = upstreamTokens.idToken?.split(".");
+    if (parts?.length !== 3) {
+      return undefined;
+    }
+
+    try {
+      const payload: unknown = JSON.parse(
+        Buffer.from(parts[1], "base64url").toString("utf-8"),
+      );
+
+      return typeof payload === "object" &&
+        payload !== null &&
+        !Array.isArray(payload)
+        ? (payload as Record<string, unknown>)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
 }
