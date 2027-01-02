@@ -13,7 +13,41 @@ export interface LoadedSpec {
   origin?: string;
 }
 
-type PointerWalkMode = "components" | "document" | "schema" | "schemaMap";
+type PointerWalkMode =
+  | "callbackMap"
+  | "components"
+  | "dependencyMap"
+  | "document"
+  | "objectMap"
+  | "schema"
+  | "schemaMap";
+
+/**
+ * OpenAPI structural maps whose keys are author-chosen names (header names,
+ * form-field names, media types, status codes, paths) rather than OpenAPI
+ * keywords, so an entry named `schema` is still a Header, Encoding, Response,
+ * or Path Item object rather than a Schema Object.
+ */
+const DOCUMENT_OBJECT_MAP_KEYS = new Set([
+  "content",
+  "encoding",
+  "headers",
+  "paths",
+  "responses",
+  "webhooks",
+]);
+
+/**
+ * Keys on non-schema OpenAPI objects whose values hold literal example
+ * payloads or metadata rather than schemas, so a `schema` field inside an
+ * example value is never mistaken for a Schema Object.
+ */
+const DOCUMENT_SKIP_KEYS = new Set([
+  "example",
+  "examples",
+  "links",
+  "securitySchemes",
+]);
 
 /**
  * Loads and bundles an OpenAPI document, resolving local *and* external
@@ -161,36 +195,79 @@ function resolveBundledPointerRefs(document: BundledOpenApiDocument): void {
 
   /**
    * The only places a schema is reached from outside one: `components.schemas`
-   * (a map of schemas) and a `schema` key (parameters, request bodies,
-   * responses, headers). Inside a schema, a schema map (`properties`, ...)
-   * names its children, so a property named `default` is a schema too.
+   * (a map of schemas) and a `schema` keyword on an OpenAPI object (parameters,
+   * request bodies, responses, headers, media types). Named maps (`headers`,
+   * `encoding`, `components.parameters`, ...) step through `"objectMap"` first
+   * so a parameter, header, or form field literally named `schema` is not
+   * misread as a Schema Object. Inside a schema, `SCHEMA_MAP_KEYS` and object
+   * values of `dependencies` name child schemas, so keys like `default` or
+   * `example` there are still walked as schemas.
    */
-  const childMode = (key: string, mode: PointerWalkMode): PointerWalkMode => {
-    if (mode === "schemaMap") {
+  const childMode = (
+    key: string,
+    mode: PointerWalkMode,
+  ): PointerWalkMode | undefined => {
+    if (mode === "schemaMap" || mode === "dependencyMap") {
       return "schema";
     }
 
+    if (mode === "objectMap") {
+      return "document";
+    }
+
+    if (mode === "callbackMap") {
+      return "objectMap";
+    }
+
     if (mode === "schema") {
+      if (DATA_KEYS.has(key)) {
+        return undefined;
+      }
+
+      if (key === "dependencies") {
+        return "dependencyMap";
+      }
+
       return SCHEMA_MAP_KEYS.has(key) ? "schemaMap" : "schema";
+    }
+
+    if (mode === "components") {
+      if (DOCUMENT_SKIP_KEYS.has(key) || key.startsWith("x-")) {
+        return undefined;
+      }
+
+      return key === "schemas"
+        ? "schemaMap"
+        : key === "callbacks"
+          ? "callbackMap"
+          : "objectMap";
+    }
+
+    if (DOCUMENT_SKIP_KEYS.has(key) || key.startsWith("x-")) {
+      return undefined;
     }
 
     if (key === "schema") {
       return "schema";
     }
 
-    if (mode === "document" && key === "components") {
+    if (key === "components") {
       return "components";
     }
 
-    return mode === "components" && key === "schemas"
-      ? "schemaMap"
-      : "document";
+    if (key === "callbacks") {
+      return "callbackMap";
+    }
+
+    return DOCUMENT_OBJECT_MAP_KEYS.has(key) ? "objectMap" : "document";
   };
 
   const walk = (value: unknown, mode: PointerWalkMode): void => {
     if (Array.isArray(value)) {
-      for (const item of value) {
-        walk(item, mode);
+      if (mode !== "dependencyMap") {
+        for (const item of value) {
+          walk(item, mode);
+        }
       }
 
       return;
@@ -205,8 +282,19 @@ function resolveBundledPointerRefs(document: BundledOpenApiDocument): void {
     for (const [key, entryValue] of Object.entries(record)) {
       if (mode === "schema" && key === "$ref") {
         rewriteRef(record);
-      } else if (mode !== "schema" || !DATA_KEYS.has(key)) {
-        walk(entryValue, childMode(key, mode));
+      } else {
+        const nextMode = childMode(key, mode);
+
+        if (
+          nextMode !== undefined &&
+          !(
+            nextMode === "schema" &&
+            mode === "dependencyMap" &&
+            Array.isArray(entryValue)
+          )
+        ) {
+          walk(entryValue, nextMode);
+        }
       }
     }
   };
