@@ -3,6 +3,8 @@
  * Pre-configured OAuth provider for Microsoft Identity Platform
  */
 
+import type { UpstreamTokenSet } from "../types.js";
+
 import { OAuthProxy } from "../OAuthProxy.js";
 import {
   AuthProvider,
@@ -22,6 +24,11 @@ export interface AzureProviderConfig extends AuthProviderConfig {
  * Azure-specific session with additional user info
  */
 export interface AzureSession extends OAuthSession {
+  /**
+   * The user principal name, from the `upn` claim of the ID token, when the
+   * token has one. For v2.0 tokens Entra ID documents `upn` as an optional
+   * claim, which the app registration may have to request.
+   */
   upn?: string;
 }
 
@@ -59,6 +66,16 @@ export class AzureProvider extends AuthProvider<AzureSession> {
       upstreamClientSecret: this.config.clientSecret,
       upstreamTokenEndpoint: this.getTokenEndpoint(),
     });
+  }
+
+  protected createSession(
+    upstreamTokens: UpstreamTokenSet,
+    claims?: Record<string, unknown>,
+  ): AzureSession {
+    const session = super.createSession(upstreamTokens, claims);
+    const { upn } = this.readIdTokenClaims(upstreamTokens) ?? {};
+
+    return typeof upn === "string" ? { ...session, upn } : session;
   }
 
   protected getAuthorizationEndpoint(): string {

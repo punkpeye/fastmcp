@@ -5,7 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OAuthProxy } from "../OAuthProxy.js";
 import type { UpstreamTokenSet } from "../types.js";
-import type { AuthProviderConfig } from "./AuthProvider.js";
+import type {
+  AuthProvider,
+  AuthProviderConfig,
+  OAuthSession,
+} from "./AuthProvider.js";
 
 import { PKCEUtils } from "../utils/pkce.js";
 import { AzureProvider } from "./AzureProvider.js";
@@ -654,5 +658,102 @@ describe("session claims", () => {
     expect(session).toBeDefined();
     expect(session).not.toHaveProperty("claims");
     proxy.destroy();
+  });
+});
+
+describe("provider session fields", () => {
+  const baseConfig = {
+    baseUrl: "http://localhost:8000",
+    clientId: "test-client-id",
+    clientSecret: "test-client-secret",
+  };
+
+  const jwt = (claims: Record<string, unknown>) =>
+    [
+      Buffer.from(JSON.stringify({ alg: "RS256" })).toString("base64url"),
+      Buffer.from(JSON.stringify(claims)).toString("base64url"),
+      "signature",
+    ].join(".");
+
+  const authenticate = async <TSession extends OAuthSession>(
+    provider: AuthProvider<TSession>,
+    idToken: string | undefined,
+  ): Promise<TSession | undefined> => {
+    const proxy = provider.getProxy() as any;
+    const tokens = await proxy.issueSwappedTokens(
+      "client-1",
+      {
+        accessToken: "opaque-upstream-token",
+        expiresIn: 3600,
+        idToken,
+        issuedAt: new Date(),
+        scope: ["openid", "profile", "email"],
+        tokenType: "Bearer",
+      },
+      false,
+    );
+    try {
+      return await provider.authenticate({
+        headers: { authorization: `Bearer ${tokens.access_token}` },
+      } as IncomingMessage);
+    } finally {
+      proxy.destroy();
+    }
+  };
+
+  it("sets GoogleSession.email from the verified email of the ID token", async () => {
+    const session = await authenticate(
+      new GoogleProvider(baseConfig),
+      jwt({ email: "ada@example.com", email_verified: true, sub: "1" }),
+    );
+
+    expect(session?.email).toBe("ada@example.com");
+  });
+
+  it.each([
+    ["the email is not verified", { email: "ada@example.com" }],
+    [
+      "Google says it is not verified",
+      { email: "ada@example.com", email_verified: false },
+    ],
+    ["the ID token has no email", { email_verified: true, sub: "1" }],
+  ])("leaves GoogleSession.email unset when %s", async (_, claims) => {
+    const session = await authenticate(
+      new GoogleProvider(baseConfig),
+      jwt(claims),
+    );
+
+    expect(session).toBeDefined();
+    expect(session).not.toHaveProperty("email");
+  });
+
+  it.each([
+    ["there is no ID token", undefined],
+    ["the ID token is not a JWT", "opaque-id-token"],
+    ["its payload is not JSON", "a.bm90IGpzb24.c"],
+  ])("leaves GoogleSession.email unset when %s", async (_, idToken) => {
+    const session = await authenticate(new GoogleProvider(baseConfig), idToken);
+
+    expect(session).toBeDefined();
+    expect(session).not.toHaveProperty("email");
+  });
+
+  it("sets AzureSession.upn from the upn claim of the ID token", async () => {
+    const session = await authenticate(
+      new AzureProvider(baseConfig),
+      jwt({ preferred_username: "ada", upn: "ada@contoso.com" }),
+    );
+
+    expect(session?.upn).toBe("ada@contoso.com");
+  });
+
+  it("leaves AzureSession.upn unset when the ID token has no upn claim", async () => {
+    const session = await authenticate(
+      new AzureProvider(baseConfig),
+      jwt({ preferred_username: "ada@outlook.com" }),
+    );
+
+    expect(session).toBeDefined();
+    expect(session).not.toHaveProperty("upn");
   });
 });

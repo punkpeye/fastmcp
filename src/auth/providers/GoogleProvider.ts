@@ -3,6 +3,8 @@
  * Pre-configured OAuth provider for Google Identity Platform
  */
 
+import type { UpstreamTokenSet } from "../types.js";
+
 import { OAuthProxy } from "../OAuthProxy.js";
 import {
   AuthProvider,
@@ -14,6 +16,11 @@ import {
  * Google-specific session with additional user info
  */
 export interface GoogleSession extends OAuthSession {
+  /**
+   * The user's email address, from the ID token. Set only when Google says
+   * the address is verified, and when the `email` scope was granted (it is
+   * one of the default scopes).
+   */
   email?: string;
 }
 
@@ -51,6 +58,20 @@ export class GoogleProvider extends AuthProvider<GoogleSession> {
       upstreamClientSecret: this.config.clientSecret,
       upstreamTokenEndpoint: this.getTokenEndpoint(),
     });
+  }
+
+  protected createSession(
+    upstreamTokens: UpstreamTokenSet,
+    claims?: Record<string, unknown>,
+  ): GoogleSession {
+    const session = super.createSession(upstreamTokens, claims);
+    const { email, email_verified } =
+      this.readIdTokenClaims(upstreamTokens) ?? {};
+
+    // An address Google has not verified may belong to someone else.
+    return typeof email === "string" && email_verified === true
+      ? { ...session, email }
+      : session;
   }
 
   protected getAuthorizationEndpoint(): string {
