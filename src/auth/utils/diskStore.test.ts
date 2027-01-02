@@ -251,6 +251,83 @@ describe("DiskStore", () => {
 
       store.destroy();
     });
+
+    it("should not collide with current hex-escaped, case-folded, or sha256 keys", async () => {
+      const store = new DiskStore({ directory: TEST_DIR });
+
+      // Hex-escaped key `client:deadbeef` -> `client_3adeadbeef.json`, which is
+      // also the legacy filename for `client:3adeadbeef` and `client_3adeadbeef`.
+      await store.save("client:deadbeef", { secret: "victim" });
+      expect(await store.get("client:3adeadbeef")).toBeNull();
+      expect(await store.get("client_3adeadbeef")).toBeNull();
+      expect(await store.take("client:3adeadbeef")).toBeNull();
+      await store.delete("client:3adeadbeef");
+      expect(await store.get("client:deadbeef")).toEqual({ secret: "victim" });
+
+      await store.save("client:3adeadbeef", { secret: "other" });
+      expect(await store.get("client:deadbeef")).toEqual({ secret: "victim" });
+      expect(await store.get("client:3adeadbeef")).toEqual({ secret: "other" });
+
+      // Case-folded legacy collision on macOS/Windows: `key` -> `key.json`,
+      // legacy filename for `KEY` -> `KEY.json`.
+      await store.save("key", "lower");
+      expect(await store.get("KEY")).toBeNull();
+      expect(await store.take("KEY")).toBeNull();
+      await store.save("KEY", "upper");
+      expect(await store.get("key")).toBe("lower");
+      await store.delete("KEY");
+      expect(await store.get("key")).toBe("lower");
+
+      // Long key hashed to `_sha256_<digest>.json` collides with legacy name of
+      // the literal key `_sha256_<digest>`.
+      const longKey = `client:https://example.com/${"a/".repeat(200)}`;
+      await store.save(longKey, "hashed");
+      const files = await readdir(TEST_DIR);
+      const hashedFile = files.find((f) => f.startsWith("_sha256_"));
+      expect(hashedFile).toBeDefined();
+      const literalHashKey = hashedFile!.slice(0, -".json".length);
+
+      expect(await store.get(literalHashKey)).toBeNull();
+      expect(await store.take(literalHashKey)).toBeNull();
+      await store.delete(literalHashKey);
+      expect(await store.get(longKey)).toBe("hashed");
+
+      await store.save(literalHashKey, "literal");
+      expect(await store.get(longKey)).toBe("hashed");
+      expect(await store.get(literalHashKey)).toBe("literal");
+
+      // An expired current-format entry on a colliding legacy path must not be
+      // deleted by another key's get().
+      await store.save("client:expired", "old", 0);
+      expect(await store.get("client:3aexpired")).toBeNull();
+      expect(await readdir(TEST_DIR)).toContain("client_3aexpired.json");
+
+      store.destroy();
+    });
+
+    it("should read, take, replace, and delete long (208-255 byte) legacy files", async () => {
+      const store = new DiskStore({ directory: TEST_DIR });
+      await store.size(); // creates the directory
+      // 245-char key -> 250-byte legacy filename (250 + ".claim" = 256 > 255)
+      const longLegacyKey = `client:${"a".repeat(238)}`;
+      const legacyFile = join(TEST_DIR, `client_${"a".repeat(238)}.json`);
+
+      await writeFile(legacyFile, legacyEntry("legacy-take"));
+      expect(await store.take(longLegacyKey)).toBe("legacy-take");
+      expect(await readdir(TEST_DIR)).toHaveLength(0);
+
+      await writeFile(legacyFile, legacyEntry("legacy-delete"));
+      await store.delete(longLegacyKey);
+      expect(await readdir(TEST_DIR)).toHaveLength(0);
+
+      await writeFile(legacyFile, legacyEntry("legacy-replace"));
+      await store.save(longLegacyKey, "current");
+      expect(await store.take(longLegacyKey)).toBe("current");
+      expect(await store.get(longLegacyKey)).toBeNull();
+      expect(await readdir(TEST_DIR)).toHaveLength(0);
+
+      store.destroy();
+    });
   });
 
   it("should handle concurrent operations", async () => {
