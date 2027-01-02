@@ -358,3 +358,53 @@ test("percent-decodes URI fragment $ref segments before unescaping ~1 and ~0 (RF
     "tildeOneParam",
   ]);
 });
+
+test("ignores OpenAPI specification extensions and malformed non-path entries in paths", async () => {
+  const spec = {
+    info: { title: "Extensions API", version: "1.0.0" },
+    openapi: "3.1.0",
+    paths: {
+      "/pets": {
+        get: {
+          operationId: "listPets",
+          responses: { "200": { description: "OK" } },
+        },
+      },
+      "x-config": {
+        parameters: { timeout: 30 },
+      },
+      "x-internal": null,
+      "x-rate-limits": {
+        get: { limit: 100 },
+        post: { limit: 20 },
+      },
+    },
+    servers: [{ url: "https://api.example.com" }],
+  };
+
+  const routes = extractRoutes(spec as unknown as BundledOpenApiDocument);
+  expect(routes).toHaveLength(1);
+  expect(routes[0]).toMatchObject({
+    method: "get",
+    operationId: "listPets",
+    path: "/pets",
+  });
+
+  const server = await fromOpenAPI({ spec });
+  const client = new Client({ name: "test-client", version: "1.0.0" });
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+
+  await Promise.all([
+    server.connect(serverTransport),
+    client.connect(clientTransport),
+  ]);
+
+  try {
+    const { tools } = await client.listTools();
+    expect(tools.map((tool) => tool.name)).toEqual(["listPets"]);
+  } finally {
+    await client.close();
+    await server.stop();
+  }
+});
