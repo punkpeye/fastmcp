@@ -399,7 +399,7 @@ type Context<T extends FastMCPSessionAuth> = {
   requestId?: string;
   session: T | undefined;
   /**
-   * Session ID from the Mcp-Session-Id header.
+   * Session ID assigned by the transport.
    * Only available for HTTP-based transports (SSE, HTTP Stream).
    * Can be used to track per-session state, implement session-specific
    * counters, or maintain user-specific data across multiple requests.
@@ -5207,16 +5207,12 @@ export class FastMCP<
                 auth = this.#requireAuthenticated(await authenticate(request));
               }
 
-              // Extract session ID from headers
-              const sessionId = Array.isArray(request.headers["mcp-session-id"])
-                ? request.headers["mcp-session-id"][0]
-                : request.headers["mcp-session-id"];
-
-              // In stateless mode, create a new session for each request
-              // without persisting it in the sessions array
+              // The transport assigns the session ID. A client-supplied
+              // Mcp-Session-Id is not that ID: stateless mode has none, and
+              // latching the header would hide the transport's value.
               return this.#createSession(
                 auth,
-                sessionId,
+                undefined,
                 true,
                 httpConfig.enableJsonResponse,
               );
@@ -5283,14 +5279,13 @@ export class FastMCP<
                 auth = this.#requireAuthenticated(await authenticate(request));
               }
 
-              // Extract session ID from headers
-              const sessionId = Array.isArray(request.headers["mcp-session-id"])
-                ? request.headers["mcp-session-id"][0]
-                : request.headers["mcp-session-id"];
-
+              // Streamable HTTP assigns the ID during initialize, after this
+              // session is built; SSE assigns it on the transport. Reading
+              // Mcp-Session-Id here would latch a client-chosen value, and
+              // the getter would never adopt the transport ID.
               return this.#createSession(
                 auth,
-                sessionId,
+                undefined,
                 false,
                 httpConfig.enableJsonResponse,
               );
