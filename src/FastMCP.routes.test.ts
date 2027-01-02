@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { SSEClientTransport } from "@modelcontextprotocol/sdk/client/sse.js";
+import { csrf } from "hono/csrf";
 import { proxy } from "hono/proxy";
 import { trimTrailingSlash } from "hono/trailing-slash";
 import { once } from "node:events";
@@ -1965,4 +1966,233 @@ test("custom routes see the address the client used", async () => {
       return server;
     },
   });
+});
+
+const sendRawHttpRequest = async ({
+  headers = {},
+  method,
+  path,
+  port,
+}: {
+  headers?: Record<string, string>;
+  method: string;
+  path: string;
+  port: number;
+}) => {
+  const request = http.request({
+    headers: {
+      host: `localhost:${port}`,
+      ...headers,
+    },
+    hostname: "localhost",
+    method,
+    path,
+    port,
+  });
+  request.end();
+  const [message] = (await once(request, "response")) as [http.IncomingMessage];
+  const body = (await message.toArray()).join("");
+  return {
+    body,
+    headers: message.headers,
+    status: message.statusCode,
+  };
+};
+
+test("request targets cannot redirect trimTrailingSlash() to another origin", async () => {
+  const port = await getTestPort();
+
+  const server = new FastMCP({
+    name: "Test",
+    version: "1.0.0",
+  });
+
+  const app = server.getApp();
+  app.use(trimTrailingSlash());
+  app.get("/where", (c) => c.text(c.req.url));
+
+  await server.start({
+    httpStream: {
+      port,
+    },
+    transportType: "httpStream",
+  });
+
+  try {
+    // Protocol-relative `//evil.com/...` (sent by browsers for
+    // `http://localhost:<port>//evil.com/where/`), `/\evil.com/...`, and
+    // absolute-form `http://evil.com/...` must never redirect to `evil.com`.
+    const doubleSlashRedirect = await fetch(
+      `http://localhost:${port}//evil.com/where/`,
+      { redirect: "manual" },
+    );
+    expect(doubleSlashRedirect.status).toBe(301);
+    expect(doubleSlashRedirect.headers.get("location")).toBe(
+      `http://localhost:${port}//evil.com/where`,
+    );
+
+    const backslashRedirect = await sendRawHttpRequest({
+      method: "GET",
+      path: "/\\evil.com/where/",
+      port,
+    });
+    expect(backslashRedirect.status).toBe(301);
+    expect(backslashRedirect.headers.location).toBe(
+      `http://localhost:${port}//evil.com/where`,
+    );
+
+    const absoluteFormRedirect = await sendRawHttpRequest({
+      method: "GET",
+      path: "http://evil.com/where/",
+      port,
+    });
+    expect(absoluteFormRedirect.status).toBe(301);
+    expect(absoluteFormRedirect.headers.location).toBe(
+      `http://localhost:${port}/where`,
+    );
+
+    // Legitimate RFC 9112 §3.2.2 absolute-form requests still route normally
+    // under the server's origin.
+    const validAbsoluteForm = await sendRawHttpRequest({
+      method: "GET",
+      path: `http://localhost:${port}/where?id=1`,
+      port,
+    });
+    expect(validAbsoluteForm.status).toBe(200);
+    expect(validAbsoluteForm.body).toBe(`http://localhost:${port}/where?id=1`);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("request targets cannot bypass Hono csrf() same-origin validation", async () => {
+  const port = await getTestPort();
+  const actionCalls: string[] = [];
+
+  const server = new FastMCP({
+    name: "Test",
+    version: "1.0.0",
+  });
+
+  const app = server.getApp();
+  app.use(csrf());
+  app.post("/action", (c) => {
+    actionCalls.push(c.req.url);
+    return c.text("ok");
+  });
+
+  await server.start({
+    httpStream: {
+      cors: true,
+      port,
+    },
+    transportType: "httpStream",
+  });
+
+  try {
+    for (const path of [
+      "//evil.com/action",
+      "/\\evil.com/action",
+      "http://evil.com/action",
+    ]) {
+      const response = await sendRawHttpRequest({
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          origin: "http://evil.com",
+          "sec-fetch-site": "cross-site",
+        },
+        method: "POST",
+        path,
+        port,
+      });
+      expect(response.status).toBe(403);
+    }
+    expect(actionCalls).toEqual([]);
+
+    const sameOrigin = await sendRawHttpRequest({
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        origin: `http://localhost:${port}`,
+      },
+      method: "POST",
+      path: "/action",
+      port,
+    });
+    expect(sameOrigin.status).toBe(200);
+    expect(actionCalls).toEqual([`http://localhost:${port}/action`]);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("protocol-relative paths do not match built-in health or OAuth endpoints", async () => {
+  const port = await getTestPort();
+  const proxy = new OAuthProxy({
+    allowedRedirectUriPatterns: ["http://localhost:*"],
+    baseUrl: `http://localhost:${port}`,
+    consentRequired: false,
+    upstreamAuthorizationEndpoint: "https://provider.example/authorize",
+    upstreamClientId: "upstream-client",
+    upstreamClientSecret: "upstream-secret",
+    upstreamTokenEndpoint: "https://provider.example/token",
+  });
+  const client = await proxy.registerClient({
+    redirect_uris: ["http://localhost:9999/callback"],
+  });
+
+  const server = new FastMCP({
+    name: "Test",
+    oauth: {
+      authorizationServer: proxy.getAuthorizationServerMetadata(),
+      enabled: true,
+      protectedResource: {
+        authorizationServers: [`http://localhost:${port}`],
+        resource: `http://localhost:${port}/mcp`,
+      },
+      proxy,
+    },
+    version: "1.0.0",
+  });
+
+  await server.start({
+    httpStream: {
+      port,
+    },
+    transportType: "httpStream",
+  });
+
+  try {
+    const health = await fetch(`http://localhost:${port}//evil.com/health`);
+    expect(health.status).toBe(404);
+
+    const metadata = await fetch(
+      `http://localhost:${port}//evil.com/.well-known/oauth-authorization-server`,
+    );
+    expect(metadata.status).toBe(404);
+
+    const protectedResource = await fetch(
+      `http://localhost:${port}//evil.com/.well-known/oauth-protected-resource/mcp`,
+    );
+    expect(protectedResource.status).toBe(404);
+
+    const authorize = await fetch(
+      `http://localhost:${port}//evil.com/oauth/authorize?client_id=${client.client_id}&redirect_uri=http://localhost:9999/callback&response_type=code`,
+      { redirect: "manual" },
+    );
+    expect(authorize.status).toBe(404);
+
+    // Absolute-form requests to OAuth proxy endpoints do not fail URL parsing.
+    const absoluteAuthorize = await sendRawHttpRequest({
+      method: "GET",
+      path: `http://localhost:${port}/oauth/authorize?client_id=${client.client_id}&redirect_uri=http://localhost:9999/callback&response_type=code`,
+      port,
+    });
+    expect(absoluteAuthorize.status).toBe(302);
+    expect(absoluteAuthorize.headers.location).toMatch(
+      /^https:\/\/provider\.example\/authorize\?/,
+    );
+  } finally {
+    await server.stop();
+    proxy.destroy();
+  }
 });

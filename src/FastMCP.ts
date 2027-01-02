@@ -4137,6 +4137,34 @@ function parsePortSetting(
 }
 
 /**
+ * Builds the request URL against `origin` without letting the request-target
+ * replace that origin.
+ *
+ * `new URL(req.url, origin)` reads a leading `//` or `/\` as a scheme-relative
+ * reference and an absolute-form target (`http://other/path`) as its own
+ * origin. Both let a caller choose `c.req.url`'s host — turning
+ * `trimTrailingSlash()` into an open redirect and letting a cross-site request
+ * satisfy `csrf()`'s same-origin check — and shift the leading segment off
+ * `url.pathname`.
+ */
+function parseRequestUrl(rawUrl: string | undefined, origin: string): URL {
+  const target = rawUrl || "/";
+
+  if (target.startsWith("/")) {
+    return new URL(`${origin}${target}`);
+  }
+
+  // RFC 9112 §3.2.2: HTTP/1.1 servers accept absolute-form targets, but the
+  // request still belongs to `origin`; keep only its path and query.
+  if (/^https?:\/\//i.test(target)) {
+    const parsed = new URL(target);
+    return new URL(`${origin}${parsed.pathname}${parsed.search}`);
+  }
+
+  return new URL(`${origin}/${target}`);
+}
+
+/**
  * Reads the transport from a CLI argument or environment variable. An empty
  * value counts as unset, and an unknown one throws rather than falling back
  * to stdio.
@@ -5677,8 +5705,8 @@ export class FastMCP<
     const scheme =
       "encrypted" in req.socket && req.socket.encrypted ? "https" : "http";
     const requestOrigin = `${scheme}://${req.headers.host}`;
-    const url = new URL(
-      req.url || "",
+    const url = parseRequestUrl(
+      req.url,
       /^[\w.:[\]-]+$/.test(req.headers.host ?? "") &&
         URL.canParse(requestOrigin)
         ? requestOrigin
@@ -5850,7 +5878,6 @@ export class FastMCP<
     // Handle OAuth well-known endpoints
     const oauthConfig = this.#options.oauth;
     if (oauthConfig?.enabled && req.method === "GET") {
-      const url = new URL(req.url || "", `http://${urlHost(host)}`);
       const authorizationServerMetadataPath = joinPaths(
         "",
         `/.well-known/oauth-authorization-server${basePath}`,
@@ -5909,7 +5936,6 @@ export class FastMCP<
     // Handle OAuth Proxy endpoints
     const oauthProxy = oauthConfig?.proxy;
     if (oauthProxy && oauthConfig?.enabled) {
-      const url = new URL(req.url || "", `http://${urlHost(host)}`);
       const oauthPath = basePathRelativePath;
 
       try {
@@ -5996,7 +6022,7 @@ export class FastMCP<
                 response_type: string;
               },
               // The consent cookie this browser already holds, if any
-              new Request(`http://${urlHost(host)}${req.url}`, {
+              new Request(url, {
                 headers: cookieHeaders(req),
               }),
             );
@@ -6021,12 +6047,9 @@ export class FastMCP<
           oauthPath === oauthProxy.getRedirectPath()
         ) {
           try {
-            const mockRequest = new Request(
-              `http://${urlHost(host)}${req.url}`,
-              {
-                headers: cookieHeaders(req),
-              },
-            );
+            const mockRequest = new Request(url, {
+              headers: cookieHeaders(req),
+            });
             const response = await oauthProxy.handleCallback(mockRequest);
 
             await sendOAuthProxyResponse(res, response);
@@ -6087,17 +6110,14 @@ export class FastMCP<
                 return;
               }
               try {
-                const mockRequest = new Request(
-                  `http://${urlHost(host)}${url.pathname}${url.search}`,
-                  {
-                    body: Buffer.concat(bodyChunks).toString("utf8"),
-                    headers: {
-                      ...cookieHeaders(req),
-                      "Content-Type": "application/x-www-form-urlencoded",
-                    },
-                    method: "POST",
+                const mockRequest = new Request(url, {
+                  body: Buffer.concat(bodyChunks).toString("utf8"),
+                  headers: {
+                    ...cookieHeaders(req),
+                    "Content-Type": "application/x-www-form-urlencoded",
                   },
-                );
+                  method: "POST",
+                });
                 const response = await oauthProxy.handleConsent(mockRequest);
 
                 await sendOAuthProxyResponse(res, response);
