@@ -331,6 +331,39 @@ describe("resource template matching", () => {
     }
   });
 
+  it("still reads an exploded query variable and a {&q} without a '?'", async () => {
+    const server = new FastMCP({ name: "T", version: "1.0.0" });
+    server.addResourceTemplate({
+      arguments: [
+        { name: "id", required: true },
+        { name: "keys", required: true },
+      ],
+      load: async ({ id, keys }) => ({
+        text: `${id}|${JSON.stringify(keys)}`,
+      }),
+      mimeType: "text/plain",
+      name: "Exploded",
+      uriTemplate: "exploded://{id}{?keys*}",
+    });
+    server.addResourceTemplate({
+      arguments: [
+        { name: "id", required: true },
+        { name: "q", required: true },
+      ],
+      load: async ({ id, q }) => ({ text: `${id}|${q}` }),
+      mimeType: "text/plain",
+      name: "Continued",
+      uriTemplate: "continued://{id}{&q}",
+    });
+
+    await expect(
+      server.embedded("exploded://x?a=1&b=2"),
+    ).resolves.toMatchObject({ text: 'x|{"a":"1","b":"2"}' });
+    await expect(server.embedded("continued://x&q=1")).resolves.toMatchObject({
+      text: "x|1",
+    });
+  });
+
   it("does not let a broader template shadow a more specific one", async () => {
     const server = new FastMCP({ name: "T", version: "1.0.0" });
     server.addResourceTemplate({

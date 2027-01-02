@@ -251,6 +251,12 @@ export function matchUriTemplate(
     : matchSplitByExpansion(template, uri);
 }
 
+function captureQueryValue(values: string[]): string | string[] {
+  const parts = values.flatMap((value) => value.split(","));
+
+  return parts.length === 1 ? parts[0] : parts;
+}
+
 /**
  * `uri-templates` treats a query expression with a single variable as the rest
  * of the query string, so `{?q}` reads `?q=hello&lang=en` as
@@ -258,20 +264,22 @@ export function matchUriTemplate(
  * Extra parameters are allowed; they must not rewrite a declared value or
  * hide it behind parameter order.
  */
-function captureQueryValue(values: string[]): string | string[] {
-  const parts = values.flatMap((value) => value.split(","));
-
-  return parts.length === 1 ? parts[0] : parts;
-}
-
 function correctQueryCaptures(
   template: ReturnType<typeof parseURITemplate>,
   uri: string,
   match: Record<string, string>,
 ): boolean {
   const queryVariables = queryVariableNames(template.template);
+  const { query } = splitUri(uri);
 
-  if (queryVariables.size === 0) {
+  // Without a `?` there is no query to re-read, and `{&q}` still reads
+  // `&q=1` from one. An exploded variable (`{?keys*}`) takes parameters named
+  // after its members, so only `uri-templates` can tell which are its own.
+  if (
+    queryVariables.size === 0 ||
+    query === undefined ||
+    /\{[?&][^}]*\*/.test(template.template)
+  ) {
     return true;
   }
 
@@ -297,8 +305,7 @@ function correctQueryCaptures(
   let pairs: QueryPair[];
 
   try {
-    const { query } = splitUri(uri);
-    pairs = query === undefined ? [] : parseQueryPairs(query);
+    pairs = parseQueryPairs(query);
   } catch (error) {
     if (error instanceof URIError) {
       return false;
