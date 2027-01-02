@@ -334,6 +334,36 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
     });
   });
 
+  it("times out a tool whose timeoutMs is negative", async () => {
+    await runWithTestServer({
+      run: async ({ client }) => {
+        const result = await client.callTool({ arguments: {}, name: "fast" });
+
+        expect(result).toMatchObject({
+          content: [
+            {
+              text: expect.stringContaining("timed out after -5ms"),
+              type: "text",
+            },
+          ],
+          isError: true,
+        });
+      },
+      server: async () => {
+        const server = new FastMCP({ name: "Test", version: "1.0.0" });
+
+        server.addTool({
+          execute: async () => "done",
+          name: "fast",
+          parameters: z.object({}),
+          timeoutMs: -5,
+        });
+
+        return server;
+      },
+    });
+  });
+
   it.each([Infinity, 2 ** 31])(
     "does not time out a tool whose timeoutMs is beyond the timer range (%s)",
     async (timeoutMs) => {

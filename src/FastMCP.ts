@@ -3702,6 +3702,40 @@ export class FastMCPSession<
           );
 
           let timeoutId: ReturnType<typeof setTimeout> | undefined;
+
+          if (tool.timeoutMs && !signal.aborted) {
+            // Node turns a negative delay into 1 ms, so a tool that finishes
+            // inside that window still succeeds. A negative timeoutMs is an
+            // already-elapsed deadline: abort before the race, matching the
+            // fetch helpers' immediate timeout.
+            const timeoutMs =
+              tool.timeoutMs < 0
+                ? 0
+                : Math.min(tool.timeoutMs, MAX_TIMER_DELAY_MS);
+            const fireTimeout = () => {
+              timeoutAbort.abort(
+                new UserError(
+                  `Tool '${request.params.name}' timed out after ${tool.timeoutMs}ms. Consider increasing timeoutMs or optimizing the tool implementation.`,
+                ),
+              );
+            };
+
+            if (timeoutMs === 0) {
+              fireTimeout();
+            } else {
+              timeoutId = setTimeout(fireTimeout, timeoutMs);
+            }
+          }
+
+          // Promise.race prefers the tool result when both sides have already
+          // settled, so an abort that landed before the wait has to win here.
+          if (signal.aborted) {
+            toolSettled = true;
+            clearTimeout(timeoutId);
+            stopStreamKeepalive();
+            throw signal.reason;
+          }
+
           let stopWaitingForAbort = () => {};
           const aborted = new Promise<never>((_, reject) => {
             const onAbort = () => reject(signal.reason);
@@ -3712,17 +3746,6 @@ export class FastMCPSession<
               onAbort();
             }
           });
-
-          if (tool.timeoutMs && !signal.aborted) {
-            const timeoutMs = Math.min(tool.timeoutMs, MAX_TIMER_DELAY_MS);
-            timeoutId = setTimeout(() => {
-              timeoutAbort.abort(
-                new UserError(
-                  `Tool '${request.params.name}' timed out after ${tool.timeoutMs}ms. Consider increasing timeoutMs or optimizing the tool implementation.`,
-                ),
-              );
-            }, timeoutMs);
-          }
 
           const maybeStringResult = (await Promise.race([
             executeToolPromise,
