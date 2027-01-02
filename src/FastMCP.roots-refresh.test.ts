@@ -1,12 +1,14 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import {
   ListRootsRequestSchema,
   type Root,
 } from "@modelcontextprotocol/sdk/types.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { FastMCP, type FastMCPSession } from "./FastMCP.js";
+import { getTestPort } from "./getTestPort.js";
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -101,6 +103,55 @@ describe("roots refresh order", () => {
     } finally {
       await client.close();
       await session?.close();
+      await server.stop();
+    }
+  });
+
+  it("keeps retrying the initial roots/list while a later refresh is only in flight", async () => {
+    const port = await getTestPort();
+    const server = new FastMCP({ name: "Test", version: "1.0.0" });
+    await server.start({ httpStream: { port }, transportType: "httpStream" });
+
+    const client = new Client(
+      { name: "test-client", version: "1.0.0" },
+      { capabilities: { roots: { listChanged: true } } },
+    );
+    client.setRequestHandler(ListRootsRequestSchema, () => ({
+      roots: [{ name: "A", uri: "file:///a" }],
+    }));
+
+    // The client opens its GET stream 500 ms after initialization. Until
+    // then the server's requests are dropped: the initial roots/list, and the
+    // one for a change notification sent after that load has started.
+    const lateGetFetch: typeof fetch = async (input, init) => {
+      if ((init?.method ?? "GET") === "GET") {
+        await delay(500);
+      }
+
+      return fetch(input, init);
+    };
+
+    try {
+      await client.connect(
+        new StreamableHTTPClientTransport(
+          new URL(`http://localhost:${port}/mcp`),
+          { fetch: lateGetFetch },
+        ),
+      );
+      // The initial load starts once the server sees the client's
+      // capabilities, within 100 ms.
+      await delay(200);
+      await client.sendRootsListChanged();
+
+      const [session] = server.sessions;
+      await vi.waitFor(
+        () => {
+          expect(session.roots).toEqual([{ name: "A", uri: "file:///a" }]);
+        },
+        { timeout: 4000 },
+      );
+    } finally {
+      await client.close();
       await server.stop();
     }
   });

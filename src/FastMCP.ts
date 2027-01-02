@@ -2431,9 +2431,11 @@ export class FastMCPSession<
           return;
         }
 
-        // A later refresh is already in flight, so another retry of this one
-        // cannot become the current list.
-        if (generation !== this.#rootsRefreshGeneration) {
+        // A later refresh has already landed, so another retry of this one
+        // cannot become the current list. One still in flight may fail: over
+        // Streamable HTTP, a request sent before the client opens its GET
+        // stream is dropped.
+        if (generation < this.#rootsAppliedGeneration) {
           return;
         }
 
