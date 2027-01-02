@@ -143,6 +143,17 @@ function missingRequiredTemplateArgument(
 const MAX_SPLIT_MATCH_EXPRESSIONS = 2;
 const MAX_SPLIT_MATCH_URI_LENGTH = 2048;
 
+type QueryPair = {
+  name: string;
+  value: string;
+};
+
+type UriParts = {
+  fragment?: string;
+  path: string;
+  query?: string;
+};
+
 /**
  * Matches `uri` against a parsed resource template. `uri-templates` matches
  * greedily, so `{id}` in `docs://{id}` also takes `x/history`, `x?a=1` or
@@ -222,6 +233,10 @@ export function matchUriTemplate(
     }
   }
 
+  if (!correctQueryCaptures(template, uri, match)) {
+    return undefined;
+  }
+
   const checksQuery = !/\{[?&]/.test(template.template);
   const checksFragment = !template.template.includes("{#");
   const shape = (value: string) =>
@@ -234,4 +249,180 @@ export function matchUriTemplate(
   return shape(template.fill(match)) === shape(uri)
     ? match
     : matchSplitByExpansion(template, uri);
+}
+
+/**
+ * `uri-templates` treats a query expression with a single variable as the rest
+ * of the query string, so `{?q}` reads `?q=hello&lang=en` as
+ * `q: "hello&lang=en"` and `?lang=en&q=hello` as a match with no `q` at all.
+ * Extra parameters are allowed; they must not rewrite a declared value or
+ * hide it behind parameter order.
+ */
+function captureQueryValue(values: string[]): string | string[] {
+  const parts = values.flatMap((value) => value.split(","));
+
+  return parts.length === 1 ? parts[0] : parts;
+}
+
+function correctQueryCaptures(
+  template: ReturnType<typeof parseURITemplate>,
+  uri: string,
+  match: Record<string, string>,
+): boolean {
+  const queryVariables = queryVariableNames(template.template);
+
+  if (queryVariables.size === 0) {
+    return true;
+  }
+
+  const captures = match as Record<string, unknown>;
+  const fragmentNames = fragmentVariableNames(template.template);
+
+  for (const name of template.varNames) {
+    if (queryVariables.has(name) || fragmentNames.has(name)) {
+      continue;
+    }
+
+    const value = captures[name];
+
+    if (typeof value === "string") {
+      const cut = value.search(/[?#]/);
+
+      if (cut !== -1) {
+        captures[name] = value.slice(0, cut);
+      }
+    }
+  }
+
+  let pairs: QueryPair[];
+
+  try {
+    const { query } = splitUri(uri);
+    pairs = query === undefined ? [] : parseQueryPairs(query);
+  } catch (error) {
+    if (error instanceof URIError) {
+      return false;
+    }
+
+    throw error;
+  }
+
+  const valuesByName = new Map<string, string[]>();
+
+  for (const pair of pairs) {
+    const values = valuesByName.get(pair.name) ?? [];
+    values.push(pair.value);
+    valuesByName.set(pair.name, values);
+  }
+
+  for (const name of queryVariables) {
+    const values = valuesByName.get(name);
+
+    if (!values) {
+      delete captures[name];
+      continue;
+    }
+
+    captures[name] = captureQueryValue(values);
+  }
+
+  const declared = new Set(template.varNames);
+  const literals = literalQueryParameterNames(template.template);
+
+  for (const key of Object.keys(captures)) {
+    if (!declared.has(key)) {
+      delete captures[key];
+    }
+  }
+
+  for (const [name, values] of valuesByName) {
+    if (
+      declared.has(name) ||
+      literals.has(name) ||
+      Object.hasOwn(captures, name)
+    ) {
+      continue;
+    }
+
+    captures[name] = captureQueryValue(values);
+  }
+
+  return true;
+}
+
+function fragmentVariableNames(template: string): Set<string> {
+  return new Set(
+    [...template.matchAll(/\{#([^{}]+)\}/g)].flatMap(
+      (expression) => parseURITemplate(`{#${expression[1]}}`).varNames,
+    ),
+  );
+}
+
+function literalQueryParameterNames(template: string): Set<string> {
+  const { query } = splitUri(template.replace(/\{[^}]*\}/g, ""));
+
+  if (query === undefined) {
+    return new Set();
+  }
+
+  return new Set(
+    query
+      .split("&")
+      .filter(Boolean)
+      .map((pair) => pair.split("=", 1)[0]),
+  );
+}
+
+function parseQueryPairs(query: string): QueryPair[] {
+  if (query === "") {
+    return [];
+  }
+
+  return query
+    .split("&")
+    .filter(Boolean)
+    .map((pair) => {
+      const separator = pair.indexOf("=");
+      const rawName = separator === -1 ? pair : pair.slice(0, separator);
+      const rawValue = separator === -1 ? "" : pair.slice(separator + 1);
+
+      return {
+        name: decodeURIComponent(rawName),
+        value: decodeURIComponent(rawValue),
+      };
+    });
+}
+
+function queryVariableNames(template: string): Set<string> {
+  const variables = new Set<string>();
+
+  for (const expression of template.matchAll(/\{[?&]([^{}]+)\}/g)) {
+    for (const part of expression[1].split(",")) {
+      const withoutExplode = part.endsWith("*") ? part.slice(0, -1) : part;
+      const name = withoutExplode.split(":", 1)[0];
+
+      if (name) {
+        variables.add(name);
+      }
+    }
+  }
+
+  return variables;
+}
+
+function splitUri(uri: string): UriParts {
+  const hashIndex = uri.indexOf("#");
+  const withoutFragment = hashIndex === -1 ? uri : uri.slice(0, hashIndex);
+  const fragment = hashIndex === -1 ? undefined : uri.slice(hashIndex + 1);
+  const queryIndex = withoutFragment.indexOf("?");
+
+  if (queryIndex === -1) {
+    return { fragment, path: withoutFragment };
+  }
+
+  return {
+    fragment,
+    path: withoutFragment.slice(0, queryIndex),
+    query: withoutFragment.slice(queryIndex + 1),
+  };
 }
