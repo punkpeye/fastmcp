@@ -1643,8 +1643,9 @@ export class FastMCPSession<
   #server: Server;
 
   /**
-   * Session ID from the Mcp-Session-Id header (HTTP transports only).
-   * Used to track per-session state across multiple requests.
+   * Session ID assigned by the transport (HTTP transports only), latched by
+   * the {@link sessionId} getter. Used to track per-session state across
+   * multiple requests.
    */
   #sessionId?: string;
 
