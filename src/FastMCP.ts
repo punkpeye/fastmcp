@@ -3727,15 +3727,6 @@ export class FastMCPSession<
             }
           }
 
-          // Promise.race prefers the tool result when both sides have already
-          // settled, so an abort that landed before the wait has to win here.
-          if (signal.aborted) {
-            toolSettled = true;
-            clearTimeout(timeoutId);
-            stopStreamKeepalive();
-            throw signal.reason;
-          }
-
           let stopWaitingForAbort = () => {};
           const aborted = new Promise<never>((_, reject) => {
             const onAbort = () => reject(signal.reason);
@@ -3747,9 +3738,12 @@ export class FastMCPSession<
             }
           });
 
+          // When both have settled, Promise.race takes the first, so an abort
+          // that landed before the wait wins over a tool that already
+          // returned. The race still handles a rejection of the tool's promise.
           const maybeStringResult = (await Promise.race([
-            executeToolPromise,
             aborted,
+            executeToolPromise,
           ]).finally(() => {
             toolSettled = true;
             clearTimeout(timeoutId);

@@ -364,6 +364,51 @@ describe("Tool Execution AbortSignal and Cancellation", () => {
     });
   });
 
+  it("handles the rejection of a tool that stops when its negative timeoutMs aborts it", async () => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+
+    try {
+      await runWithTestServer({
+        run: async ({ client }) => {
+          const result = await client.callTool({
+            arguments: {},
+            name: "stops",
+          });
+
+          expect(result).toMatchObject({
+            content: [
+              {
+                text: expect.stringContaining("timed out after -5ms"),
+                type: "text",
+              },
+            ],
+            isError: true,
+          });
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          expect(unhandled).not.toHaveBeenCalled();
+        },
+        server: async () => {
+          const server = new FastMCP({ name: "Test", version: "1.0.0" });
+
+          server.addTool({
+            execute: (_args, { signal }) =>
+              new Promise<string>((_, reject) => {
+                signal.addEventListener("abort", () => reject(signal.reason));
+              }),
+            name: "stops",
+            parameters: z.object({}),
+            timeoutMs: -5,
+          });
+
+          return server;
+        },
+      });
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+  });
+
   it.each([Infinity, 2 ** 31])(
     "does not time out a tool whose timeoutMs is beyond the timer range (%s)",
     async (timeoutMs) => {
